@@ -34,11 +34,18 @@
  * - 类型路由（§5.8.3）：x-agentos-pool 显式点名池（合法才认，非法忽略走路径
  *   寻址）；resolvePoolForRequest 第三参 viaAlias 承接「路径 alias 命中池表」；
  *   池分支 resolve 先于去重/身份合成（dedup 指纹用路由后成员 id，由调用方保证）。
- * - 持久化：{version:1, bindings:[{k,member,t}]} debounce 500ms 落盘（io 注入，
- *   缺省 node:fs/promises，路径由调用方给；多池管理器行内追加 pool 字段防互踩，
- *   加载端双向兼容——单池文件与注记格式逐字节一致）；boot 加载丢弃未知成员行；
- *   损坏/版本不匹配 → 丢全部以空表启动（stderr 留痕），绝不抛错拒启；写失败仅
- *   告警钩子。
+ * - 持久化三形态（§5.8.3 debounce 落盘 + §14 pools.<id>.persistPath）：文件格式
+ *   {version:1, bindings:[{k,member,t}]}（io 注入，缺省 node:fs/promises）。
+ *   ① {path}：单池管理器落单文件（注记定版格式逐字节一致）；
+ *   ② {path, poolId}：多池管理器指定本文件归属池（行内追加 pool 字段防互踩，
+ *   加载端双向兼容——无 pool 字段的行归 persist 池）；
+ *   ③ {perPool}（poolId → 绝对路径）：多池各落各文件（§14「多池缺省
+ *   pool.<id>.json 防互踩」的落地形态；与 path 同给时 perPool 优先）——每个文件
+ *   都是注记定版的单池文件，boot 加载损坏/版本不符**只丢该池**（告警带池 id）、
+ *   他池不受影响；落盘按池内容脏检——哪个池的绑定变脏写哪个池的文件，debounce
+ *   合并一次落盘多文件。
+ *   boot 加载丢弃未知成员行；损坏/版本不匹配 → 以空表启动（stderr 留痕），绝不
+ *   抛错拒启；写失败仅告警钩子。
  *
  * 接线建议（供 gateway 合并参考，本模块不改冻结区）：网关请求入口先
  * resolvePoolForRequest 再去重/身份合成；升级入口在重试终态处（Gate1 final-error
@@ -105,14 +112,26 @@ export interface PoolPersistIo {
   writeFile(path: string, data: string): Promise<void>;
 }
 
-/** 持久化配置：路径由调用方给（通常 logDir/<persistPath>，§14 pools.<id>.persistPath）。 */
+/**
+ * 持久化配置三形态（§14 pools.<id>.persistPath；io / debounceMs 形态通用）：
+ * ① `{path}` —— 单池管理器落单文件（注记定版格式逐字节一致）；
+ * ② `{path, poolId}` —— 多池管理器指定本文件归属池（行内追加 pool 字段防互踩）；
+ * ③ `{perPool}` —— 多池各落各文件（poolId → 绝对路径；§14「多池 pool.<id>.json
+ *    防互踩」）。与 path 同时给出时 perPool 优先；perPool 键大小写不敏感（归一
+ *    小写对齐池表），未知池键丢弃并告警一次。
+ * 路径解析（§14 缺省命名：单池 pool.json / 多池 pool.<id>.json / null 不持久化）
+ * 见 pool-persist.ts resolvePoolPersistPaths。
+ */
 export interface PoolPersistOptions {
-  readonly path: string;
+  /** 形态 ①② 的文件路径（形态 ③ 可省；legacy 形态缺它视为持久化停用并告警一次）。 */
+  readonly path?: string;
   readonly io?: PoolPersistIo;
   /** debounce 毫秒（默认 500，§5.8.3）。 */
   readonly debounceMs?: number;
   /** 多池管理器时指定本文件归属的池；缺省 = 唯一池（无唯一池则持久化停用并告警一次）。 */
   readonly poolId?: string;
+  /** 形态 ③（§14 perPool）：poolId → 绝对路径，各池绑定各落各文件。 */
+  readonly perPool?: Record<string, string>;
 }
 
 /** PoolManager 构造项：池表 + 全局路由参数 + 注入点（now/random/onWarn/persist）。 */
@@ -321,6 +340,10 @@ export class PoolManager {
   private persistTimer: NodeJS.Timeout | undefined;
   private writeChain: Promise<void> = Promise.resolve();
   private persistDisabledWarned = false;
+  /** 形态 ③（§14 perPool）：poolId(小写) → 绝对路径；非空 = perPool 模式（优先于 path）。 */
+  private readonly perPoolPaths: ReadonlyMap<string, string>;
+  /** perPool 脏检：poolId → 上次成功落盘内容（内容相同 = 未脏，跳过该池文件）。 */
+  private readonly lastWrittenPerPool = new Map<string, string>();
 
   constructor(opts: PoolManagerOptions = {}) {
     this.now = opts.now ?? Date.now;
@@ -353,6 +376,18 @@ export class PoolManager {
         hot: new Map(),
       });
     }
+    // ---- 持久化形态 ③ 接线（§14 pools.<id>.persistPath perPool）：键归一小写对齐
+    // 池表，未知池键丢弃并告警一次；非空 map 即启用 perPool 模式（优先于 path 形态）。
+    const perPoolPaths = new Map<string, string>();
+    for (const [key, path] of Object.entries(this.persist?.perPool ?? {})) {
+      const pid = key.toLowerCase();
+      if (!this.pools.has(pid)) {
+        this.warn(`pool: persist.perPool ignores unknown pool id "${key}"`);
+        continue;
+      }
+      perPoolPaths.set(pid, path);
+    }
+    this.perPoolPaths = perPoolPaths;
   }
 
   // ---------- 成员注册表（纯记录注入） ----------
@@ -866,7 +901,7 @@ export class PoolManager {
     return { cacheMigrate: this.cacheMigrateTotal, pools };
   }
 
-  // ---------- 持久化（§5.8.3：debounce 落盘 / boot 加载 / 绝不拒启） ----------
+  // ---------- 持久化（§5.8.3：debounce 落盘 / boot 加载 / 绝不拒启；§14 pools.<id>.persistPath 三形态） ----------
 
   private persistPoolId(): string | null {
     const p = this.persist;
@@ -888,18 +923,26 @@ export class PoolManager {
     this.warn('pool: persist configured but target pool unresolved (multi-pool manager needs persist.poolId) — persistence disabled');
   }
 
-  /** 序列化：单池 = 注记定版格式逐字段 {version, bindings:[{k,member,t}]}；多池行内追加 pool。 */
-  private serializePersist(): string {
-    const pid = this.persistPoolId();
-    const pool = pid !== null ? this.pools.get(pid) : undefined;
-    const multi = this.pools.size > 1;
+  /**
+   * 单池绑定表 → 注记定版 JSON（§5.8.3）：行字段 {k, member, t}；withPoolField=true
+   * 时行内追加 pool（legacy 形态 ② 的多池共享文件防互踩）；perPool 形态 ③ 恒 false
+   * ——每个文件本就是单池文件，与注记定版格式逐字节一致。pool undefined → 空行表。
+   */
+  private serializePoolRows(pool: PoolState | undefined, withPoolField: boolean): string {
     const rows: Record<string, unknown>[] = [];
-    if (pool !== undefined && pid !== null) {
+    if (pool !== undefined) {
       for (const [k, b] of pool.bindings) {
-        rows.push(multi ? { k, member: b.member, t: b.t, pool: pid } : { k, member: b.member, t: b.t });
+        rows.push(withPoolField ? { k, member: b.member, t: b.t, pool: pool.id } : { k, member: b.member, t: b.t });
       }
     }
     return JSON.stringify({ version: PERSIST_VERSION, bindings: rows });
+  }
+
+  /** 序列化（legacy 形态 ①②）：单池 = 注记定版格式逐字段；多池行内追加 pool。 */
+  private serializePersist(): string {
+    const pid = this.persistPoolId();
+    const pool = pid !== null ? this.pools.get(pid) : undefined;
+    return this.serializePoolRows(pool, this.pools.size > 1);
   }
 
   private schedulePersist(): void {
@@ -918,9 +961,17 @@ export class PoolManager {
 
   /** 立即落盘一次（dispose / 测试用）；串行化写、失败仅告警不抛。 */
   async flush(): Promise<void> {
-    if (this.persist === null) return;
+    const p = this.persist;
+    if (p === null) return;
+    if (this.perPoolPaths.size > 0) {
+      // 形态 ③（§14 perPool）：一次 flush 合并落盘全部脏池文件
+      const run = this.writeChain.then(() => this.doWritePerPool());
+      this.writeChain = run.then(() => undefined, () => undefined);
+      await run;
+      return;
+    }
     const pid = this.persistPoolId();
-    if (pid === null || !this.pools.has(pid)) {
+    if (pid === null || !this.pools.has(pid) || p.path === undefined) {
       this.warnNoPersistTarget();
       return;
     }
@@ -931,7 +982,7 @@ export class PoolManager {
 
   private async doWrite(): Promise<void> {
     const p = this.persist;
-    if (p === null) return;
+    if (p === null || p.path === undefined) return;
     const io = p.io ?? defaultPersistIo;
     try {
       await io.writeFile(p.path, this.serializePersist());
@@ -941,15 +992,43 @@ export class PoolManager {
   }
 
   /**
+   * perPool 落盘（§14 perPool 形态）：逐池序列化，内容与上次成功落盘相同（未脏）
+   * 跳过——哪个池的绑定变脏写哪个池的文件；单池写失败只告警该池（带池 id）、
+   * 不连坐他池，绑定保留在内存。
+   */
+  private async doWritePerPool(): Promise<void> {
+    const p = this.persist;
+    if (p === null) return;
+    const io = p.io ?? defaultPersistIo;
+    for (const [pid, path] of this.perPoolPaths) {
+      const pool = this.pools.get(pid);
+      if (pool === undefined) continue; // 构造期已过滤，防御性跳过
+      const json = this.serializePoolRows(pool, false);
+      if (this.lastWrittenPerPool.get(pid) === json) continue; // 未脏不写
+      try {
+        await io.writeFile(path, json);
+        this.lastWrittenPerPool.set(pid, json);
+      } catch (e) {
+        this.warn(`pool[${pid}]: persist write failed (bindings kept in memory): ${errText(e)}`);
+      }
+    }
+  }
+
+  /**
    * boot 加载绑定表（构造后调用一次）：丢弃未知成员行；损坏 / 版本不匹配 →
    * 丢全部以空表启动（告警钩子留痕）；文件不存在按首次启动静默处理；
-   * **绝不抛错拒启**（§5.8.3）。
+   * **绝不抛错拒启**（§5.8.3）。perPool 形态（§14）逐池读各自文件，上述降级
+   * 只作用于该池（告警带池 id），他池不受影响。
    */
   async load(): Promise<void> {
     const p = this.persist;
     if (p === null) return;
+    if (this.perPoolPaths.size > 0) {
+      await this.loadPerPool();
+      return;
+    }
     const pid = this.persistPoolId();
-    if (pid === null || !this.pools.has(pid)) {
+    if (pid === null || !this.pools.has(pid) || p.path === undefined) {
       this.warnNoPersistTarget();
       return;
     }
@@ -1000,6 +1079,76 @@ export class PoolManager {
     }
     if (droppedUnknown > 0 || droppedMalformed > 0) {
       this.warn(`pool: persist load dropped ${droppedUnknown} unknown-member and ${droppedMalformed} malformed rows from ${p.path}`);
+    }
+  }
+
+  /** perPool 加载（§14 perPool 形态）：逐池读各自文件，文件缺失 = 该池空表（不告警）。 */
+  private async loadPerPool(): Promise<void> {
+    const p = this.persist;
+    if (p === null) return;
+    const io = p.io ?? defaultPersistIo;
+    for (const [pid, path] of this.perPoolPaths) {
+      let raw: string;
+      try {
+        raw = await io.readFile(path);
+      } catch (e) {
+        if (!isErrno(e, 'ENOENT')) {
+          this.warn(`pool[${pid}]: persist read failed, starting empty: ${errText(e)}`);
+        }
+        continue; // 文件缺失 = 该池空表（首启静默，§5.8.3）
+      }
+      this.ingestPerPoolFile(pid, raw, path);
+    }
+  }
+
+  /**
+   * perPool 单文件落表（§14 perPool 形态）：文件归属池权威——损坏/版本不符只丢
+   * 该池（onWarn 带池 id，§14「只丢该池」隔离语义）；行内 pool 字段与本文件归属
+   * 池不符 → 按未知行丢弃（他池行误入此文件，防互踩错挂）；未知成员行丢弃
+   * （§5.8.3）。绝不抛错。
+   */
+  private ingestPerPoolFile(pid: string, raw: string, label: string): void {
+    const pool = this.pools.get(pid);
+    if (pool === undefined) return; // 构造期已过滤，防御性跳过
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch (e) {
+      this.warn(`pool[${pid}]: persist file corrupt, starting with empty binding table: ${errText(e)}`);
+      return;
+    }
+    const obj = typeof parsed === 'object' && parsed !== null ? (parsed as { version?: unknown; bindings?: unknown }) : null;
+    if (obj === null || obj.version !== PERSIST_VERSION || !Array.isArray(obj.bindings)) {
+      this.warn(`pool[${pid}]: persist file version or shape mismatch, starting with empty binding table`);
+      return;
+    }
+    let droppedUnknown = 0;
+    let droppedMalformed = 0;
+    for (const row of obj.bindings) {
+      if (typeof row !== 'object' || row === null) {
+        droppedMalformed++;
+        continue;
+      }
+      const k = (row as { k?: unknown }).k;
+      const m = (row as { member?: unknown }).member;
+      const rp = (row as { pool?: unknown }).pool;
+      const t = (row as { t?: unknown }).t;
+      if (typeof k !== 'string' || k === '' || typeof m !== 'string' || m === '') {
+        droppedMalformed++;
+        continue;
+      }
+      if (typeof rp === 'string' && rp.toLowerCase() !== pid) {
+        droppedUnknown++; // 他池行误入此文件 → 防互踩错挂，丢弃
+        continue;
+      }
+      if (!pool.members.includes(m)) {
+        droppedUnknown++; // boot 加载丢弃未知成员行（§5.8.3）
+        continue;
+      }
+      pool.bindings.set(k, { member: m, t: typeof t === 'number' ? t : this.now() });
+    }
+    if (droppedUnknown > 0 || droppedMalformed > 0) {
+      this.warn(`pool[${pid}]: persist load dropped ${droppedUnknown} unknown-member and ${droppedMalformed} malformed rows from ${label}`);
     }
   }
 
