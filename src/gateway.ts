@@ -33,7 +33,7 @@ import type {
   UpstreamConfig,
 } from './types.js'
 
-export const VERSION = '0.4.1'
+export const VERSION = '0.4.2'
 // 常量单一事实来源 = routes.ts（避免各模块自持副本漂移——0.2.1 前 routes.ts
 // 的 PLUGIN_ID 曾停留旧插件名 'dsh-plugin-agentos'）。再导出维持 gateway 模块
 // 对外面（shell index.ts / CLI / selfcheck·smoke 从 gateway.js 取）。
@@ -99,6 +99,8 @@ export function normalizeConfig(partial: unknown): GatewayConfig {
         baseUrl: typeof u['baseUrl'] === 'string' ? u['baseUrl'] : '',
         apiKeyEnv: typeof u['apiKeyEnv'] === 'string' ? u['apiKeyEnv'] : '',
       }
+      // 内联 key（本地测试便捷形态，优先于 env；§14.2 首选仍是 apiKeyEnv）
+      if (typeof u['apiKey'] === 'string' && u['apiKey'] !== '') uc.apiKey = u['apiKey']
       if (u['defaultPriority'] === 'high' || u['defaultPriority'] === 'normal' || u['defaultPriority'] === 'batch') {
         uc.defaultPriority = u['defaultPriority']
       }
@@ -315,6 +317,18 @@ function parseRetryAfterMs(headers: Record<string, string>): number | null {
   return Number.isFinite(s) ? Math.max(0, Math.round(s * 1000)) : null
 }
 
+/**
+ * upstream 鉴权 key 解析：内联 `apiKey` 优先（本地测试便捷形态），否则
+ * 读 `apiKeyEnv` 环境变量（§14.2 密文纪律首选）。两者皆缺 → undefined
+ * （调用方按 §14.2 拒绝启用该 upstream：503 响亮失败，不炸宿主）。
+ */
+function apiKeyOf(upstream: UpstreamConfig): string | undefined {
+  if (typeof upstream.apiKey === 'string' && upstream.apiKey !== '') return upstream.apiKey
+  const envName = upstream.apiKeyEnv ?? ''
+  if (envName === '') return undefined
+  return process.env[envName]
+}
+
 /** 直通（§5.10）：纯转发，不排队不计数不重试，仅审计。 */
 function rawPassthrough(
   req: IncomingMessage,
@@ -330,7 +344,7 @@ function rawPassthrough(
       const url = new URL(upstream.baseUrl)
       const isTls = url.protocol === 'https:'
       const transport = isTls ? httpsRequest : httpRequest
-      const apiKey = process.env[upstream.apiKeyEnv] ?? ''
+      const apiKey = apiKeyOf(upstream) ?? ''
       const headers: Record<string, string> = {}
       for (const [k, v] of Object.entries(req.headers)) {
         const lk = k.toLowerCase()
@@ -465,15 +479,18 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
   /** 池成员实况快照（§5.8.3：路由/升级/work-steal 判定的数据源）。 */
   const memberRecords = () => {
     const st = scheduler.statsSnapshot().upstreams
-    return Object.keys(cfg.upstreams).map((id) => ({
-      id,
-      class: memberClassOf(id),
-      semCurrent: st[id]?.sem ?? 1,
-      busy: st[id]?.busy ?? 0,
-      queueLen: st[id] ? st[id].queues.high + st[id].queues.normal + st[id].queues.batch : 0,
-      breakerOpen: st[id]?.circuit?.state === 'open',
-      inRegistry: process.env[cfg.upstreams[id]?.apiKeyEnv ?? ''] !== undefined,
-    }))
+    return Object.keys(cfg.upstreams).map((id) => {
+      const u = cfg.upstreams[id]
+      return {
+        id,
+        class: memberClassOf(id),
+        semCurrent: st[id]?.sem ?? 1,
+        busy: st[id]?.busy ?? 0,
+        queueLen: st[id] ? st[id].queues.high + st[id].queues.normal + st[id].queues.batch : 0,
+        breakerOpen: st[id]?.circuit?.state === 'open',
+        inRegistry: u !== undefined && apiKeyOf(u) !== undefined,
+      }
+    })
   }
 
   let draining = false
@@ -585,8 +602,8 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
     }
     const upstream = cfg.upstreams[alias]
     if (!upstream) { writeJson(res, 404, { error: { code: 'NOT_FOUND', detail: `unknown upstream ${alias}` } }); return }
-    if (process.env[upstream.apiKeyEnv] === undefined) {
-      writeFrame(res, { status: 503, code: 'UPSTREAM_FAILED', detail: `upstream ${alias} disabled: missing api key env ${upstream.apiKeyEnv} (§14.2)` })
+    if (apiKeyOf(upstream) === undefined) {
+      writeFrame(res, { status: 503, code: 'UPSTREAM_FAILED', detail: `upstream ${alias} disabled: neither apiKey nor env ${upstream.apiKeyEnv || '(unset)'} present (§14.2)` })
       return
     }
 
@@ -632,7 +649,7 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
       // 池不可用/成员全灭 → 回退路径寻址的 alias（§14：alias 寻址回退）。
     }
     const effectiveUpstream = cfg.upstreams[effectiveAlias] ?? upstream
-    const apiKey = process.env[effectiveUpstream.apiKeyEnv] ?? ''
+    const apiKey = apiKeyOf(effectiveUpstream) ?? ''
 
     // §5.4 优先级判定：显式头 > upstream defaultPriority > normal（升级可提 high）。
     const prioHeader = req.headers['x-agentos-priority']
@@ -681,7 +698,8 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
       })
       if (!decision.escalate) return false
       const target = poolMgr.pickEscalateTarget(routedPoolId)
-      if (target === null || process.env[cfg.upstreams[target.memberId]?.apiKeyEnv ?? ''] === undefined) return false
+      const targetUpstream = target !== null ? cfg.upstreams[target.memberId] : undefined
+      if (target === null || targetUpstream === undefined || apiKeyOf(targetUpstream) === undefined) return false
       const migration = poolMgr.applyEscalation({
         key: bindingKey,
         fromPool: routedPoolId,

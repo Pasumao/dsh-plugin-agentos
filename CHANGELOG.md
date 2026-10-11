@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.4.2（upstreams[].apiKey 内联 key + 真实上游首打）
+
+用户拍板「别搞环境变量，就整个配置文件测试」：
+
+- **`upstreams[].apiKey` 内联明文 key**：与 `apiKeyEnv` 二选一（内联优先），两者皆缺
+  仍按 §14.2 拒绝启用（503 响亮失败）。resolve 统一走 `apiKeyOf()`（网关四处
+  key 判定位全收敛：路由 503 闸、调度转发、直通、池成员注册表）。normalize 归一：
+  空串丢弃。⚠️ 内联 key 会随配置文件落盘（profile 副本/仓库）——本地测试便捷形态，
+  生产挂载仍建议 apiKeyEnv。
+- **真实上游首打（standalone 网关 + gitignore 的 `agentos.config.glm.json`）**：
+  本地测试使用供应商文档中的 OpenAI 兼容端点；凭据只存本机忽略的配置，不入库。旧配置片段：
+  `https://open.bigmodel.cn` + rewrite `/v1 → /api/coding/paas/v4` + 模型
+  `glm-5.3-flash`（凭据库里的 key 是 enc:v1 加密态不可用；`/api/anthropic` 是
+  harness 专用形态，OpenAI 兼容面走 /api/coding/paas/v4）。实测（sem=4）：
+  顺序单发 200/4.6s；8 连发 6×200 + 2×503 QUEUE_TIMEOUT（admissionTimeoutMs=10s
+  硬顶，排队→放行→超时三级语义逐字复现）；AIMD 延迟通道**实弹触发**——TTFT
+  median 5091ms > L_target 350ms 且积压正增 → sem 4→2（双条件门控工作），
+  streak=6 被延迟门槛拦住（加性增双门槛工作）；circuit 全程 closed（GLM 未 429，
+  sem=4 恰在其 ~5 并发上限内）；零 429/零泄漏（admitted=completed=9）。
+- 回归 = build + selfcheck 15 + smoke 29 + shellcheck 17 + node:test 87 套件全绿。
+- `agentos.config.glm.json` 已 gitignore（含明文 key，永不入库）；提交面只有
+  代码/测试/文档。
+
 ## 0.4.1（真机上游切 GLM：rewrite 路径改写 + 单 upstream 4 并发）
 
 用户拍板（2026-10-11）：DeepSeek 200 并发压不出调度语义，测试与真机上游改用 GLM

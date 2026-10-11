@@ -87,11 +87,14 @@ parsePath 不可寻址抛 UnknownRouteError(404)、AuditLog.write 单参形态�
 - **上游端点示例（0.4.1 起）**：cordis.patch.yml 指向 `open.bigmodel.cn`，
   `upstreams[].rewrite` 把客户端的 `/v1/...` 改写为 GLM 版本路径（默认
   `/api/coding/paas/v4` = 编码计划端点；普通 API key 把 `to` 改成 `/api/paas/v4`，
-  装反会 401/403）。key 走用户级 env `GLM_API_KEY`（缺失该 upstream 按 §14.2 拒绝
-  启用、调度端点 503 响亮失败）。选 GLM 弃 DeepSeek：GLM 账号并发上限低（≈5），
-  网关 4 并发即可真实触发排队/429/AIMD——DeepSeek 200 并发压不出调度语义。
-  单账号只开一个 upstream alias（并发是 per-upstream 信号量，多 alias 会合计超限）。
-  `agentos.config.json` 的 `deepseek-main` 是 agentos-sim **mock 驱动**配置，别名沿用。
+  装反会 401/403），模型实测可用 `glm-5.3-flash`。key 两种给法（0.4.2 起）：
+  `apiKeyEnv: GLM_API_KEY`（密文纪律首选）或 `apiKey` 内联明文（本地测试便捷，
+  ⚠️ 随配置落盘）；两者皆缺该 upstream 按 §14.2 拒绝启用、调度端点 503 响亮失败。
+  仓库根 `agentos.config.glm.json`（已 gitignore）是 standalone 真机测试配置样例。
+  选 GLM 弃 DeepSeek：GLM 账号并发上限低（≈5），网关 4 并发即可真实触发排队/429/AIMD
+  ——DeepSeek 200 并发压不出调度语义。单账号只开一个 upstream alias（并发是
+  per-upstream 信号量，多 alias 会合计超限）。`agentos.config.json` 的
+  `deepseek-main` 是 agentos-sim **mock 驱动**配置，别名沿用。
 - **与其它 AgentOS 实例不可同 profile 同时当 primary 挂载**：两个独立实例默认同端口
   8391 且互认对方为 foreign（PLUGIN_ID 相同则不互认——单例探活按 PLUGIN_ID 识别自身），
   后启动者按 §5.9 拒绝接管、降级 503。要多实例并存请改 `port`。

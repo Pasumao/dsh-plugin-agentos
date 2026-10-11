@@ -7,3 +7,4 @@ scheduler.ndjson
 reports/E2A-verdict.json
 reports/E2a-stats.json
 reports/E2a-gwstats.json
+agentos.config.glm.json

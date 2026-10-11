@@ -63,7 +63,13 @@ export interface PoolConfig {
 
 export interface UpstreamConfig {
   baseUrl: string;
-  /** env 变量名；缺失时该 upstream 拒绝启用（§14.2 key 纪律） */
+  /**
+   * key 二选一：`apiKey` 内联明文（本地测试便捷形态，配置文件直读零环境依赖）
+   * 或 `apiKeyEnv` 环境变量名（§14.2 密文纪律首选）。两者都缺 → 该 upstream
+   * 拒绝启用（§14.2：调度端点 503 UPSTREAM_FAILED 响亮失败，不炸宿主）。
+   */
+  apiKey?: string;
+  /** env 变量名；与 apiKey 至少配一个，均缺失时该 upstream 拒绝启用（§14.2） */
   apiKeyEnv: string;
   defaultPriority?: Priority;
   /** big.LITTLE 分档（§5.8：'big'|'little'；缺省未分档） */

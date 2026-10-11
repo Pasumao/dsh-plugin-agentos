@@ -81,6 +81,11 @@ section('shadow/enforce 双态 + 脏输入')
   const rwBad = normalizeConfig({ upstreams: { glm: { baseUrl: 'https://x', apiKeyEnv: 'K', rewrite: { from: 'v1', to: '/x' } } } })
   assert.equal(rwBad.upstreams.glm.rewrite, undefined)
   ok('upstream rewrite 归一（合法保留/非法丢弃，须以 / 开头）')
+  const inline = normalizeConfig({ upstreams: { glm: { baseUrl: 'https://x', apiKeyEnv: 'K', apiKey: '1430abc.secret' } } })
+  assert.equal(inline.upstreams.glm.apiKey, '1430abc.secret')
+  const inlineEmpty = normalizeConfig({ upstreams: { glm: { baseUrl: 'https://x', apiKeyEnv: 'K', apiKey: '' } } })
+  assert.equal(inlineEmpty.upstreams.glm.apiKey, undefined)
+  ok('upstream apiKey 内联归一（非空保留/空串丢弃，优先于 env）')
 }
 
 // ---------- 4) 身份三档（§5.3，依赖 scheduler.ts） ----------
