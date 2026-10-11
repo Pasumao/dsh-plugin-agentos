@@ -33,7 +33,7 @@ import type {
   UpstreamConfig,
 } from './types.js'
 
-export const VERSION = '0.3.0'
+export const VERSION = '0.4.0'
 // 常量单一事实来源 = routes.ts（避免各模块自持副本漂移——0.2.1 前 routes.ts
 // 的 PLUGIN_ID 曾停留旧插件名 'dsh-plugin-agentos'）。再导出维持 gateway 模块
 // 对外面（shell index.ts / CLI / selfcheck·smoke 从 gateway.js 取）。
@@ -74,6 +74,9 @@ export function normalizeConfig(partial: unknown): GatewayConfig {
   const raw = isObj(partial) ? partial : {}
   const g = isObj(raw['gateway']) ? raw['gateway'] : {}
   const r = isObj(raw['retry']) ? raw['retry'] : {}
+  const rt = isObj(raw['routing']) ? raw['routing'] : {}
+  const ci = isObj(raw['circuit']) ? raw['circuit'] : {}
+  const ai = isObj(raw['aimd']) ? raw['aimd'] : {}
 
   const upstreams: Record<string, UpstreamConfig> = {}
   if (isObj(raw['upstreams'])) {
@@ -86,16 +89,69 @@ export function normalizeConfig(partial: unknown): GatewayConfig {
       if (u['defaultPriority'] === 'high' || u['defaultPriority'] === 'normal' || u['defaultPriority'] === 'batch') {
         uc.defaultPriority = u['defaultPriority']
       }
-      if (u['class'] === 'high' || u['class'] === 'batch') {
+      // big.LITTLE 分档（§5.8）：'big'|'little'；其余值忽略（未分档）。
+      if (u['class'] === 'big' || u['class'] === 'little') {
         uc.class = u['class']
       }
       upstreams[alias] = uc
     }
   }
 
+  // ---- P2.5 池表（§14 pools）：members 必须都在 upstreams 注册（校验失败拒启）----
+  const pools: GatewayConfig['pools'] = {}
+  if (isObj(raw['pools'])) {
+    for (const [poolId, p] of Object.entries(raw['pools'])) {
+      if (!isObj(p)) continue
+      const members = Array.isArray(p['members']) ? p['members'].filter((x): x is string => typeof x === 'string') : []
+      for (const member of members) {
+        if (!Object.hasOwn(upstreams, member)) {
+          throw new Error(`pools.${poolId}: member "${member}" not in upstreams registry (§14)`)
+        }
+      }
+      if (members.length === 0) {
+        throw new Error(`pools.${poolId}: members must be a non-empty array of upstream aliases (§14)`)
+      }
+      const pc: GatewayConfig['pools'][string] = { members }
+      if (p['class'] === 'big' || p['class'] === 'little' || p['class'] === null) pc.class = p['class']
+      if (p['affinity'] === 'session-chain' || p['affinity'] === 'prefix-hash') pc.affinity = p['affinity']
+      if (typeof p['prefixBytes'] === 'number' && Number.isFinite(p['prefixBytes']) && p['prefixBytes'] > 0) pc.prefixBytes = Math.floor(p['prefixBytes'])
+      if (typeof p['loadMargin'] === 'number' && Number.isFinite(p['loadMargin']) && p['loadMargin'] > 0 && p['loadMargin'] <= 1) pc.loadMargin = p['loadMargin']
+      if (typeof p['boundedLoad'] === 'number' && Number.isFinite(p['boundedLoad']) && p['boundedLoad'] >= 1) pc.boundedLoad = p['boundedLoad']
+      if (typeof p['persistPath'] === 'string' || p['persistPath'] === null) pc.persistPath = p['persistPath']
+      pools[poolId] = pc
+    }
+  }
+
+  const rpmRaw = raw['rpm']
+  const rpm: number | null = rpmRaw === null
+    ? null
+    : (typeof rpmRaw === 'number' && Number.isFinite(rpmRaw) && rpmRaw > 0 ? Math.floor(rpmRaw) : 240)
+  const burstRaw = raw['rpmBurst']
+  const rpmBurst: number | null = typeof burstRaw === 'number' && Number.isFinite(burstRaw) && burstRaw > 0
+    ? Math.floor(burstRaw)
+    : null
+  const latRaw = ai['latencyTargetMs']
+  const latencyTargetMs: number | null = latRaw === null
+    ? null
+    : (typeof latRaw === 'number' && Number.isFinite(latRaw) && latRaw > 0 ? Math.floor(latRaw) : 350)
+
   const cfg: GatewayConfig = {
     port: intOr(raw['port'], 8391, 0),
     upstreams,
+    pools,
+    routing: { escalateAfterRetries: intOr(rt['escalateAfterRetries'], 2) },
+    rpm,
+    rpmBurst,
+    circuit: {
+      windowMs: intOr(ci['windowMs'], 60_000),
+      failRatio: typeof ci['failRatio'] === 'number' && Number.isFinite(ci['failRatio']) && ci['failRatio'] > 0 && ci['failRatio'] < 1 ? ci['failRatio'] : 0.5,
+      openMs: intOr(ci['openMs'], 30_000),
+    },
+    aimd: {
+      successStreak: intOr(ai['successStreak'], 20),
+      latencyTargetMs,
+      settlementMs: intOr(ai['settlementMs'], 5_000),
+    },
     gateway: {
       mode: g['mode'] === 'shadow' ? 'shadow' : 'enforce',
       concurrency: intOr(g['concurrency'], 4),
@@ -163,17 +219,19 @@ const delayUnref = (ms: number) => new Promise<void>((r) => {
 })
 
 /**
- * §5.3 prefix 档身份源：请求体 messages 前缀（512B；与 JS 版
- * `JSON.stringify(bodyObj?.messages ?? '').slice(0, 512)` 同语义）。
- * 0.2.1 前误传 upstream alias——同 upstream 全部匿名请求塌缩为同一身份，
- * per-identity DRR 公平与回声提级全部失真。解析失败得 ''（→ rt: 档）。
+ * §5.3 prefix 档身份源 + P2.5 池路由共用：请求体 messages 一次解析。
+ * prefix = `JSON.stringify(messages).slice(0, 512)`（与 JS 版同语义）；
+ * 解析失败得 messages=null / prefix=''（→ rt: 档 + 池不绑定）。
+ * 0.2.1 前误传 upstream alias 作前缀——同 upstream 全部匿名请求塌缩为同一身份，
+ * per-identity DRR 公平与回声提级全部失真。
  */
-function messagesPrefixOf(body: Buffer): string {
+function parseBodyMessages(body: Buffer): { messages: unknown; prefix: string } {
   try {
     const parsed: unknown = JSON.parse(body.toString('utf8'))
-    return JSON.stringify((parsed as { messages?: unknown } | null)?.messages ?? '').slice(0, 512)
+    const messages = (parsed as { messages?: unknown } | null)?.messages ?? null
+    return { messages, prefix: JSON.stringify(messages ?? '').slice(0, 512) }
   } catch {
-    return ''
+    return { messages: null, prefix: '' }
   }
 }
 
@@ -327,15 +385,20 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
     throw new Error(`port ${cfg.port} occupied by a non-agentos process; refusing to take over (§5.9)`)
   }
 
-  // ---- 惰性加载并行模块（scheduler/proxy/stats；契约见 types.ts）----
+  // ---- 惰性加载并行模块（scheduler/proxy/stats/pool；契约见 types.ts）----
   const schedulerMod = await import('./scheduler.js')
   const proxyMod = await import('./proxy.js')
   const statsMod = await import('./stats.js')
+  const poolMod = await import('./pool.js')
 
   const scheduler = new schedulerMod.LlmScheduler(Object.keys(cfg.upstreams), cfg.gateway.concurrency, {
     mode: cfg.gateway.mode,
     admissionTimeoutMs: cfg.gateway.admissionTimeoutMs,
     deadlineMs: cfg.gateway.deadlineMs,
+    rpm: cfg.rpm,
+    rpmBurst: cfg.rpmBurst,
+    circuit: cfg.circuit,
+    aimd: cfg.aimd,
   })
   const audit = new statsMod.AuditLog(cfg.logDir)
   // SelfHealth 由本网关的 healthTimer 统一驱动（250ms 拍）：autoStart 必须
@@ -343,6 +406,56 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
   // 恒为负，自健康数据全成噪声（0.2.1 校对发现）。intervalMs 与外部拍频一致。
   const health = new statsMod.SelfHealth({ autoStart: false, intervalMs: AUDIT_TIMER_MS })
   const healthTimer = setInterval(() => { try { health.tick() } catch { /* 忽略 */ } }, AUDIT_TIMER_MS)
+
+  // ---- P2.5 池路由（§5.8）：池表空 = 行为与无池一致；绑定表持久化挂 logDir ----
+  const poolEntries = Object.entries(cfg.pools)
+  const firstPool = poolEntries[0]
+  const poolPersist: import('./pool.js').PoolPersistOptions | undefined =
+    cfg.logDir !== undefined && firstPool !== undefined
+      ? {
+          path: join(cfg.logDir, firstPool[1].persistPath
+            ?? (poolEntries.length === 1 ? 'pool.json' : `pool.${firstPool[0]}.json`)),
+          ...(poolEntries.length === 1 ? {} : { poolId: firstPool[0] }),
+        }
+      : undefined
+  const poolMgr = new poolMod.PoolManager({
+    pools: poolEntries.map(([id, p]) => ({
+      id,
+      members: p.members,
+      class: p.class ?? null,
+      ...(p.affinity !== undefined ? { affinity: p.affinity } : {}),
+      ...(p.prefixBytes !== undefined ? { prefixBytes: p.prefixBytes } : {}),
+      ...(p.loadMargin !== undefined ? { loadMargin: p.loadMargin } : {}),
+      ...(p.boundedLoad !== undefined ? { boundedLoad: p.boundedLoad } : {}),
+    })),
+    escalateAfterRetries: cfg.routing.escalateAfterRetries,
+    onWarn: (msg: string) => process.stderr.write(`[agentos] pool: ${msg}\n`),
+    ...(poolPersist !== undefined ? { persist: poolPersist } : {}),
+  })
+  if (poolEntries.length > 0) void poolMgr.load().catch(() => { /* load 契约：损坏以空表启动，绝不拒启 */ })
+  /** 成员池类回退：upstream.class ?? 所属池 class（§5.8.2 类型路由分档）。 */
+  const memberClassOf = (id: string): 'big' | 'little' => {
+    const direct = cfg.upstreams[id]?.class
+    if (direct !== undefined) return direct
+    for (const [pid, p] of poolEntries) {
+      if (p.members.includes(id) && p.class != null) return p.class
+      void pid
+    }
+    return 'little'
+  }
+  /** 池成员实况快照（§5.8.3：路由/升级/work-steal 判定的数据源）。 */
+  const memberRecords = () => {
+    const st = scheduler.statsSnapshot().upstreams
+    return Object.keys(cfg.upstreams).map((id) => ({
+      id,
+      class: memberClassOf(id),
+      semCurrent: st[id]?.sem ?? 1,
+      busy: st[id]?.busy ?? 0,
+      queueLen: st[id] ? st[id].queues.high + st[id].queues.normal + st[id].queues.batch : 0,
+      breakerOpen: st[id]?.circuit?.state === 'open',
+      inRegistry: process.env[cfg.upstreams[id]?.apiKeyEnv ?? ''] !== undefined,
+    }))
+  }
 
   let draining = false
   let inFlight = 0
@@ -386,6 +499,7 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
     try { health.dispose() } catch { /* autoStart=false 时无内部定时器，防御性 */ }
     await drain()
     await audit.dispose().catch(() => { /* 尽力而为 */ })
+    await poolMgr.dispose().catch(() => { /* 绑定表 flush 尽力而为 */ })
     try { scheduler.dispose() } catch { /* 忽略 */ }
   }
 
@@ -423,7 +537,12 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
     if (pathname === '/scheduler/stats') {
       // 只读遥测端点：无鉴权（与 JS 版 gateway.js 行为一致；agentos-sim probe/assert 直接拉取）。
       // 写操作（/drain）才要求 loopback + Bearer（§12.3-7）。
-      writeJson(res, 200, { scheduler: scheduler.statsSnapshot(), self: health.snapshot(), inFlight })
+      writeJson(res, 200, {
+        scheduler: scheduler.statsSnapshot(),
+        self: health.snapshot(),
+        inFlight,
+        affinity: poolEntries.length > 0 ? poolMgr.affinityView() : undefined,
+      })
       return
     }
 
@@ -462,7 +581,7 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
     await runScheduled(req, res, alias, upstream, method, rest)
   }
 
-  /** 调度端点协调器：排队 → 转发（Gate1）→ 429 吸收循环 → release。 */
+  /** 调度端点协调器：池路由 → 排队 → 转发（Gate1）→ 429 归因吸收 → 升级 → release。 */
   async function runScheduled(req: IncomingMessage, res: ServerResponse, alias: string, upstream: UpstreamConfig, method: string, rest: string): Promise<void> {
     if (draining) {
       writeFrame(res, { status: 503, code: 'DRAIN', detail: 'gateway is draining (§13.2)' })
@@ -470,38 +589,94 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
     }
 
     const body = await readRawBody(req)
-    const apiKey = process.env[upstream.apiKeyEnv] ?? ''
+    const parsed = parseBodyMessages(body)
 
-    // §5.4 优先级判定：显式头 > upstream defaultPriority > normal。
+    // ---- P2.5 池路由（§5.8.3）：resolve 先于身份合成；迁移事件落审计 ----
+    let effectiveAlias = alias
+    let routedPoolId: string | null = null
+    let bindingKey: string | null = null
+    if (poolEntries.length > 0) {
+      poolMgr.updateMembers(memberRecords())
+      const decision = poolMgr.resolvePoolForRequest(
+        req.headers as Record<string, string | string[] | undefined>,
+        parsed.messages,
+        alias,
+      )
+      routedPoolId = decision.poolId
+      bindingKey = decision.bindingKey
+      for (const ev of decision.events) audit.write({ event: 'cache_migrate', ...ev })
+      const member = decision.memberId
+      if (member !== null && cfg.upstreams[member] !== undefined
+        && process.env[cfg.upstreams[member].apiKeyEnv] !== undefined) {
+        effectiveAlias = member
+      }
+      // 池不可用/成员全灭 → 回退路径寻址的 alias（§14：alias 寻址回退）。
+    }
+    const effectiveUpstream = cfg.upstreams[effectiveAlias] ?? upstream
+    const apiKey = process.env[effectiveUpstream.apiKeyEnv] ?? ''
+
+    // §5.4 优先级判定：显式头 > upstream defaultPriority > normal（升级可提 high）。
     const prioHeader = req.headers['x-agentos-priority']
     const prioExplicit = typeof prioHeader === 'string' && PRIORITIES.includes(prioHeader)
-    const priority: Priority = prioExplicit
+    let priority: Priority = prioExplicit
       ? (prioHeader as Priority)
-      : (upstream.defaultPriority ?? 'normal')
+      : (effectiveUpstream.defaultPriority ?? 'normal')
 
     const remoteInfo: { address?: string } = {}
     if (req.socket.remoteAddress !== undefined) remoteInfo.address = req.socket.remoteAddress
     const identity = schedulerMod.identityOf(
       req.headers as Record<string, string | string[] | undefined>,
       remoteInfo,
-      messagesPrefixOf(body), // §5.3：messages 前缀（非 alias）
+      parsed.prefix, // §5.3：messages 前缀（非 alias）
     )
 
     const simFault = process.env.SIM_FAULT === 'sched-error:1.0' // E10 注入钩子
 
     let attempts429 = 0
+    let escalated = false // §5.8.2 反馈升级一次性（单向，不重复触发）
     let slotHeld = false
     const hold = () => { if (!slotHeld) { slotHeld = true; inFlight++ } }
-    const drop = () => {
+    const drop = (outcome: 'ok' | 'timeout-kill' | 'upstream-5xx' | 'gate2-broken' | 'rate-limited' = 'ok') => {
       if (!slotHeld) return
       slotHeld = false
       inFlight--
-      try { scheduler.release(alias) } catch { /* 忽略 */ }
+      try { scheduler.release(effectiveAlias, outcome) } catch { /* 忽略 */ }
     }
+    /** 契约错误码 → §5.7 反馈分类（429 不经此路；PRIMITIVE_BROKEN 视 Gate2 断裂）。 */
+    const outcomeOfCode = (code: string): 'ok' | 'timeout-kill' | 'upstream-5xx' | 'gate2-broken' | 'rate-limited' =>
+      code === 'WATCHDOG' ? 'timeout-kill'
+        : code === 'GATE1_EXHAUSTED' ? 'upstream-5xx'
+          : code === 'PRIMITIVE_BROKEN' ? 'gate2-broken' : 'rate-limited'
 
     // 客户端断开：在途转发尽力完成（abort 只在 watchdog 触发）。
     let clientGone = false
     res.on('close', () => { clientGone = true })
+
+    /** P2.5 反馈升级（§5.8.2）：Gate1 终态失败 → 换 big 成员重发（一次性、单向）。 */
+    const tryEscalate = (): boolean => {
+      if (poolEntries.length === 0 || escalated || routedPoolId === null) return false
+      const decision = poolMgr.decideEscalation({
+        attempt: cfg.retry.gate1MaxAttempts,
+        currentMemberClass: memberClassOf(effectiveAlias),
+        bigAvailable: true,
+      })
+      if (!decision.escalate) return false
+      const target = poolMgr.pickEscalateTarget(routedPoolId)
+      if (target === null || process.env[cfg.upstreams[target.memberId]?.apiKeyEnv ?? ''] === undefined) return false
+      const migration = poolMgr.applyEscalation({
+        key: bindingKey,
+        fromPool: routedPoolId,
+        fromMember: effectiveAlias,
+        toPool: target.poolId,
+        toMember: target.memberId,
+      })
+      if (migration !== null) audit.write({ event: 'cache_migrate', ...migration })
+      audit.write({ event: 'escalate', from: effectiveAlias, to: target.memberId, attempt: cfg.retry.gate1MaxAttempts })
+      effectiveAlias = target.memberId
+      priority = decision.priorityAfter
+      escalated = true
+      return true
+    }
 
     // 429 吸收循环（§5.12/§5.13）：吸收 ≤absorb429Max 次，超出透传。
     for (;;) {
@@ -510,15 +685,15 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
       // ---- 排队准入（admission 超时在网关侧兜底，queue full 由契约帧上报）----
       let acquired = false
       let consumed = false
-      const acquireP = scheduler.acquire(alias, { identity, priority, enqueueTs: Date.now() })
+      const acquireP = scheduler.acquire(effectiveAlias, { identity, priority, enqueueTs: Date.now() })
         .then(() => { acquired = true })
       // 兜底计时器 unref（delayUnref）：不随请求堆积持有事件循环引用。
       const admission = delayUnref(cfg.gateway.admissionTimeoutMs).then(() => 'admission-timeout' as const)
       const turn = await Promise.race([acquireP.then(() => 'acquired' as const), admission])
       if (turn === 'admission-timeout') {
         // 迟到的 acquire 名额必须归还，否则信号量泄漏。
-        void acquireP.then(() => { if (!consumed) { try { scheduler.release(alias) } catch { /* 忽略 */ } } }).catch(() => { /* 忽略 */ })
-        audit.write({ event: 'REQUEST', outcome: 'QUEUE_TIMEOUT', upstream: alias, identity })
+        void acquireP.then(() => { if (!consumed) { try { scheduler.release(effectiveAlias, 'rate-limited') } catch { /* 忽略 */ } } }).catch(() => { /* 忽略 */ })
+        audit.write({ event: 'REQUEST', outcome: 'QUEUE_TIMEOUT', upstream: effectiveAlias, identity })
         writeFrame(res, { status: 503, code: 'QUEUE_TIMEOUT', detail: `queue admission timed out after ${cfg.gateway.admissionTimeoutMs}ms`, retryAfterMs: 1000 })
         return
       }
@@ -529,7 +704,7 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
         if (simFault) throw new Error('SIM_FAULT sched-error')
 
         // ---- 转发：Gate1 重试在 proxy 内保 slot；watchdog（T1 硬顶）在此兜底 ----
-        const target = new URL(upstream.baseUrl)
+        const target = new URL(effectiveUpstream.baseUrl)
         const targetUrl = `${target.protocol}//${target.host}${rest}`
         const fwdHeaders: Record<string, string> = {}
         const ct = req.headers['content-type']
@@ -537,7 +712,7 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
         fwdHeaders['accept-encoding'] = 'identity'
         const controller = new AbortController()
         const args = {
-          upstream,
+          upstream: effectiveUpstream,
           apiKey,
           method,
           targetUrl,
@@ -557,24 +732,26 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
           ])
           if (winner.kind === 'watchdog') {
             void fwdP.catch(() => { /* 后台转发结果丢弃 */ })
-            drop()
-            audit.write({ event: 'REQUEST', outcome: 'WATCHDOG', upstream: alias, identity, deadlineMs: cfg.gateway.deadlineMs })
+            drop('timeout-kill')
+            audit.write({ event: 'REQUEST', outcome: 'WATCHDOG', upstream: effectiveAlias, identity, deadlineMs: cfg.gateway.deadlineMs })
             writeFrame(res, { status: 504, code: 'WATCHDOG', detail: `request exceeded deadlineMs=${cfg.gateway.deadlineMs} (T1)` })
             return
           }
           r = winner.v
         } catch (e) {
-          drop()
           const frame = frameOf(e)
+          drop(frame ? outcomeOfCode(frame.code) : 'rate-limited')
+          // ---- P2.5 反馈升级：Gate1 重试耗尽（抛出形态）→ 换 big 重发一次 ----
+          if (frame?.code === 'GATE1_EXHAUSTED' && tryEscalate()) continue
           if (frame) {
-            audit.write({ event: 'REQUEST', outcome: frame.code, upstream: alias, identity })
+            audit.write({ event: 'REQUEST', outcome: frame.code, upstream: effectiveAlias, identity })
             writeFrame(res, frame)
             return
           }
           throw e
         }
 
-        // ---- 429：吸收重排队或透传（不走 Gate1 计数）----
+        // ---- 429：归因吸收重排队或透传（不走 Gate1 计数；两通道分离 §5.5/§5.7）----
         if (r.status === 429) {
           // Retry-After 优先取 proxy 层已解析值（支持 HTTP-date 形态），
           // 本地秒数解析仅作兜底。
@@ -584,41 +761,56 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
             : parseRetryAfterMs(r.headers)
           if (attempts429 < cfg.retry.absorb429Max) {
             attempts429++
-            try { scheduler.absorb429(alias, retryAfterMs ?? 1000) } catch { /* 忽略 */ }
-            drop()
-            audit.write({ event: '429_ABSORB', upstream: alias, attempt: attempts429, retryAfterMs: retryAfterMs ?? null })
+            try {
+              scheduler.absorb429(effectiveAlias, retryAfterMs, {
+                headers: r.headers,
+                bucketBottomed: scheduler.isBucketBottomed(effectiveAlias),
+              })
+            } catch { /* 忽略 */ }
+            drop('rate-limited')
+            audit.write({ event: '429_ABSORB', upstream: effectiveAlias, attempt: attempts429, retryAfterMs: retryAfterMs ?? null })
             continue // 吸收：退回队首重排队
           }
-          drop()
+          drop('rate-limited')
           const headers: Record<string, string> = { 'content-type': 'application/json' }
           if (retryAfterMs !== null) headers['retry-after'] = String(Math.max(1, Math.ceil(retryAfterMs / 1000)))
           res.writeHead(429, headers)
           res.end(r.body)
-          audit.write({ event: 'REQUEST', outcome: '429-passthrough', upstream: alias, identity, attempts429 })
+          audit.write({ event: 'REQUEST', outcome: '429-passthrough', upstream: effectiveAlias, identity, attempts429 })
           return
         }
 
-        // ---- 正常回写 ----
-        drop()
-        if (clientGone) { audit.write({ event: 'REQUEST', outcome: 'client-gone', upstream: alias }); return }
+        // ---- P2.5 反馈升级：Gate1 终态 5xx（返回形态）→ 换 big 重发一次 ----
+        if (r.status >= 500 && tryEscalate()) {
+          drop('upstream-5xx')
+          continue
+        }
+
+        // ---- §5.5 通道二采样 + 正常回写（终态反馈按状态分类，§5.7）----
+        const fwdDetail = r as import('./proxy.js').ForwardResultDetail
+        scheduler.reportLatency(effectiveAlias, fwdDetail.isSse === true
+          ? { ttftMs: fwdDetail.tap?.ttfbMs ?? null, streaming: true }
+          : { ttftMs: typeof fwdDetail.serviceMs === 'number' ? fwdDetail.serviceMs : null, streaming: false })
+        drop(r.status >= 500 ? 'upstream-5xx' : r.status >= 400 ? 'rate-limited' : 'ok')
+        if (clientGone) { audit.write({ event: 'REQUEST', outcome: 'client-gone', upstream: effectiveAlias }); return }
         const outHeaders: Record<string, string> = { ...r.headers }
         if (!Object.keys(outHeaders).some((k) => k.toLowerCase() === 'content-type')) {
           outHeaders['content-type'] = 'application/json'
         }
         res.writeHead(r.status, outHeaders)
         res.end(r.body)
-        audit.write({ event: 'REQUEST', outcome: 'ok', upstream: alias, status: r.status, identity, bytes: r.body.length })
+        audit.write({ event: 'REQUEST', outcome: 'ok', upstream: effectiveAlias, status: r.status, identity, bytes: r.body.length })
         return
       } catch (e) {
-        drop()
         const frame = frameOf(e)
+        drop(frame ? outcomeOfCode(frame.code) : 'rate-limited')
         if (!frame) {
           // fail-open（§12.4 模式一）：调度子系统异常 → 直通转发，宁超发不卡死。
-          audit.write({ event: 'FAIL_OPEN', upstream: alias, error: String((e as Error)?.message ?? e) })
-          await forwardFailOpen(res, upstream, apiKey, method, rest, body)
+          audit.write({ event: 'FAIL_OPEN', upstream: effectiveAlias, error: String((e as Error)?.message ?? e) })
+          await forwardFailOpen(res, effectiveUpstream, apiKey, method, rest, body)
           return
         }
-        audit.write({ event: 'REQUEST', outcome: frame.code, upstream: alias, identity })
+        audit.write({ event: 'REQUEST', outcome: frame.code, upstream: effectiveAlias, identity })
         writeFrame(res, frame)
         return
       }

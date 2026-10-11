@@ -13,6 +13,18 @@ export interface GatewayConfig {
   port: number;
   /** upstream alias → 配置；路径寻址按 /<alias>/... 解析（§5.1） */
   upstreams: Record<string, UpstreamConfig>;
+  /** P2.5 池表（§14 pools；空对象 = 行为与无池一致） */
+  pools: Record<string, PoolConfig>;
+  /** §14 routing：池路由全局参数（本批只接 escalateAfterRetries；workSteal 接线待下批） */
+  routing: { escalateAfterRetries: number };
+  /** §5.6 令牌桶：per-upstream RPM（§14 默认 240）；null = 桶停用 */
+  rpm: number | null;
+  /** §5.6 burst；null = 派生默认 gateway.concurrency */
+  rpmBurst: number | null;
+  /** §5.7 熔断器参数 */
+  circuit: { windowMs: number; failRatio: number; openMs: number };
+  /** §5.5 AIMD 三通道参数（latencyTargetMs null = 延迟通道停用；350 = M9 定版） */
+  aimd: { successStreak: number; latencyTargetMs: number | null; settlementMs: number };
   gateway: {
     /** shadow = sem/queue 全部无穷大，纯代理 + 全遥测（A2） */
     mode: 'shadow' | 'enforce';
@@ -34,13 +46,28 @@ export interface GatewayConfig {
   logDir?: string;
 }
 
+/** §14 pools.<id>：池别名 → 池配置（members 必须都在 upstreams 注册，校验失败拒启）。 */
+export interface PoolConfig {
+  members: string[];
+  /** 'big'|'little'|null（同构池缺省 null，§5.8.2） */
+  class?: 'big' | 'little' | null;
+  /** 绑定表持久化文件名（相对 logDir；缺省首池 pool.json、多池 pool.<id>.json；null = 不持久化） */
+  persistPath?: string | null;
+  affinity?: 'session-chain' | 'prefix-hash';
+  prefixBytes?: number;
+  /** θ（默认 0.8） */
+  loadMargin?: number;
+  /** 有界负载阈值（默认 1.25） */
+  boundedLoad?: number;
+}
+
 export interface UpstreamConfig {
   baseUrl: string;
   /** env 变量名；缺失时该 upstream 拒绝启用（§14.2 key 纪律） */
   apiKeyEnv: string;
   defaultPriority?: Priority;
-  /** big.LITTLE 分档字段（§5.8，P2 消费） */
-  class?: 'high' | 'batch';
+  /** big.LITTLE 分档（§5.8：'big'|'little'；缺省未分档） */
+  class?: 'big' | 'little';
 }
 
 export type Priority = 'high' | 'normal' | 'batch';
@@ -135,18 +162,45 @@ export interface SchedulerStats {
     sem: number;
     queues: Record<Priority, number>;
     stats: { admitted: number; completed: number; rejected: number };
+    /** §5.7 熔断器快照（P2 起挂载） */
+    circuit?: { state: 'closed' | 'open' | 'half-open'; samples: number; failures: number; totalOpens: number };
+    /** §5.6 令牌桶快照（rpm 未配置时缺省） */
+    bucket?: { rate: number; burst: number; tokens: number; starved: boolean };
+    /** §5.5 AIMD 视图（P2 起挂载） */
+    aimd?: { current: number; min: number; max: number; streak: number; medianMs: number | null; attributions: number };
   }>;
 }
+
+/** release 的结果信号（§5.7 反馈分类；缺省 'ok' 兼容旧调用）。 */
+export type ReleaseOutcome = 'ok' | 'timeout-kill' | 'upstream-5xx' | 'gate2-broken' | 'rate-limited';
+
+/** TTFT 样本（§5.5：仅首次成功响应的首 content token 时刻；错误/429 不入样本）。 */
+export interface LatencyReport { ttftMs: number | null; streaming: boolean }
 
 export declare function identityOf(headers: Record<string, string | string[] | undefined>, remoteInfo: { address?: string }, prefix: string): string;
 
 /** 三队列 + DRR + starve/aging + 自适应 deadline + watchdog（§5.2，实现见 scheduler.ts） */
 export declare class LlmScheduler {
-  constructor(upstreams: string[], concurrency: number, opts: { mode: 'shadow' | 'enforce'; admissionTimeoutMs: number; deadlineMs: number });
+  constructor(upstreams: string[], concurrency: number, opts: {
+    mode: 'shadow' | 'enforce';
+    admissionTimeoutMs: number;
+    deadlineMs: number;
+    /** §5.6 令牌桶（P2）；null = 停用 */
+    rpm?: number | null;
+    rpmBurst?: number | null;
+    /** §5.7 熔断器（P2） */
+    circuit?: { windowMs: number; failRatio: number; openMs: number };
+    /** §5.5 AIMD 三通道（P2） */
+    aimd?: { successStreak: number; latencyTargetMs: number | null; settlementMs: number };
+  });
   /** 获得执行名额；enforce 态排队，shadow 态直通 */
   acquire(upstream: string, req: SchedulableRequest): Promise<void>;
-  release(upstream: string): void;
-  absorb429(upstream: string, retryAfterMs: number): void;
+  /** 原语结束；outcome 决定 §5.7/§5.5 反馈分类（缺省 'ok'） */
+  release(upstream: string, outcome?: ReleaseOutcome): void;
+  /** Gate1 窗口内 429：归因（头优先）后并发域减 sem / 速率域罚令牌桶（§5.5） */
+  absorb429(upstream: string, retryAfterMs: number | null, hint?: { headers?: Record<string, string>; bucketBottomed?: boolean }): void;
+  /** §5.5 通道二采样（tap 的 ttfbMs；成功逻辑请求恰一条） */
+  reportLatency(upstream: string, sample: LatencyReport): void;
   statsSnapshot(): SchedulerStats;
   dispose(): void;
 }

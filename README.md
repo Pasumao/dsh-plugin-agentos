@@ -43,11 +43,18 @@ node WORKSPACE/agentos-sim/assert.mjs --exp E2-a --mock http://127.0.0.1:9001 \
 | `src/errors.ts` | 错误契约 8 码 → HTTP + X-AgentOS-Error 码头/指纹回声（§5.12/B5） |
 | `src/routes.ts` | alias 注册表 / 路径寻址 / apiKeyEnv 纪律（§5.1/B6、§14.2） |
 | `src/retry.ts` | Gate1 全语义决策 + Gate2 终态帧（§5.13/B7） |
-| `src/scheduler.ts` | 三队列 DRR / starve-aging / 自适应 deadline / watchdog / AIMD / 回声窗（§5.2/5.3/5.5） |
+| `src/scheduler.ts` | 三队列 DRR / starve-aging / 自适应 deadline / watchdog / 回声窗 / 放行双闸门（熔断→令牌桶）（§5.2/5.3/5.5/5.6/5.7） |
 | `src/proxy.ts` | forwardOnce / slot 内自旋重试 / SseTap / injectUsage 三守卫（§5.13/5.11/§6） |
-| `src/gateway.ts` | normalizeConfig / 单例二次探活 / 429 吸收循环 / fail-open / drain / admin（§5.4/5.9/12/13/14） |
+| `src/circuit.ts` | 熔断器：三态惰性翻转 / 时间+样本双窗 / half-open 单探针 / 429-4xx 不反馈（§5.7） |
+| `src/tokenbucket.ts` | 令牌桶：rate=RPM/60、burst=C、对称小 AIMD 罚与恢复窗校准面（§5.6/F13） |
+| `src/aimd.ts` | AIMD 三通道：错误/延迟（TTFT median 双条件门控）/成功 + 429 归因（头优先+启发式）（§5.5） |
+| `src/pool.ts` | PoolManager：绑定键 sess:/pfx:+盐子键 / pow2+有界负载+θ / CACHE_MIGRATE 三类 / big.LITTLE 升级 / work-steal 谓词 / 池持久化（§5.8/P2.5） |
+| `src/gateway.ts` | normalizeConfig / 单例二次探活 / 429 吸收循环 / 归因喂送 / 反馈升级 / 池路由 / fail-open / drain / admin（§5.4/5.8/5.9/12/13/14） |
 | `src/gateway/index.ts` | standalone CLI |
 | `src/index.ts` | dsh 插件壳：webServer 可选探测（`ctx.get('webServer')`，无服务得 undefined）+ `/agentos/status` 诊断路由 + effect 优雅停机 + §12.4 降级（`npm run shellcheck` 17 项） |
+
+单元测试（`npm run test:node`，83 用例 / 525 断言）：`tests/p2a/`（熔断器+令牌桶 40）、
+`tests/p2b/`（AIMD 三通道+归因 26）、`tests/p2c/`（PoolManager 17）。
 
 ## 与 legacy 版已声明的语义差异
 

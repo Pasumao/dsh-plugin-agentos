@@ -68,12 +68,13 @@ section('shadow/enforce 双态 + 脏输入')
   const dirty = normalizeConfig({ port: 'NaN', gateway: null, retry: 'x', extra: true })
   assert.equal(dirty.port, 8391)
   assert.equal(dirty.gateway.mode, 'enforce')
-  assert.deepEqual(Object.keys(dirty).sort(), ['gateway', 'port', 'retry', 'upstreams'], '未知字段不透传')
+  // P2 起 §14 配置面扩展：pools/routing/rpm/rpmBurst/circuit/aimd 常驻归一（§14.1）
+  assert.deepEqual(Object.keys(dirty).sort(), ['aimd', 'circuit', 'gateway', 'pools', 'port', 'retry', 'routing', 'rpm', 'rpmBurst', 'upstreams'], '未知字段不透传')
   ok('非数值/异形输入落到默认值，形状不漂移')
-  const up = normalizeConfig({ upstreams: { main: { baseUrl: 'https://api.example.com', apiKeyEnv: 'K', defaultPriority: 'batch', class: 'high', junk: 1 } } })
+  const up = normalizeConfig({ upstreams: { main: { baseUrl: 'https://api.example.com', apiKeyEnv: 'K', defaultPriority: 'batch', class: 'big', junk: 1 } } })
   assert.equal(up.upstreams.main.baseUrl, 'https://api.example.com')
   assert.equal(up.upstreams.main.defaultPriority, 'batch')
-  assert.equal(up.upstreams.main.class, 'high')
+  assert.equal(up.upstreams.main.class, 'big')
   ok('upstream 表归一（优先级/分档保留，杂字段剔除）')
 }
 

@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.4.0（P2 策略完善 + P2.5 多 upstream 内核：三并行子智能体 + 架构师接线）
+
+三个并行子智能体（git worktree 隔离，冻结区零触碰）各交付一个纯内核模块，架构师统一接线
+（types.ts 契约扩展 + scheduler 放行闸门 + gateway 协调面）。**回归面 = build 零错 +
+selfcheck 13 + smoke 29 + shellcheck 17 + node:test 83 用例（525 断言）全绿**：
+
+- **§5.7 熔断器 `src/circuit.ts`**（Agent A）：三态惰性翻转、时间窗（60s）×样本窗（20）双上限、
+  开闸最小样本 5、open 30s → half-open 单探针；反馈分类 429/4xx 显式不入窗
+  （「负载与健康是两条通道」可运行时验证）。
+- **§5.6 令牌桶 `src/tokenbucket.ts`**（Agent A）：rate=RPM/60、burst=C；对称小 AIMD 执行面
+  （applyPenalty 封底 / calibrateWindow 有头直校·无头按观察间隔）；惰性补币 + tick 兜底 +
+  onAvailable 唤醒钩子。
+- **§5.5 AIMD 三通道 `src/aimd.ts`**（Agent B）：错误通道（并发域 429/超时 ×0.5）、
+  延迟通道（TTFT median 每 5s 窗口结算，超标×积压正增长双条件门控）、成功通道（streak 20 +
+  延迟达标双门槛）；429 归因（Retry-After ≤1.5s→并发域 / 分钟窗头→速率域 / 无头→令牌桶触底
+  启发式，证据留痕）；速率域对称小 AIMD 决策策略（罚 factor+floor / 恢复窗校准）；shadow 态
+  只遥测不 apply。
+- **§5.8/P2.5 PoolManager `src/pool.ts`**（Agent C）：绑定键 `sess:`/`pfx:`+会话盐子键、
+  pow2 放置 + 有界负载疏散滞回 + θ 改派、CACHE_MIGRATE 恰三类计数（首次绑定/疏散/放置不计）、
+  反馈升级四条件单向谓词、work-steal 六守卫谓词+借还记账、`{version:1}` 持久化（损坏空表启动
+  绝不拒启）、affinityView stats 面。
+- **架构师接线**：① scheduler 放行双闸门（熔断探测位→令牌桶→sem，桶拒绝先还探针位防
+  half-open 泄漏，被闸 item 原样退回队首）；release 按 outcome 喂反馈分类（watchdog→
+  timeout-kill、Gate1 耗尽→upstream-5xx、PRIMITIVE_BROKEN→gate2-broken、429 吸收→纯记账）；
+  429 归因入口（头+桶触底启发式喂 classify429）；tick 补桶币+喂积压。② gateway normalizeConfig
+  扩 §14 P2 面（pools/routing/rpm/rpmBurst/circuit/aimd，池 members 校验失败拒启）；请求路径
+  先池 resolve（§5.8.3 先于身份合成）再排队；SseTap ttfbMs（流式）/serviceMs（非流式）喂
+  AIMD 通道二；Gate1 终态失败（返回或抛出形态）触发反馈升级换 big 重发（一次性单向）；
+  `/scheduler/stats` 顶层 affinity 键。③ types.ts 契约同步（ReleaseOutcome/LatencyReport/
+  SchedulerStats 扩展/PoolConfig；upstream class 修正为 'big'|'little'）。
+- **本批明确 deferred**：work-steal 网关侧真实改派（谓词与记账面已就绪）、多 key 轮转
+  （keys.ts）、per-upstream retry 码集/rpm 覆盖、多池各自持久化文件。
+- selfcheck 随 §14 配置面扩展更新断言口径（defaultConfig 键集 + upstream class='big'）。
+
 ## 0.3.0（正名：接管 `dsh-plugin-agentos` 名号，吸收 legacy 语义文档）
 
 用户拍板「旧版删掉、只留 TS 版、名字正常叫」后的正名批次：

@@ -26,7 +26,24 @@
 import { createHash } from 'node:crypto';
 // errors.ts 由并行模块实现（契约：IGatewayError，构造形如 new GatewayError(code, context)）。
 import { GatewayError } from './errors.js';
-import type { Priority, SchedulerStats, SchedulableRequest } from './types.js';
+import { CircuitBreaker } from './circuit.js';
+import { TokenBucket } from './tokenbucket.js';
+import { AimdController } from './aimd.js';
+import type {
+  Classify429Input,
+  RatePenalty,
+  RateWindowCalibration,
+  TokenRateControl,
+} from './aimd.js';
+import type { CircuitSnapshot } from './circuit.js';
+import type { TokenBucketSnapshot } from './tokenbucket.js';
+import type {
+  LatencyReport,
+  Priority,
+  ReleaseOutcome,
+  SchedulerStats,
+  SchedulableRequest,
+} from './types.js';
 
 export const PRIORITIES: readonly Priority[] = ['high', 'normal', 'batch'];
 
@@ -86,35 +103,98 @@ interface QItem {
   rejectGate: (err: unknown) => void;
 }
 
-/** 单个 upstream 的调度单元：独立 sem + 独立队列（§5.8）。 */
+/** 单个 upstream 的调度单元：独立 sem + 独立队列 + 独立熔断/令牌桶/AIMD（§5.8「CPU 插槽」）。 */
 class Unit {
   readonly id: string;
-  /** shadow 态 sem=∞（纯代理 + 全遥测，A2）；enforce 才真正限流。 */
+  /** shadow 态 sem=∞（纯代理 + 全遥测，A2）；enforce 态有效并发以 aimd.sem 为准。 */
   sem: { current: number };
+  readonly shadow: boolean;
   readonly minC: number;
   readonly maxC: number;
   busy = 0;
   completed = 0;
+  /** §5.7 熔断器（每 upstream 独立；open = 排队不转发）。 */
+  readonly circuit: CircuitBreaker;
+  /** §5.6 令牌桶（rpm 未配置 = null 停用）。 */
+  readonly bucket: TokenBucket | null;
+  /** §5.5 AIMD 三通道控制器（enforce 态经 onApply 驱动有效并发；shadow 只遥测）。 */
+  readonly aimd: AimdController;
+  /** 令牌桶衔接面：aimd 速率域罚/校准 → bucket（floor 单位 tokens/s → tokens/ms）。 */
+  readonly rateControl: TokenRateControl | undefined;
   /** 每级：Map<identityKey, QItem[]>（插入序即轮询序——放行后重插到尾部实现 DRR）。 */
   readonly queues: Record<Priority, Map<string, QItem[]>> = {
     high: new Map(), normal: new Map(), batch: new Map(),
   };
   dispatchesSinceBatch = 0;
-  successStreak = 0;
   readonly aimdTrack: { t: number; sem: number; why: string }[] = [];
-  /** 滚动窗口（32）估计 E[service]；冷启动 30s（P1 决策）。 */
+  /** 滚动窗口（32）估计 E[service]；冷启动 30s（P1 决策）；仅成功样本（§5.5 采样口径同理）。 */
   readonly serviceMs: number[] = [];
   lastDispatchAt: number | null = null;
   absorbed429 = 0;
   passthrough429 = 0;
   stats = { admitted: 0, rejected: 0, queueTimeout: 0, admissionTimeout: 0 };
 
-  constructor(id: string, mode: 'shadow' | 'enforce', concurrency: number, minC: number, maxC: number) {
+  constructor(
+    id: string,
+    mode: 'shadow' | 'enforce',
+    concurrency: number,
+    minC: number,
+    maxC: number,
+    p2: {
+      rpm: number | null;
+      rpmBurst: number | null;
+      circuit: { windowMs: number; failRatio: number; openMs: number };
+      aimd: { successStreak: number; latencyTargetMs: number | null; settlementMs: number };
+    },
+    hooks: { onBucketAvailable: (unit: Unit) => void },
+  ) {
     this.id = id;
-    this.sem = { current: mode === 'shadow' ? Infinity : concurrency };
+    this.shadow = mode === 'shadow';
+    this.sem = { current: this.shadow ? Infinity : concurrency };
     this.minC = minC;
     this.maxC = maxC;
+    this.circuit = new CircuitBreaker({
+      windowMs: p2.circuit.windowMs,
+      failureRateThreshold: p2.circuit.failRatio,
+      openMs: p2.circuit.openMs,
+    });
+    this.bucket = p2.rpm === null
+      ? null
+      : new TokenBucket(p2.rpmBurst ?? concurrency, p2.rpm / 60, {
+          onAvailable: () => hooks.onBucketAvailable(this),
+        });
+    this.aimd = new AimdController({
+      minC,
+      maxC,
+      initialC: concurrency,
+      successStreak: p2.aimd.successStreak,
+      latencyTargetMs: p2.aimd.latencyTargetMs,
+      settlementMs: p2.aimd.settlementMs,
+      shadow: this.shadow,
+      onApply: (sem, why) => {
+        if (this.shadow) return; // 防御：shadow 只遥测（控制器侧已不调，双保险）
+        this.sem.current = sem;
+        this.aimdTrack.push({ t: Date.now(), sem, why });
+      },
+    });
+    this.rateControl = this.bucket
+      ? {
+          applyPenalty: (penalty: RatePenalty) => {
+            this.bucket?.applyPenalty(penalty.factor, penalty.floor / 1000); // tokens/s → tokens/ms
+          },
+          calibrateWindow: (c: RateWindowCalibration) => {
+            // 头档：windowMs 即重试窗边界（语义同 retryAfterMs）；估计/默认档按观察窗处理。
+            if (c.source === 'retry-after-header') this.bucket?.calibrateWindow({ retryAfterMs: c.windowMs });
+            else this.bucket?.calibrateWindow({ observedIntervalMs: c.windowMs });
+          },
+        }
+      : undefined;
     this.aimdTrack.push({ t: Date.now(), sem: this.sem.current, why: 'init' });
+  }
+
+  /** enforce 态有效并发 = aimd.sem（惰性结算）；shadow = ∞。 */
+  semLimit(): number {
+    return this.shadow ? Infinity : this.aimd.sem;
   }
 
   queueLen(): number {
@@ -159,33 +239,13 @@ class Unit {
   computeDeadline(item: QItem, admissionTimeoutMs: number, defaultServiceMs: number): number {
     const e = this.meanServiceMs(defaultServiceMs);
     const ahead = this.queueLen();
-    const est = (ahead / Math.max(1, this.sem.current)) * e;
+    const est = (ahead / Math.max(1, this.semLimit())) * e;
     return item.arrivedAt + admissionTimeoutMs + est;
   }
 
   estimateWaitMs(admissionTimeoutMs: number, defaultServiceMs: number): number {
     const e = this.meanServiceMs(defaultServiceMs);
-    return (this.queueLen() / Math.max(1, this.sem.current)) * e;
-  }
-
-  /** AIMD 成功通道（§5.5）：successStreak 连续达标 → 加性增 +1（≤maxC）。 */
-  aimdSuccess(successStreakNeed: number): void {
-    this.serviceMs.push(this.lastDispatchAt !== null ? Date.now() - this.lastDispatchAt : 0);
-    if (this.serviceMs.length > 32) this.serviceMs.shift();
-    this.successStreak++;
-    if (this.successStreak >= successStreakNeed && this.sem.current < this.maxC) {
-      this.sem.current = Math.min(this.maxC, this.sem.current + 1);
-      this.successStreak = 0;
-      this.aimdTrack.push({ t: Date.now(), sem: this.sem.current, why: 'success-streak' });
-    }
-  }
-
-  /** AIMD 错误通道：并发域 429 / 超时 → 乘减 ×0.5（minC 封底）。 */
-  aimdHalve(why: string): void {
-    this.successStreak = 0;
-    if (this.sem.current === Infinity) return; // shadow 只记账不动 sem
-    this.sem.current = Math.max(this.minC, Math.floor(this.sem.current * 0.5));
-    this.aimdTrack.push({ t: Date.now(), sem: this.sem.current, why });
+    return (this.queueLen() / Math.max(1, this.semLimit())) * e;
   }
 }
 
@@ -194,6 +254,14 @@ export interface SchedulerOptions {
   admissionTimeoutMs: number;
   /** T1 硬顶 watchdog（watchdog，从到达起算；不覆盖 T2 在途——T2 由 proxy killAfterMs 管）。 */
   deadlineMs: number;
+  /** §5.6 令牌桶：per-upstream RPM；null = 停用（P2 起默认 240，§14）。 */
+  rpm?: number | null;
+  /** §5.6 burst；缺省派生 concurrency。 */
+  rpmBurst?: number | null;
+  /** §5.7 熔断器参数（默认 60s 窗 / 50% / open 30s）。 */
+  circuit?: { windowMs: number; failRatio: number; openMs: number };
+  /** §5.5 AIMD 三通道参数（默认 streak 20 / L_target 350 / 窗 5s）。 */
+  aimd?: { successStreak: number; latencyTargetMs: number | null; settlementMs: number };
 }
 
 /**
@@ -222,7 +290,6 @@ export class LlmScheduler {
   private readonly defaultServiceMs = 30000; // E[service] 冷启动估计
   private readonly watchdogWaiveMs = 1000; // watchdog 豁免窗：队首 + 满载豁免一次 +1000ms
   private readonly backpressureRetryAfterMs = 15000; // > dsh maxDelayMs 10s，促放弃（§5.12）
-  private readonly aimdSuccessStreak = 20; // 加性增门控
   private readonly drainMs = 30000;        // 优雅停机排水预算（§13.2）
 
   constructor(upstreams: string[], concurrency: number, opts: SchedulerOptions) {
@@ -231,7 +298,14 @@ export class LlmScheduler {
     // normalizeConfig 的 minConcurrency/maxConcurrency，语义等价：AIMD 在界内逼近）。
     const minC = 1;
     const maxC = Math.max(2, concurrency * 2);
-    for (const id of upstreams) this.units.set(id, new Unit(id, opts.mode, concurrency, minC, maxC));
+    const p2 = {
+      rpm: opts.rpm ?? null,
+      rpmBurst: opts.rpmBurst ?? null,
+      circuit: opts.circuit ?? { windowMs: 60_000, failRatio: 0.5, openMs: 30_000 },
+      aimd: opts.aimd ?? { successStreak: 20, latencyTargetMs: 350, settlementMs: 5_000 },
+    };
+    const hooks = { onBucketAvailable: (unit: Unit) => this.pump(unit) };
+    for (const id of upstreams) this.units.set(id, new Unit(id, opts.mode, concurrency, minC, maxC, p2, hooks));
     this.tickTimer = setInterval(() => this.onTick(), 250);
     this.tickTimer.unref?.();
   }
@@ -294,35 +368,96 @@ export class LlmScheduler {
     this.inFlight++;
   }
 
-  /** 原语结束：释放 slot、记 AIMD 成功信号、pump。每个 acquire 必须恰好调一次。 */
-  release(upstream: string): void {
+  /**
+   * 原语结束：释放 slot、按 outcome 喂 §5.7 熔断反馈与 §5.5 AIMD 通道、pump。
+   * 每个 acquire 必须恰好调一次。反馈分类（§5.7）：
+   *   ok → circuit 'ok' + aimd 成功通道；timeout-kill → circuit + aimd 超时通道；
+   *   upstream-5xx / gate2-broken → circuit 失败 + aimd 非拥塞（不减 sem）；
+   *   rate-limited（429 吸收/准入超时名额归还等）→ 纯记账，两通道都不喂
+   *   （负载与健康是两条通道，429 归 absorb429 走归因路径）。
+   */
+  release(upstream: string, outcome: ReleaseOutcome = 'ok'): void {
     const unit = this.unitOf(upstream);
     if (!unit) return;
     unit.busy--;
     unit.completed++;
     this.inFlight--;
-    unit.aimdSuccess(this.aimdSuccessStreak);
+    switch (outcome) {
+      case 'ok':
+        unit.serviceMs.push(unit.lastDispatchAt !== null ? Date.now() - unit.lastDispatchAt : 0);
+        if (unit.serviceMs.length > 32) unit.serviceMs.shift();
+        unit.circuit.record('ok');
+        unit.aimd.recordSuccess();
+        break;
+      case 'timeout-kill':
+        unit.circuit.record('timeout-kill');
+        unit.aimd.onTimeout();
+        break;
+      case 'upstream-5xx':
+        unit.circuit.record('upstream-5xx');
+        unit.aimd.onNonCongestionFailure();
+        break;
+      case 'gate2-broken':
+        unit.circuit.record('gate2-broken');
+        unit.aimd.onNonCongestionFailure();
+        break;
+      case 'rate-limited':
+        break; // 纯记账
+    }
     this.pump(unit);
   }
 
   /**
-   * Gate1 窗口内上游 429：吸收记账 + AIMD 并发域乘减（§5.5：亚秒 Retry-After
-   * 或无归因头按并发域处理；速率域 P2 收令牌桶）。
-   * 与 JS 版差异：契约无 item 透传，per-item attempts429 上限（absorb429Max=2）
-   * 由 gateway 协调器持有；本方法只做 per-unit 记账与降容。
+   * Gate1 窗口内上游 429：归因（§5.5 头优先 + 启发式兜底）后分流——
+   * 并发域 → aimd 控制器乘减 sem；速率域 → 对称小 AIMD 罚令牌桶（经
+   * rateControl 适配面，floor 单位换算在适配层）。归因决策与证据由控制器
+   * 留痕（describe().attributions）。retryAfterMs=null 且无 hint 时按无头
+   * 启发式处理（与 P1「亚秒/无头按并发域」的口径在 classify429 内统一）。
    */
-  absorb429(upstream: string, _retryAfterMs: number): void {
+  absorb429(upstream: string, retryAfterMs: number | null, hint?: { headers?: Record<string, string>; bucketBottomed?: boolean }): void {
     const unit = this.unitOf(upstream);
     if (!unit) return;
     unit.absorbed429++;
-    unit.aimdHalve('429-concurrency');
+    const input: Classify429Input = { retryAfterMs };
+    if (hint?.headers !== undefined) input.headers = hint.headers;
+    if (hint?.bucketBottomed !== undefined) input.bucketBottomed = hint.bucketBottomed;
+    unit.aimd.report429(input, unit.rateControl);
   }
 
-  /** slot 空闲即按「队列间固定优先级 × 队列内 DRR × starveN」放行。 */
+  /** §5.5 通道二采样：tap 的 ttfbMs（成功逻辑请求恰一条；错误/429 不调）。 */
+  reportLatency(upstream: string, sample: LatencyReport): void {
+    this.unitOf(upstream)?.aimd.recordLatency(sample);
+  }
+
+  /** §5.5 归因启发式兜底：该 upstream 令牌桶近期是否触底（无头 429 的速率域信号）。 */
+  isBucketBottomed(upstream: string): boolean {
+    const unit = this.unitOf(upstream);
+    if (!unit || unit.bucket === null) return false;
+    return unit.bucket.snapshot().tokens <= 0;
+  }
+
+  /**
+   * slot 空闲即按「队列间固定优先级 × 队列内 DRR × starveN」放行。
+   * P2 起放行前置双闸门（§5.6/§5.7，仅 enforce 态）：
+   *   ① 熔断探测位（open 排队不转发；half-open 单探针）→
+   *   ② 令牌桶令牌（桶空 → 先归还探测位再退 item，防 half-open 探针泄漏）。
+   * 被闸 item 原样退回队首（保留全部预算），资源只在真正放行时消费。
+   */
   private pump(unit: Unit): void {
-    while (unit.busy < unit.sem.current) {
+    while (unit.busy < unit.semLimit()) {
       const item = this.pickNext(unit);
       if (!item) return;
+      if (!unit.shadow) {
+        if (!unit.circuit.tryAcquireProbe()) {
+          unit.pushItem(item, true);
+          return;
+        }
+        if (unit.bucket !== null && !unit.bucket.tryTake()) {
+          unit.circuit.releaseAcquire();
+          unit.pushItem(item, true);
+          return;
+        }
+      }
       unit.removeItem(item);
       unit.busy++;
       unit.stats.admitted++;
@@ -375,6 +510,10 @@ export class LlmScheduler {
   private onTick(): void {
     const now = Date.now();
     for (const unit of this.units.values()) {
+      // P2：令牌桶补币兜底（时间驱动事件源，事件驱动 pump 覆盖不到的饥饿恢复）
+      // + §5.5 通道二积压增速喂食（双条件门控的 backlog 半边）。
+      unit.bucket?.tick();
+      unit.aimd.recordBacklog(unit.queueLen());
       // watchdog：自适应 deadline 与 deadlineMs 硬顶（T1，从到达起算；§5.2/§18）。
       for (const prio of PRIORITIES) {
         const qMap = unit.queues[prio];
@@ -386,7 +525,7 @@ export class LlmScheduler {
             if (now > item.deadline) {
               // 队首且满载 → 豁免一次（§5.2）：固定 +1000ms 豁免窗（P1 决策）；
               // 在途剩余时长的精细估计随 P2 延迟通道（E[service] 分位数）完善。
-              if (!item.deadlineWaived && this.isHeadOfQueue(unit, item) && unit.busy >= unit.sem.current) {
+              if (!item.deadlineWaived && this.isHeadOfQueue(unit, item) && unit.busy >= unit.semLimit()) {
                 item.deadlineWaived = true;
                 item.deadline += this.watchdogWaiveMs;
               } else {
@@ -465,7 +604,10 @@ export class LlmScheduler {
   statsSnapshot(): SchedulerStats {
     const upstreams: SchedulerStats['upstreams'] = {};
     for (const [id, u] of this.units) {
-      upstreams[id] = {
+      const circuit: CircuitSnapshot = u.circuit.snapshot();
+      const bucket: TokenBucketSnapshot | null = u.bucket?.snapshot() ?? null;
+      const d = u.aimd.describe();
+      const view: SchedulerStats['upstreams'][string] = {
         busy: u.busy,
         sem: u.sem.current,
         queues: {
@@ -479,6 +621,24 @@ export class LlmScheduler {
           rejected: u.stats.rejected,
         },
       };
+      view.circuit = {
+        state: circuit.state,
+        samples: circuit.samples,
+        failures: circuit.failures,
+        totalOpens: circuit.totalOpens,
+      };
+      if (bucket !== null) {
+        view.bucket = { rate: bucket.rate, burst: bucket.burst, tokens: bucket.tokens, starved: bucket.starved };
+      }
+      view.aimd = {
+        current: d.current,
+        min: d.min,
+        max: d.max,
+        streak: d.streak,
+        medianMs: d.lastSettlement?.medianMs ?? null,
+        attributions: d.attributions.length,
+      };
+      upstreams[id] = view;
     }
     void this.queuedSamples; // P50/P95 明细由 stats 模块（C9）消费，见 AuditLog/SelfHealth
     void this.startedAt;
