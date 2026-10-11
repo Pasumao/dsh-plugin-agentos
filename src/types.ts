@@ -68,6 +68,13 @@ export interface UpstreamConfig {
   defaultPriority?: Priority;
   /** big.LITTLE 分档（§5.8：'big'|'little'；缺省未分档） */
   class?: 'big' | 'little';
+  /**
+   * 可选路径重写（OpenAI 兼容上游版本前缀不同时用，如 GLM）：
+   * rest 前缀 from → to（仅替换一次前缀，其余部分原样透传）。
+   * 例：GLM `https://open.bigmodel.cn` + rewrite { from:'/v1', to:'/api/paas/v4' }
+   * ⇒ /v1/chat/completions → /api/paas/v4/chat/completions。
+   */
+  rewrite?: { from: string; to: string };
 }
 
 export type Priority = 'high' | 'normal' | 'batch';

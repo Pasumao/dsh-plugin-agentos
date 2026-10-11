@@ -3,10 +3,20 @@
 # `name` 必须等于 package.json 的 `name`（loader 按该名从 profile 的
 # node_modules 解析插件模块）。严禁在 profile 层再 insert 同 id（双挂载即崩）。
 #
-# upstream 配置说明（0.2.2 修正）：
-#  - 真机上游 = DeepSeek 官方端点；API key 读用户级环境变量 DEEPSEEK_API_KEY。
-#    env 缺失时该 upstream 按 §14.2 拒绝启用（调度端点 503 UPSTREAM_FAILED
-#    响亮失败，不炸宿主）——设置后重启客户端生效。
+# upstream 配置说明（0.4.1 起 = GLM/智谱，2026-10-11 用户拍板）：
+#  - 上游端点示例（open.bigmodel.cn）。选 GLM 的原因：账号并发上限低（≈5），
+#    网关 4 并发即可真实触发排队/429/AIMD 降容——DeepSeek 200 并发压不出调度语义。
+#  - **单 upstream = 单账号一个插槽**（§5.8）：并发是 per-upstream 信号量，同账号
+#    开两个 alias 会各自 4 并发、合计 8 顶爆账号上限。批次优先级在同一 unit 内的
+#    high/normal/batch 三级子队列照常生效（§5.4），无需第二个 alias。
+#  - API key 读用户级环境变量 GLM_API_KEY。env 缺失时该 upstream 按 §14.2 拒绝
+#    启用（调度端点 503 UPSTREAM_FAILED 响亮失败，不炸宿主）——设置后重启客户端生效。
+#  - 端点二选一（rewrite 把 /v1 前缀改写到对应版本路径）：
+#      编码计划 key → rewrite to: /api/coding/paas/v4
+#      普通API key  → rewrite to: /api/paas/v4
+#    装反了会 401/403（两种 key 各自只在自家端点有效）。当前默认 = 编码计划端点。
+#  - GLM 并发超限 429 无 Retry-After 头 → 归因走「无头+桶未触底→并发域」兜底
+#    （§5.5），恰为期望语义：压 sem 而非压令牌桶。
 #  - 跑 agentos-sim（E2-a 等）请临时改回 baseUrl: http://127.0.0.1:9001 +
 #    apiKeyEnv: DS_KEY（mock 形态），勿把 mock 地址留在挂载配置里上真机。
 - insert:
@@ -15,10 +25,14 @@
       config:
         port: 8391
         upstreams:
-          deepseek-main:
-            baseUrl: https://api.deepseek.com
-            apiKeyEnv: DEEPSEEK_API_KEY
+          glm-main:
+            baseUrl: https://open.bigmodel.cn
+            apiKeyEnv: GLM_API_KEY
             defaultPriority: normal
+            class: big
+            rewrite:
+              from: /v1
+              to: /api/coding/paas/v4
         gateway:
           mode: enforce
           concurrency: 4

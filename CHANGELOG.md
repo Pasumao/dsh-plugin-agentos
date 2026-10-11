@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.4.1（真机上游切 GLM：rewrite 路径改写 + 单 upstream 4 并发）
+
+用户拍板（2026-10-11）：DeepSeek 200 并发压不出调度语义，测试与真机上游改用 GLM
+（低并发账号，网关 4 并发即可真实触发排队/429/AIMD 降容）：
+
+- **`upstreams[].rewrite` 新配置**（OpenAI 兼容上游版本前缀适配）：rest 前缀
+  `from → to` 仅替换一次、其余原样透传；调度端点与直通端点同样生效。
+  GLM 例：`{ from:'/v1', to:'/api/coding/paas/v4' }` ⇒ 客户端
+  `/v1/chat/completions` → 上游 `/api/coding/paas/v4/chat/completions`。
+  normalize 归一：from/to 必须以 `/` 开头，非法整体丢弃。
+- **cordis.patch.yml 挂载配置切 GLM**：单 upstream `glm-main`（§5.8 并发是
+  per-upstream 信号量，同账号多 alias 会合计超限；批次优先级走 unit 内三级子队列）、
+  `concurrency: 4`、key = 用户级 env `GLM_API_KEY`、默认编码计划端点
+  （普通 key 把 rewrite to 改 `/api/paas/v4`，装反 401/403）。
+  GLM 并发超限 429 无 Retry-After 头 → 归因走「无头+桶未触底→并发域」兜底（§5.5），
+  恰为期望语义。env 缺失时该 upstream §14.2 拒绝启用（503 响亮失败）。
+- **tests/p2d/rewrite.test.mjs**（4 用例，真实 HTTP 双端）：改写命中/无 rewrite
+  透传/直通端点改写/前缀不匹配不改写。回归 = build + selfcheck 14 + smoke 29 +
+  shellcheck 17 + node:test 87 套件（559 断言）全绿。
+- `agentos.config.json`（sim mock 驱动）的 `deepseek-main` 别名沿用不改
+  （指向 127.0.0.1:9001 mock，与真机上游无关）。
+
 ## 0.4.0（P2 策略完善 + P2.5 多 upstream 内核：三并行子智能体 + 架构师接线）
 
 三个并行子智能体（git worktree 隔离，冻结区零触碰）各交付一个纯内核模块，架构师统一接线

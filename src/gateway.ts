@@ -33,7 +33,7 @@ import type {
   UpstreamConfig,
 } from './types.js'
 
-export const VERSION = '0.4.0'
+export const VERSION = '0.4.1'
 // 常量单一事实来源 = routes.ts（避免各模块自持副本漂移——0.2.1 前 routes.ts
 // 的 PLUGIN_ID 曾停留旧插件名 'dsh-plugin-agentos'）。再导出维持 gateway 模块
 // 对外面（shell index.ts / CLI / selfcheck·smoke 从 gateway.js 取）。
@@ -59,6 +59,19 @@ const FRAME_STATUS: Record<ErrorCode, number> = {
 
 const isObj = (v: unknown): v is Record<string, unknown> =>
   typeof v === 'object' && v !== null && !Array.isArray(v)
+
+/**
+ * upstream 上游路径解析：可选 rewrite 前缀替换（仅替换一次，其余原样透传）。
+ * GLM 例：rewrite { from:'/v1', to:'/api/paas/v4' } ⇒
+ * /v1/chat/completions → /api/paas/v4/chat/completions。
+ */
+function upstreamPathOf(upstream: UpstreamConfig, rest: string): string {
+  const rw = upstream.rewrite
+  if (rw !== undefined && (rest === rw.from || rest.startsWith(rw.from + '/'))) {
+    return rw.to + rest.slice(rw.from.length)
+  }
+  return rest
+}
 
 function intOr(v: unknown, fallback: number, min = 1): number {
   const n = typeof v === 'number' && Number.isFinite(v) ? Math.floor(v) : fallback
@@ -92,6 +105,12 @@ export function normalizeConfig(partial: unknown): GatewayConfig {
       // big.LITTLE 分档（§5.8）：'big'|'little'；其余值忽略（未分档）。
       if (u['class'] === 'big' || u['class'] === 'little') {
         uc.class = u['class']
+      }
+      // 可选路径重写（GLM 等版本前缀不同的 OpenAI 兼容上游）：from/to 必须以 / 开头。
+      const rwFrom = u['rewrite'] !== null && isObj(u['rewrite']) ? u['rewrite']['from'] : undefined
+      const rwTo = u['rewrite'] !== null && isObj(u['rewrite']) ? u['rewrite']['to'] : undefined
+      if (typeof rwFrom === 'string' && typeof rwTo === 'string' && rwFrom.startsWith('/') && rwTo.startsWith('/')) {
+        uc.rewrite = { from: rwFrom, to: rwTo }
       }
       upstreams[alias] = uc
     }
@@ -571,10 +590,10 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
       return
     }
 
-    // §5.10 直通：仅 POST /v1/chat/completions 进调度，其余一律直通。
+    // §5.10 直通：仅 POST /v1/chat/completions 进调度，其余一律直通（rewrite 照常生效）。
     const scheduled = method === 'POST' && (rest === SCHEDULED_PATH || rest.endsWith(SCHEDULED_PATH))
     if (!scheduled) {
-      await rawPassthrough(req, res, upstream, rest, audit)
+      await rawPassthrough(req, res, upstream, upstreamPathOf(upstream, rest), audit)
       return
     }
 
@@ -705,7 +724,7 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
 
         // ---- 转发：Gate1 重试在 proxy 内保 slot；watchdog（T1 硬顶）在此兜底 ----
         const target = new URL(effectiveUpstream.baseUrl)
-        const targetUrl = `${target.protocol}//${target.host}${rest}`
+        const targetUrl = `${target.protocol}//${target.host}${upstreamPathOf(effectiveUpstream, rest)}`
         const fwdHeaders: Record<string, string> = {}
         const ct = req.headers['content-type']
         if (typeof ct === 'string') fwdHeaders['content-type'] = ct
@@ -833,7 +852,7 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
         upstream,
         apiKey,
         method,
-        targetUrl: `${target.protocol}//${target.host}${rest}`,
+        targetUrl: `${target.protocol}//${target.host}${upstreamPathOf(upstream, rest)}`,
         headers: { 'content-type': 'application/json', 'accept-encoding': 'identity' },
         body,
         deadlineMs: 600_000,

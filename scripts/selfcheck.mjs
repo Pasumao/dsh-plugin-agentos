@@ -76,6 +76,11 @@ section('shadow/enforce 双态 + 脏输入')
   assert.equal(up.upstreams.main.defaultPriority, 'batch')
   assert.equal(up.upstreams.main.class, 'big')
   ok('upstream 表归一（优先级/分档保留，杂字段剔除）')
+  const rw = normalizeConfig({ upstreams: { glm: { baseUrl: 'https://open.bigmodel.cn', apiKeyEnv: 'K', rewrite: { from: '/v1', to: '/api/paas/v4' } } } })
+  assert.deepEqual(rw.upstreams.glm.rewrite, { from: '/v1', to: '/api/paas/v4' })
+  const rwBad = normalizeConfig({ upstreams: { glm: { baseUrl: 'https://x', apiKeyEnv: 'K', rewrite: { from: 'v1', to: '/x' } } } })
+  assert.equal(rwBad.upstreams.glm.rewrite, undefined)
+  ok('upstream rewrite 归一（合法保留/非法丢弃，须以 / 开头）')
 }
 
 // ---------- 4) 身份三档（§5.3，依赖 scheduler.ts） ----------
