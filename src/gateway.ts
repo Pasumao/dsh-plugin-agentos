@@ -648,8 +648,10 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
       }
       // 池不可用/成员全灭 → 回退路径寻址的 alias（§14：alias 寻址回退）。
     }
-    const effectiveUpstream = cfg.upstreams[effectiveAlias] ?? upstream
-    const apiKey = apiKeyOf(effectiveUpstream) ?? ''
+    // let 而非 const：work-steal 改派（§5.8.2）会整体换 effectiveAlias，转发
+    // 目标与 key 必须随之重取（见下方改派块）。
+    let effectiveUpstream = cfg.upstreams[effectiveAlias] ?? upstream
+    let apiKey = apiKeyOf(effectiveUpstream) ?? ''
 
     // §5.4 优先级判定：显式头 > upstream defaultPriority > normal（升级可提 high）。
     const prioHeader = req.headers['x-agentos-priority']
@@ -657,6 +659,40 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
     let priority: Priority = prioExplicit
       ? (prioHeader as Priority)
       : (effectiveUpstream.defaultPriority ?? 'normal')
+
+    // ---- work-steal 网关侧真实改派（§5.8.2「异步对称性保护」+ §5.8.3 六守卫）----
+    // 每请求一次性：只在进入转发循环前评估一次；429 吸收重排队不重新评估
+    // （borrow 持续整个逻辑请求生命周期，重排队留在被借成员上，复得逻辑见循环顶）。
+    // canSteal 是纯谓词（不写绑定、不计迁移，§5.8.3），本接线同样不触碰
+    // setBinding / applyEscalation——真实改派只换 effectiveAlias，绑定表零写入。
+    let borrowedPool: string | null = null // 当前持有的借用额度（离场即还）
+    let stealPool: string | null = null // 借用来源池；吸收重排队后据此复得额度
+    if (poolEntries.length > 0 && routedPoolId !== null
+      && priority === 'batch' && req.headers['x-agentos-quality-tolerant'] === '1') {
+      // 成员实况快照已由池路由分支 updateMembers 注入（不重复调，§5.8.3）。
+      const verdict = poolMgr.canSteal({ poolId: routedPoolId, priority, qualityTolerant: true })
+      const bigPoolId = verdict.bigPoolId
+      const targetId = verdict.targetMemberId
+      const targetUpstream = targetId !== null ? cfg.upstreams[targetId] : undefined
+      // 先验目标可转发性、后占额度：acquireBorrow 一旦成功必然改派，杜绝「借而不改」。
+      if (verdict.allowed && bigPoolId !== null && targetId !== null
+        && targetUpstream !== undefined && apiKeyOf(targetUpstream) !== undefined
+        && poolMgr.acquireBorrow(bigPoolId)) {
+        const fromAlias = effectiveAlias
+        effectiveAlias = targetId // §5.8.2 改派：per-request 一次性借用，不改绑定
+        effectiveUpstream = targetUpstream
+        apiKey = apiKeyOf(targetUpstream) ?? ''
+        borrowedPool = bigPoolId
+        stealPool = bigPoolId
+        audit.write({ event: 'work_steal', from: fromAlias, to: effectiveAlias, pool: borrowedPool, borrowed: verdict.borrowed, limit: verdict.borrowLimit })
+      } else {
+        // 未改派走原路；skip 审计带原因（六守卫 why / 目标不可转发 / 额度竞态）。
+        const why = !verdict.allowed ? verdict.why
+          : (targetUpstream === undefined || apiKeyOf(targetUpstream) === undefined) ? 'target-unforwardable'
+            : 'borrow-race-lost'
+        audit.write({ event: 'work_steal_skip', why, from: effectiveAlias, pool: routedPoolId })
+      }
+    }
 
     const remoteInfo: { address?: string } = {}
     if (req.socket.remoteAddress !== undefined) remoteInfo.address = req.socket.remoteAddress
@@ -672,10 +708,18 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
     let escalated = false // §5.8.2 反馈升级一次性（单向，不重复触发）
     let slotHeld = false
     const hold = () => { if (!slotHeld) { slotHeld = true; inFlight++ } }
+    /** §5.8.2 借用离场即还：幂等（就地置空），任何退出路径恰好归还一次。 */
+    const returnBorrow = (): void => {
+      if (borrowedPool === null) return
+      const pool = borrowedPool
+      borrowedPool = null
+      try { poolMgr.releaseBorrow(pool) } catch { /* 额度记账尽力而为 */ }
+    }
     const drop = (outcome: 'ok' | 'timeout-kill' | 'upstream-5xx' | 'gate2-broken' | 'rate-limited' = 'ok') => {
       if (!slotHeld) return
       slotHeld = false
       inFlight--
+      returnBorrow() // §5.8.2/§5.8.3：借用离场即还（与槽位释放独立，先还额度再放槽）
       try { scheduler.release(effectiveAlias, outcome) } catch { /* 忽略 */ }
     }
     /** 契约错误码 → §5.7 反馈分类（429 不经此路；PRIMITIVE_BROKEN 视 Gate2 断裂）。 */
@@ -688,7 +732,12 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
     let clientGone = false
     res.on('close', () => { clientGone = true })
 
-    /** P2.5 反馈升级（§5.8.2）：Gate1 终态失败 → 换 big 成员重发（一次性、单向）。 */
+    /**
+     * P2.5 反馈升级（§5.8.2）：Gate1 终态失败 → 换 big 成员重发（一次性、单向）。
+     * 与 work-steal 的交互（设计内，无需特判，§5.8.2「单向升级不做降级」）：
+     * 改派后 currentMemberClass 已是 big → decideEscalation 以 current-not-little
+     * 自然拒绝——被借到 big 的请求不再降级、也不再二次升级/二次借用。
+     */
     const tryEscalate = (): boolean => {
       if (poolEntries.length === 0 || escalated || routedPoolId === null) return false
       const decision = poolMgr.decideEscalation({
@@ -717,19 +766,36 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
 
     // 429 吸收循环（§5.12/§5.13）：吸收 ≤absorb429Max 次，超出透传。
     for (;;) {
-      if (draining) { writeFrame(res, { status: 503, code: 'DRAIN', detail: 'gateway is draining (§13.2)' }); return }
+      if (draining) {
+        returnBorrow() // §5.8.2：drain 离场不经 drop，借用随退（恰好归还一次）
+        writeFrame(res, { status: 503, code: 'DRAIN', detail: 'gateway is draining (§13.2)' })
+        return
+      }
+
+      // §5.8.2 borrow 生命周期：429 吸收重排队仍留在被借成员上——上一轮 drop
+      // 已随槽位归还额度，此处同步复得（drop→continue→此处之间无 await，无并发
+      // 抢窗）。首轮进来 borrowedPool 已在改派处持有，守卫直接跳过；drain 退出
+      // 路径在上方已归还且先行 return，不会重复借。复得失败（额度被并发抢光）
+      // 按无额度续走，不中断请求，离场也无需再还。
+      if (stealPool !== null && borrowedPool === null && poolMgr.acquireBorrow(stealPool)) {
+        borrowedPool = stealPool
+      }
 
       // ---- 排队准入（admission 超时在网关侧兜底，queue full 由契约帧上报）----
       let acquired = false
       let consumed = false
       const acquireP = scheduler.acquire(effectiveAlias, { identity, priority, enqueueTs: Date.now() })
         .then(() => { acquired = true })
+      // acquire 拒绝（BACKPRESSURE / DRAIN）经 race 向上抛——该路径不经 drop，
+      // 侧通道归还借用（幂等），防额度泄漏（§5.8.2 离场即还）。
+      acquireP.catch(() => { returnBorrow() })
       // 兜底计时器 unref（delayUnref）：不随请求堆积持有事件循环引用。
       const admission = delayUnref(cfg.gateway.admissionTimeoutMs).then(() => 'admission-timeout' as const)
       const turn = await Promise.race([acquireP.then(() => 'acquired' as const), admission])
       if (turn === 'admission-timeout') {
         // 迟到的 acquire 名额必须归还，否则信号量泄漏。
         void acquireP.then(() => { if (!consumed) { try { scheduler.release(effectiveAlias, 'rate-limited') } catch { /* 忽略 */ } } }).catch(() => { /* 忽略 */ })
+        returnBorrow() // §5.8.2：准入超时离场不经 drop，借用随退（恰好归还一次）
         audit.write({ event: 'REQUEST', outcome: 'QUEUE_TIMEOUT', upstream: effectiveAlias, identity })
         writeFrame(res, { status: 503, code: 'QUEUE_TIMEOUT', detail: `queue admission timed out after ${cfg.gateway.admissionTimeoutMs}ms`, retryAfterMs: 1000 })
         return
@@ -843,6 +909,8 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
         drop(frame ? outcomeOfCode(frame.code) : 'rate-limited')
         if (!frame) {
           // fail-open（§12.4 模式一）：调度子系统异常 → 直通转发，宁超发不卡死。
+          // borrow 已随上方 drop 归还（本分支先 drop 再转发，§5.8.2 离场即还）——
+          // fail-open 绕过调度准入，不占用借用语义。
           audit.write({ event: 'FAIL_OPEN', upstream: effectiveAlias, error: String((e as Error)?.message ?? e) })
           await forwardFailOpen(res, effectiveUpstream, apiKey, method, rest, body)
           return
