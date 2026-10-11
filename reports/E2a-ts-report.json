@@ -9,8 +9,8 @@
   },
   "target": "http://127.0.0.1:9001",
   "gateway": "http://127.0.0.1:8391/deepseek-main",
-  "startedAt": "2026-10-09T12:57:21.129Z",
-  "durationMs": 13263,
+  "startedAt": "2026-10-11T10:31:21.508Z",
+  "durationMs": 13271,
   "summary": {
     "total": 16,
     "ok": 16,
@@ -20,15 +20,15 @@
       "rate": 0
     },
     "attempts": 16,
-    "wallMs": 13190
+    "wallMs": 13178
   },
   "requests": [
     {
       "id": "r1",
-      "session": "fan-mv0yztw0-c5u0ng",
-      "tArrive": 1791550641169,
-      "tFirstByte": 1791550642684,
-      "tDone": 1791550642685,
+      "session": "fan-mv3ons9s-65eo7f",
+      "tArrive": 1791714681568,
+      "tFirstByte": 1791714683033,
+      "tDone": 1791714683035,
       "status": 200,
       "attempts": 1,
       "errorClass": "ok",
@@ -37,10 +37,10 @@
     },
     {
       "id": "r2",
-      "session": "fan-mv0yztw0-c5u0ng",
-      "tArrive": 1791550641170,
-      "tFirstByte": 1791550642685,
-      "tDone": 1791550642686,
+      "session": "fan-mv3ons9s-65eo7f",
+      "tArrive": 1791714681569,
+      "tFirstByte": 1791714683035,
+      "tDone": 1791714683036,
       "status": 200,
       "attempts": 1,
       "errorClass": "ok",
@@ -49,10 +49,10 @@
     },
     {
       "id": "r3",
-      "session": "fan-mv0yztw0-c5u0ng",
-      "tArrive": 1791550641170,
-      "tFirstByte": 1791550642686,
-      "tDone": 1791550642687,
+      "session": "fan-mv3ons9s-65eo7f",
+      "tArrive": 1791714681570,
+      "tFirstByte": 1791714683047,
+      "tDone": 1791714683047,
       "status": 200,
       "attempts": 1,
       "errorClass": "ok",
@@ -61,10 +61,10 @@
     },
     {
       "id": "r4",
-      "session": "fan-mv0yztw0-c5u0ng",
-      "tArrive": 1791550641171,
-      "tFirstByte": 1791550642687,
-      "tDone": 1791550642687,
+      "session": "fan-mv3ons9s-65eo7f",
+      "tArrive": 1791714681570,
+      "tFirstByte": 1791714683048,
+      "tDone": 1791714683048,
       "status": 200,
       "attempts": 1,
       "errorClass": "ok",
@@ -73,10 +73,10 @@
     },
     {
       "id": "r5",
-      "session": "fan-mv0yztw0-c5u0ng",
-      "tArrive": 1791550641171,
-      "tFirstByte": 1791550644190,
-      "tDone": 1791550644190,
+      "session": "fan-mv3ons9s-65eo7f",
+      "tArrive": 1791714681570,
+      "tFirstByte": 1791714684532,
+      "tDone": 1791714684533,
       "status": 200,
       "attempts": 1,
       "errorClass": "ok",
@@ -85,10 +85,10 @@
     },
     {
       "id": "r6",
-      "session": "fan-mv0yztw0-c5u0ng",
-      "tArrive": 1791550641171,
-      "tFirstByte": 1791550644205,
-      "tDone": 1791550644205,
+      "session": "fan-mv3ons9s-65eo7f",
+      "tArrive": 1791714681570,
+      "tFirstByte": 1791714684535,
+      "tDone": 1791714684536,
       "status": 200,
       "attempts": 1,
       "errorClass": "ok",
@@ -97,10 +97,10 @@
     },
     {
       "id": "r7",
-      "session": "fan-mv0yztw0-c5u0ng",
-      "tArrive": 1791550641172,
-      "tFirstByte": 1791550644206,
-      "tDone": 1791550644206,
+      "session": "fan-mv3ons9s-65eo7f",
+      "tArrive": 1791714681571,
+      "tFirstByte": 1791714684547,
+      "tDone": 1791714684547,
       "status": 200,
       "attempts": 1,
       "errorClass": "ok",
@@ -109,10 +109,10 @@
     },
     {
       "id": "r8",
-      "session": "fan-mv0yztw0-c5u0ng",
-      "tArrive": 1791550641172,
-      "tFirstByte": 1791550644208,
-      "tDone": 1791550644208,
+      "session": "fan-mv3ons9s-65eo7f",
+      "tArrive": 1791714681571,
+      "tFirstByte": 1791714684549,
+      "tDone": 1791714684549,
       "status": 200,
       "attempts": 1,
       "errorClass": "ok",
@@ -121,10 +121,10 @@
     },
     {
       "id": "r9",
-      "session": "fan-mv0yztw0-c5u0ng",
-      "tArrive": 1791550641172,
-      "tFirstByte": 1791550645657,
-      "tDone": 1791550645657,
+      "session": "fan-mv3ons9s-65eo7f",
+      "tArrive": 1791714681571,
+      "tFirstByte": 1791714685969,
+      "tDone": 1791714685969,
       "status": 200,
       "attempts": 1,
       "errorClass": "ok",
@@ -133,10 +133,10 @@
     },
     {
       "id": "r10",
-      "session": "fan-mv0yztw0-c5u0ng",
-      "tArrive": 1791550641173,
-      "tFirstByte": 1791550645673,
-      "tDone": 1791550645673,
+      "session": "fan-mv3ons9s-65eo7f",
+      "tArrive": 1791714681571,
+      "tFirstByte": 1791714685970,
+      "tDone": 1791714685971,
       "status": 200,
       "attempts": 1,
       "errorClass": "ok",
@@ -146,9 +146,9 @@
     {
       "id": "r11",
       "session": null,
-      "tArrive": 1791550641478,
-      "tFirstByte": 1791550645673,
-      "tDone": 1791550645674,
+      "tArrive": 1791714681875,
+      "tFirstByte": 1791714685983,
+      "tDone": 1791714685983,
       "status": 200,
       "attempts": 1,
       "errorClass": "ok",
@@ -158,9 +158,9 @@
     {
       "id": "r12",
       "session": null,
-      "tArrive": 1791550645986,
-      "tFirstByte": 1791550647404,
-      "tDone": 1791550647405,
+      "tArrive": 1791714686297,
+      "tFirstByte": 1791714687747,
+      "tDone": 1791714687748,
       "status": 200,
       "attempts": 1,
       "errorClass": "ok",
@@ -170,9 +170,9 @@
     {
       "id": "r13",
       "session": null,
-      "tArrive": 1791550647714,
-      "tFirstByte": 1791550649121,
-      "tDone": 1791550649122,
+      "tArrive": 1791714688061,
+      "tFirstByte": 1791714689510,
+      "tDone": 1791714689510,
       "status": 200,
       "attempts": 1,
       "errorClass": "ok",
@@ -182,9 +182,9 @@
     {
       "id": "r14",
       "session": null,
-      "tArrive": 1791550649431,
-      "tFirstByte": 1791550650898,
-      "tDone": 1791550650899,
+      "tArrive": 1791714689824,
+      "tFirstByte": 1791714691272,
+      "tDone": 1791714691272,
       "status": 200,
       "attempts": 1,
       "errorClass": "ok",
@@ -194,9 +194,9 @@
     {
       "id": "r15",
       "session": null,
-      "tArrive": 1791550651207,
-      "tFirstByte": 1791550652622,
-      "tDone": 1791550652622,
+      "tArrive": 1791714691581,
+      "tFirstByte": 1791714693040,
+      "tDone": 1791714693041,
       "status": 200,
       "attempts": 1,
       "errorClass": "ok",
@@ -206,9 +206,9 @@
     {
       "id": "r16",
       "session": null,
-      "tArrive": 1791550652936,
-      "tFirstByte": 1791550654359,
-      "tDone": 1791550654359,
+      "tArrive": 1791714693349,
+      "tFirstByte": 1791714694746,
+      "tDone": 1791714694746,
       "status": 200,
       "attempts": 1,
       "errorClass": "ok",
@@ -219,6 +219,7 @@
   "extra": {
     "gateway": {
       "root": "http://127.0.0.1:8391",
+      "upstreamId": "deepseek-main",
       "probeOk": true,
       "httpStatus": 200,
       "semCurrent": null
@@ -238,6 +239,26 @@
               "admitted": 0,
               "completed": 0,
               "rejected": 0
+            },
+            "circuit": {
+              "state": "closed",
+              "samples": 0,
+              "failures": 0,
+              "totalOpens": 0
+            },
+            "bucket": {
+              "rate": 4,
+              "burst": 4,
+              "tokens": 4,
+              "starved": false
+            },
+            "aimd": {
+              "current": 4,
+              "min": 1,
+              "max": 8,
+              "streak": 0,
+              "medianMs": null,
+              "attributions": 0
             }
           },
           "deepseek-batch": {
@@ -252,18 +273,38 @@
               "admitted": 0,
               "completed": 0,
               "rejected": 0
+            },
+            "circuit": {
+              "state": "closed",
+              "samples": 0,
+              "failures": 0,
+              "totalOpens": 0
+            },
+            "bucket": {
+              "rate": 4,
+              "burst": 4,
+              "tokens": 4,
+              "starved": false
+            },
+            "aimd": {
+              "current": 4,
+              "min": 1,
+              "max": 8,
+              "streak": 0,
+              "medianMs": null,
+              "attributions": 0
             }
           }
         }
       },
       "self": {
-        "p50": -749,
-        "p95": -735,
-        "p99": -734,
+        "p50": 2,
+        "p95": 14,
+        "p99": 15,
         "lagWarnCount": 0,
         "suggestStandalone": false,
         "rssMB": 48,
-        "heapMB": 8,
+        "heapMB": 10,
         "nodeUptimeS": 6
       },
       "inFlight": 0
@@ -283,6 +324,8 @@
       "hangRate": 0,
       "cacheSim": false,
       "usageMode": "always",
+      "usageForm": "legacy",
+      "breakAfterChunk": 0,
       "bodyEcho": false
     },
     "gatewayStatsFinal": {
@@ -300,6 +343,26 @@
               "admitted": 16,
               "completed": 16,
               "rejected": 0
+            },
+            "circuit": {
+              "state": "closed",
+              "samples": 16,
+              "failures": 0,
+              "totalOpens": 0
+            },
+            "bucket": {
+              "rate": 4,
+              "burst": 4,
+              "tokens": 4,
+              "starved": false
+            },
+            "aimd": {
+              "current": 4,
+              "min": 1,
+              "max": 8,
+              "streak": 16,
+              "medianMs": 326,
+              "attributions": 0
             }
           },
           "deepseek-batch": {
@@ -314,14 +377,34 @@
               "admitted": 0,
               "completed": 0,
               "rejected": 0
+            },
+            "circuit": {
+              "state": "closed",
+              "samples": 0,
+              "failures": 0,
+              "totalOpens": 0
+            },
+            "bucket": {
+              "rate": 4,
+              "burst": 4,
+              "tokens": 4,
+              "starved": false
+            },
+            "aimd": {
+              "current": 4,
+              "min": 1,
+              "max": 8,
+              "streak": 0,
+              "medianMs": null,
+              "attributions": 0
             }
           }
         }
       },
       "self": {
-        "p50": -749,
-        "p95": -735,
-        "p99": -734,
+        "p50": 3,
+        "p95": 15,
+        "p99": 16,
         "lagWarnCount": 0,
         "suggestStandalone": false,
         "rssMB": 50,
@@ -334,201 +417,201 @@
       "saturated": {
         "record": {
           "id": "r11",
-          "tArrive": 1791550641478,
-          "tFirstByte": 1791550645673,
-          "tDone": 1791550645674,
+          "tArrive": 1791714681875,
+          "tFirstByte": 1791714685983,
+          "tDone": 1791714685983,
           "status": 200,
           "errorClass": "ok",
           "bytes": 13216
         },
-        "extraMs": 2921,
+        "extraMs": 2833,
         "note": "满载档：附加时延应 ≈ 最长在途剩余（§15.3 条件式承诺，附证不硬判）"
       },
       "idle": {
         "count": 5,
-        "p50Ms": 144,
-        "p95Ms": 193,
+        "p50Ms": 174,
+        "p95Ms": 185,
         "list": [
           {
             "id": "r12",
-            "tArrive": 1791550645986,
-            "tFirstByte": 1791550647404,
-            "tDone": 1791550647405,
+            "tArrive": 1791714686297,
+            "tFirstByte": 1791714687747,
+            "tDone": 1791714687748,
             "status": 200,
             "errorClass": "ok",
             "bytes": 13216,
-            "extraMs": 144
+            "extraMs": 176
           },
           {
             "id": "r13",
-            "tArrive": 1791550647714,
-            "tFirstByte": 1791550649121,
-            "tDone": 1791550649122,
+            "tArrive": 1791714688061,
+            "tFirstByte": 1791714689510,
+            "tDone": 1791714689510,
             "status": 200,
             "errorClass": "ok",
             "bytes": 13216,
-            "extraMs": 133
+            "extraMs": 174
           },
           {
             "id": "r14",
-            "tArrive": 1791550649431,
-            "tFirstByte": 1791550650898,
-            "tDone": 1791550650899,
+            "tArrive": 1791714689824,
+            "tFirstByte": 1791714691272,
+            "tDone": 1791714691272,
             "status": 200,
             "errorClass": "ok",
             "bytes": 13216,
-            "extraMs": 193
+            "extraMs": 173
           },
           {
             "id": "r15",
-            "tArrive": 1791550651207,
-            "tFirstByte": 1791550652622,
-            "tDone": 1791550652622,
+            "tArrive": 1791714691581,
+            "tFirstByte": 1791714693040,
+            "tDone": 1791714693041,
             "status": 200,
             "errorClass": "ok",
             "bytes": 13216,
-            "extraMs": 140
+            "extraMs": 185
           },
           {
             "id": "r16",
-            "tArrive": 1791550652936,
-            "tFirstByte": 1791550654359,
-            "tDone": 1791550654359,
+            "tArrive": 1791714693349,
+            "tFirstByte": 1791714694746,
+            "tDone": 1791714694746,
             "status": 200,
             "errorClass": "ok",
             "bytes": 13216,
-            "extraMs": 148
+            "extraMs": 122
           }
         ]
       }
     },
     "mockBefore": {
-      "uptimeMs": 135969,
+      "uptimeMs": 7244,
       "inFlight": 0,
-      "inFlightPeak": 1,
+      "inFlightPeak": 0,
       "series": [
         {
           "t": 0,
           "inFlight": 0
         },
         {
-          "t": 216,
+          "t": 208,
           "inFlight": 0
         },
         {
-          "t": 421,
+          "t": 412,
           "inFlight": 0
         },
         {
-          "t": 624,
+          "t": 615,
           "inFlight": 0
         },
         {
-          "t": 828,
+          "t": 817,
           "inFlight": 0
         },
         {
-          "t": 1032,
+          "t": 1020,
           "inFlight": 0
         },
         {
-          "t": 1235,
+          "t": 1226,
           "inFlight": 0
         },
         {
-          "t": 1438,
+          "t": 1427,
           "inFlight": 0
         },
         {
-          "t": 1640,
+          "t": 1633,
           "inFlight": 0
         },
         {
-          "t": 1843,
+          "t": 1837,
           "inFlight": 0
         },
         {
-          "t": 2045,
+          "t": 2041,
           "inFlight": 0
         },
         {
-          "t": 2251,
+          "t": 2242,
           "inFlight": 0
         },
         {
-          "t": 2455,
+          "t": 2443,
           "inFlight": 0
         },
         {
-          "t": 2657,
+          "t": 2648,
           "inFlight": 0
         },
         {
-          "t": 2858,
+          "t": 2850,
           "inFlight": 0
         },
         {
-          "t": 3060,
+          "t": 3053,
           "inFlight": 0
         },
         {
-          "t": 3263,
+          "t": 3255,
           "inFlight": 0
         },
         {
-          "t": 3465,
+          "t": 3459,
           "inFlight": 0
         },
         {
-          "t": 3671,
+          "t": 3666,
           "inFlight": 0
         },
         {
-          "t": 3873,
+          "t": 3869,
           "inFlight": 0
         },
         {
-          "t": 4076,
+          "t": 4069,
           "inFlight": 0
         },
         {
-          "t": 4279,
+          "t": 4274,
           "inFlight": 0
         },
         {
-          "t": 4483,
+          "t": 4478,
           "inFlight": 0
         },
         {
-          "t": 4684,
+          "t": 4680,
           "inFlight": 0
         },
         {
-          "t": 4888,
+          "t": 4883,
           "inFlight": 0
         },
         {
-          "t": 5092,
+          "t": 5087,
           "inFlight": 0
         },
         {
-          "t": 5295,
+          "t": 5290,
           "inFlight": 0
         },
         {
-          "t": 5497,
+          "t": 5494,
           "inFlight": 0
         },
         {
-          "t": 5700,
+          "t": 5699,
           "inFlight": 0
         },
         {
-          "t": 5902,
+          "t": 5904,
           "inFlight": 0
         },
         {
-          "t": 6105,
+          "t": 6110,
           "inFlight": 0
         },
         {
@@ -536,2558 +619,27 @@
           "inFlight": 0
         },
         {
-          "t": 6512,
+          "t": 6513,
           "inFlight": 0
         },
         {
-          "t": 6714,
+          "t": 6718,
           "inFlight": 0
         },
         {
-          "t": 6918,
+          "t": 6923,
           "inFlight": 0
         },
         {
-          "t": 7133,
-          "inFlight": 0
-        },
-        {
-          "t": 7336,
-          "inFlight": 0
-        },
-        {
-          "t": 7541,
-          "inFlight": 0
-        },
-        {
-          "t": 7744,
-          "inFlight": 0
-        },
-        {
-          "t": 7948,
-          "inFlight": 0
-        },
-        {
-          "t": 8153,
-          "inFlight": 0
-        },
-        {
-          "t": 8358,
-          "inFlight": 0
-        },
-        {
-          "t": 8560,
-          "inFlight": 0
-        },
-        {
-          "t": 8764,
-          "inFlight": 0
-        },
-        {
-          "t": 8967,
-          "inFlight": 0
-        },
-        {
-          "t": 9169,
-          "inFlight": 0
-        },
-        {
-          "t": 9373,
-          "inFlight": 0
-        },
-        {
-          "t": 9577,
-          "inFlight": 0
-        },
-        {
-          "t": 9780,
-          "inFlight": 0
-        },
-        {
-          "t": 9986,
-          "inFlight": 0
-        },
-        {
-          "t": 10188,
-          "inFlight": 0
-        },
-        {
-          "t": 10392,
-          "inFlight": 0
-        },
-        {
-          "t": 10594,
-          "inFlight": 0
-        },
-        {
-          "t": 10797,
-          "inFlight": 0
-        },
-        {
-          "t": 11002,
-          "inFlight": 0
-        },
-        {
-          "t": 11208,
-          "inFlight": 0
-        },
-        {
-          "t": 11413,
-          "inFlight": 0
-        },
-        {
-          "t": 11618,
-          "inFlight": 0
-        },
-        {
-          "t": 11819,
-          "inFlight": 0
-        },
-        {
-          "t": 12024,
-          "inFlight": 0
-        },
-        {
-          "t": 12226,
-          "inFlight": 0
-        },
-        {
-          "t": 12426,
-          "inFlight": 0
-        },
-        {
-          "t": 12629,
-          "inFlight": 0
-        },
-        {
-          "t": 12832,
-          "inFlight": 0
-        },
-        {
-          "t": 13034,
-          "inFlight": 0
-        },
-        {
-          "t": 13241,
-          "inFlight": 0
-        },
-        {
-          "t": 13446,
-          "inFlight": 0
-        },
-        {
-          "t": 13651,
-          "inFlight": 0
-        },
-        {
-          "t": 13853,
-          "inFlight": 0
-        },
-        {
-          "t": 14056,
-          "inFlight": 0
-        },
-        {
-          "t": 14259,
-          "inFlight": 0
-        },
-        {
-          "t": 14459,
-          "inFlight": 0
-        },
-        {
-          "t": 14660,
-          "inFlight": 0
-        },
-        {
-          "t": 14862,
-          "inFlight": 0
-        },
-        {
-          "t": 15067,
-          "inFlight": 0
-        },
-        {
-          "t": 15271,
-          "inFlight": 0
-        },
-        {
-          "t": 15473,
-          "inFlight": 0
-        },
-        {
-          "t": 15679,
-          "inFlight": 0
-        },
-        {
-          "t": 15884,
-          "inFlight": 0
-        },
-        {
-          "t": 16088,
-          "inFlight": 0
-        },
-        {
-          "t": 16291,
-          "inFlight": 0
-        },
-        {
-          "t": 16494,
-          "inFlight": 0
-        },
-        {
-          "t": 16696,
-          "inFlight": 0
-        },
-        {
-          "t": 16898,
-          "inFlight": 0
-        },
-        {
-          "t": 17103,
-          "inFlight": 0
-        },
-        {
-          "t": 17307,
-          "inFlight": 0
-        },
-        {
-          "t": 17512,
-          "inFlight": 0
-        },
-        {
-          "t": 17716,
-          "inFlight": 0
-        },
-        {
-          "t": 17921,
-          "inFlight": 0
-        },
-        {
-          "t": 18126,
-          "inFlight": 0
-        },
-        {
-          "t": 18330,
-          "inFlight": 0
-        },
-        {
-          "t": 18536,
-          "inFlight": 0
-        },
-        {
-          "t": 18737,
-          "inFlight": 0
-        },
-        {
-          "t": 18940,
-          "inFlight": 0
-        },
-        {
-          "t": 19142,
-          "inFlight": 0
-        },
-        {
-          "t": 19356,
-          "inFlight": 0
-        },
-        {
-          "t": 19561,
-          "inFlight": 0
-        },
-        {
-          "t": 19766,
-          "inFlight": 0
-        },
-        {
-          "t": 19969,
-          "inFlight": 0
-        },
-        {
-          "t": 20173,
-          "inFlight": 0
-        },
-        {
-          "t": 20377,
-          "inFlight": 0
-        },
-        {
-          "t": 20579,
-          "inFlight": 0
-        },
-        {
-          "t": 20781,
-          "inFlight": 0
-        },
-        {
-          "t": 20986,
-          "inFlight": 0
-        },
-        {
-          "t": 21188,
-          "inFlight": 0
-        },
-        {
-          "t": 21392,
-          "inFlight": 0
-        },
-        {
-          "t": 21594,
-          "inFlight": 0
-        },
-        {
-          "t": 21797,
-          "inFlight": 0
-        },
-        {
-          "t": 21999,
-          "inFlight": 0
-        },
-        {
-          "t": 22202,
-          "inFlight": 0
-        },
-        {
-          "t": 22404,
-          "inFlight": 0
-        },
-        {
-          "t": 22608,
-          "inFlight": 0
-        },
-        {
-          "t": 22811,
-          "inFlight": 0
-        },
-        {
-          "t": 23016,
-          "inFlight": 0
-        },
-        {
-          "t": 23217,
-          "inFlight": 0
-        },
-        {
-          "t": 23420,
-          "inFlight": 0
-        },
-        {
-          "t": 23622,
-          "inFlight": 0
-        },
-        {
-          "t": 23825,
-          "inFlight": 0
-        },
-        {
-          "t": 24029,
-          "inFlight": 0
-        },
-        {
-          "t": 24231,
-          "inFlight": 0
-        },
-        {
-          "t": 24433,
-          "inFlight": 0
-        },
-        {
-          "t": 24637,
-          "inFlight": 0
-        },
-        {
-          "t": 24839,
-          "inFlight": 0
-        },
-        {
-          "t": 25042,
-          "inFlight": 0
-        },
-        {
-          "t": 25245,
-          "inFlight": 0
-        },
-        {
-          "t": 25448,
-          "inFlight": 0
-        },
-        {
-          "t": 25650,
-          "inFlight": 0
-        },
-        {
-          "t": 25852,
-          "inFlight": 0
-        },
-        {
-          "t": 26055,
-          "inFlight": 0
-        },
-        {
-          "t": 26258,
-          "inFlight": 0
-        },
-        {
-          "t": 26460,
-          "inFlight": 0
-        },
-        {
-          "t": 26665,
-          "inFlight": 0
-        },
-        {
-          "t": 26866,
-          "inFlight": 0
-        },
-        {
-          "t": 27067,
-          "inFlight": 0
-        },
-        {
-          "t": 27271,
-          "inFlight": 0
-        },
-        {
-          "t": 27474,
-          "inFlight": 0
-        },
-        {
-          "t": 27675,
-          "inFlight": 0
-        },
-        {
-          "t": 27875,
-          "inFlight": 0
-        },
-        {
-          "t": 28078,
-          "inFlight": 0
-        },
-        {
-          "t": 28280,
-          "inFlight": 0
-        },
-        {
-          "t": 28484,
-          "inFlight": 0
-        },
-        {
-          "t": 28689,
-          "inFlight": 0
-        },
-        {
-          "t": 28892,
-          "inFlight": 0
-        },
-        {
-          "t": 29096,
-          "inFlight": 0
-        },
-        {
-          "t": 29299,
-          "inFlight": 0
-        },
-        {
-          "t": 29501,
-          "inFlight": 0
-        },
-        {
-          "t": 29707,
-          "inFlight": 0
-        },
-        {
-          "t": 29909,
-          "inFlight": 0
-        },
-        {
-          "t": 30115,
-          "inFlight": 0
-        },
-        {
-          "t": 30319,
-          "inFlight": 0
-        },
-        {
-          "t": 30519,
-          "inFlight": 0
-        },
-        {
-          "t": 30721,
-          "inFlight": 0
-        },
-        {
-          "t": 30922,
-          "inFlight": 0
-        },
-        {
-          "t": 31125,
-          "inFlight": 0
-        },
-        {
-          "t": 31328,
-          "inFlight": 0
-        },
-        {
-          "t": 31543,
-          "inFlight": 0
-        },
-        {
-          "t": 31748,
-          "inFlight": 0
-        },
-        {
-          "t": 31951,
-          "inFlight": 0
-        },
-        {
-          "t": 32153,
-          "inFlight": 0
-        },
-        {
-          "t": 32355,
-          "inFlight": 0
-        },
-        {
-          "t": 32559,
-          "inFlight": 0
-        },
-        {
-          "t": 32761,
-          "inFlight": 0
-        },
-        {
-          "t": 32962,
-          "inFlight": 0
-        },
-        {
-          "t": 33166,
-          "inFlight": 0
-        },
-        {
-          "t": 33372,
-          "inFlight": 0
-        },
-        {
-          "t": 33577,
-          "inFlight": 0
-        },
-        {
-          "t": 33781,
-          "inFlight": 0
-        },
-        {
-          "t": 33983,
-          "inFlight": 0
-        },
-        {
-          "t": 34184,
-          "inFlight": 0
-        },
-        {
-          "t": 34399,
-          "inFlight": 1
-        },
-        {
-          "t": 34603,
-          "inFlight": 1
-        },
-        {
-          "t": 34806,
-          "inFlight": 1
-        },
-        {
-          "t": 35010,
-          "inFlight": 1
-        },
-        {
-          "t": 35215,
-          "inFlight": 1
-        },
-        {
-          "t": 35417,
-          "inFlight": 1
-        },
-        {
-          "t": 35620,
-          "inFlight": 1
-        },
-        {
-          "t": 35821,
-          "inFlight": 1
-        },
-        {
-          "t": 36021,
-          "inFlight": 0
-        },
-        {
-          "t": 36225,
-          "inFlight": 0
-        },
-        {
-          "t": 36428,
-          "inFlight": 0
-        },
-        {
-          "t": 36632,
-          "inFlight": 0
-        },
-        {
-          "t": 36837,
-          "inFlight": 0
-        },
-        {
-          "t": 37039,
-          "inFlight": 0
-        },
-        {
-          "t": 37244,
-          "inFlight": 0
-        },
-        {
-          "t": 37458,
-          "inFlight": 0
-        },
-        {
-          "t": 37662,
-          "inFlight": 0
-        },
-        {
-          "t": 37862,
-          "inFlight": 0
-        },
-        {
-          "t": 38065,
-          "inFlight": 0
-        },
-        {
-          "t": 38268,
-          "inFlight": 0
-        },
-        {
-          "t": 38468,
-          "inFlight": 0
-        },
-        {
-          "t": 38669,
-          "inFlight": 0
-        },
-        {
-          "t": 38873,
-          "inFlight": 0
-        },
-        {
-          "t": 39077,
-          "inFlight": 0
-        },
-        {
-          "t": 39291,
-          "inFlight": 0
-        },
-        {
-          "t": 39494,
-          "inFlight": 0
-        },
-        {
-          "t": 39697,
-          "inFlight": 0
-        },
-        {
-          "t": 39900,
-          "inFlight": 0
-        },
-        {
-          "t": 40104,
-          "inFlight": 0
-        },
-        {
-          "t": 40308,
-          "inFlight": 0
-        },
-        {
-          "t": 40523,
-          "inFlight": 0
-        },
-        {
-          "t": 40729,
-          "inFlight": 0
-        },
-        {
-          "t": 40934,
-          "inFlight": 0
-        },
-        {
-          "t": 41138,
-          "inFlight": 0
-        },
-        {
-          "t": 41342,
-          "inFlight": 0
-        },
-        {
-          "t": 41545,
-          "inFlight": 0
-        },
-        {
-          "t": 41751,
-          "inFlight": 0
-        },
-        {
-          "t": 41953,
-          "inFlight": 0
-        },
-        {
-          "t": 42159,
-          "inFlight": 0
-        },
-        {
-          "t": 42359,
-          "inFlight": 0
-        },
-        {
-          "t": 42561,
-          "inFlight": 0
-        },
-        {
-          "t": 42766,
-          "inFlight": 0
-        },
-        {
-          "t": 42967,
-          "inFlight": 0
-        },
-        {
-          "t": 43170,
-          "inFlight": 0
-        },
-        {
-          "t": 43374,
-          "inFlight": 0
-        },
-        {
-          "t": 43578,
-          "inFlight": 0
-        },
-        {
-          "t": 43781,
-          "inFlight": 0
-        },
-        {
-          "t": 43982,
-          "inFlight": 0
-        },
-        {
-          "t": 44184,
-          "inFlight": 0
-        },
-        {
-          "t": 44388,
-          "inFlight": 0
-        },
-        {
-          "t": 44592,
-          "inFlight": 0
-        },
-        {
-          "t": 44795,
-          "inFlight": 0
-        },
-        {
-          "t": 44998,
-          "inFlight": 0
-        },
-        {
-          "t": 45200,
-          "inFlight": 0
-        },
-        {
-          "t": 45402,
-          "inFlight": 0
-        },
-        {
-          "t": 45606,
-          "inFlight": 0
-        },
-        {
-          "t": 45809,
-          "inFlight": 0
-        },
-        {
-          "t": 46013,
-          "inFlight": 0
-        },
-        {
-          "t": 46213,
-          "inFlight": 0
-        },
-        {
-          "t": 46414,
-          "inFlight": 0
-        },
-        {
-          "t": 46616,
-          "inFlight": 0
-        },
-        {
-          "t": 46819,
-          "inFlight": 0
-        },
-        {
-          "t": 47026,
-          "inFlight": 0
-        },
-        {
-          "t": 47230,
-          "inFlight": 0
-        },
-        {
-          "t": 47432,
-          "inFlight": 0
-        },
-        {
-          "t": 47633,
-          "inFlight": 0
-        },
-        {
-          "t": 47836,
-          "inFlight": 0
-        },
-        {
-          "t": 48041,
-          "inFlight": 0
-        },
-        {
-          "t": 48246,
-          "inFlight": 0
-        },
-        {
-          "t": 48449,
-          "inFlight": 0
-        },
-        {
-          "t": 48653,
-          "inFlight": 0
-        },
-        {
-          "t": 48856,
-          "inFlight": 0
-        },
-        {
-          "t": 49059,
-          "inFlight": 0
-        },
-        {
-          "t": 49264,
-          "inFlight": 0
-        },
-        {
-          "t": 49466,
-          "inFlight": 0
-        },
-        {
-          "t": 49671,
-          "inFlight": 0
-        },
-        {
-          "t": 49876,
-          "inFlight": 0
-        },
-        {
-          "t": 50079,
-          "inFlight": 0
-        },
-        {
-          "t": 50283,
-          "inFlight": 0
-        },
-        {
-          "t": 50488,
-          "inFlight": 0
-        },
-        {
-          "t": 50691,
-          "inFlight": 0
-        },
-        {
-          "t": 50895,
-          "inFlight": 0
-        },
-        {
-          "t": 51100,
-          "inFlight": 0
-        },
-        {
-          "t": 51304,
-          "inFlight": 0
-        },
-        {
-          "t": 51506,
-          "inFlight": 0
-        },
-        {
-          "t": 51710,
-          "inFlight": 0
-        },
-        {
-          "t": 51911,
-          "inFlight": 0
-        },
-        {
-          "t": 52115,
-          "inFlight": 0
-        },
-        {
-          "t": 52319,
-          "inFlight": 0
-        },
-        {
-          "t": 52521,
-          "inFlight": 0
-        },
-        {
-          "t": 52724,
-          "inFlight": 0
-        },
-        {
-          "t": 52925,
-          "inFlight": 0
-        },
-        {
-          "t": 53130,
-          "inFlight": 0
-        },
-        {
-          "t": 53331,
-          "inFlight": 0
-        },
-        {
-          "t": 53533,
-          "inFlight": 0
-        },
-        {
-          "t": 53736,
-          "inFlight": 0
-        },
-        {
-          "t": 53940,
-          "inFlight": 0
-        },
-        {
-          "t": 54143,
-          "inFlight": 0
-        },
-        {
-          "t": 54347,
-          "inFlight": 0
-        },
-        {
-          "t": 54551,
-          "inFlight": 0
-        },
-        {
-          "t": 54755,
-          "inFlight": 0
-        },
-        {
-          "t": 54958,
-          "inFlight": 0
-        },
-        {
-          "t": 55160,
-          "inFlight": 0
-        },
-        {
-          "t": 55362,
-          "inFlight": 0
-        },
-        {
-          "t": 55562,
-          "inFlight": 0
-        },
-        {
-          "t": 55766,
-          "inFlight": 0
-        },
-        {
-          "t": 55972,
-          "inFlight": 0
-        },
-        {
-          "t": 56176,
-          "inFlight": 0
-        },
-        {
-          "t": 56380,
-          "inFlight": 0
-        },
-        {
-          "t": 56582,
-          "inFlight": 0
-        },
-        {
-          "t": 56787,
-          "inFlight": 0
-        },
-        {
-          "t": 56990,
-          "inFlight": 0
-        },
-        {
-          "t": 57194,
-          "inFlight": 0
-        },
-        {
-          "t": 57399,
-          "inFlight": 0
-        },
-        {
-          "t": 57604,
-          "inFlight": 0
-        },
-        {
-          "t": 57807,
-          "inFlight": 0
-        },
-        {
-          "t": 58011,
-          "inFlight": 0
-        },
-        {
-          "t": 58217,
-          "inFlight": 0
-        },
-        {
-          "t": 58421,
-          "inFlight": 0
-        },
-        {
-          "t": 58626,
-          "inFlight": 0
-        },
-        {
-          "t": 58830,
-          "inFlight": 0
-        },
-        {
-          "t": 59033,
-          "inFlight": 0
-        },
-        {
-          "t": 59235,
-          "inFlight": 0
-        },
-        {
-          "t": 59439,
-          "inFlight": 0
-        },
-        {
-          "t": 59644,
-          "inFlight": 0
-        },
-        {
-          "t": 59850,
-          "inFlight": 0
-        },
-        {
-          "t": 60054,
-          "inFlight": 0
-        },
-        {
-          "t": 60259,
-          "inFlight": 0
-        },
-        {
-          "t": 60461,
-          "inFlight": 0
-        },
-        {
-          "t": 60665,
-          "inFlight": 0
-        },
-        {
-          "t": 60867,
-          "inFlight": 0
-        },
-        {
-          "t": 61073,
-          "inFlight": 0
-        },
-        {
-          "t": 61275,
-          "inFlight": 0
-        },
-        {
-          "t": 61476,
-          "inFlight": 0
-        },
-        {
-          "t": 61679,
-          "inFlight": 0
-        },
-        {
-          "t": 61881,
-          "inFlight": 0
-        },
-        {
-          "t": 62085,
-          "inFlight": 0
-        },
-        {
-          "t": 62291,
-          "inFlight": 0
-        },
-        {
-          "t": 62506,
-          "inFlight": 0
-        },
-        {
-          "t": 62709,
-          "inFlight": 0
-        },
-        {
-          "t": 62913,
-          "inFlight": 0
-        },
-        {
-          "t": 63117,
-          "inFlight": 0
-        },
-        {
-          "t": 63321,
-          "inFlight": 0
-        },
-        {
-          "t": 63523,
-          "inFlight": 0
-        },
-        {
-          "t": 63729,
-          "inFlight": 0
-        },
-        {
-          "t": 63932,
-          "inFlight": 0
-        },
-        {
-          "t": 64135,
-          "inFlight": 0
-        },
-        {
-          "t": 64337,
-          "inFlight": 0
-        },
-        {
-          "t": 64543,
-          "inFlight": 0
-        },
-        {
-          "t": 64746,
-          "inFlight": 0
-        },
-        {
-          "t": 64950,
-          "inFlight": 0
-        },
-        {
-          "t": 65156,
-          "inFlight": 0
-        },
-        {
-          "t": 65360,
-          "inFlight": 0
-        },
-        {
-          "t": 65565,
-          "inFlight": 0
-        },
-        {
-          "t": 65769,
-          "inFlight": 0
-        },
-        {
-          "t": 65975,
-          "inFlight": 0
-        },
-        {
-          "t": 66177,
-          "inFlight": 0
-        },
-        {
-          "t": 66381,
-          "inFlight": 0
-        },
-        {
-          "t": 66583,
-          "inFlight": 0
-        },
-        {
-          "t": 66787,
-          "inFlight": 0
-        },
-        {
-          "t": 66991,
-          "inFlight": 0
-        },
-        {
-          "t": 67195,
-          "inFlight": 0
-        },
-        {
-          "t": 67397,
-          "inFlight": 0
-        },
-        {
-          "t": 67602,
-          "inFlight": 0
-        },
-        {
-          "t": 67808,
-          "inFlight": 0
-        },
-        {
-          "t": 68010,
-          "inFlight": 0
-        },
-        {
-          "t": 68213,
-          "inFlight": 0
-        },
-        {
-          "t": 68416,
-          "inFlight": 0
-        },
-        {
-          "t": 68621,
-          "inFlight": 0
-        },
-        {
-          "t": 68826,
-          "inFlight": 0
-        },
-        {
-          "t": 69031,
-          "inFlight": 0
-        },
-        {
-          "t": 69237,
-          "inFlight": 0
-        },
-        {
-          "t": 69452,
-          "inFlight": 0
-        },
-        {
-          "t": 69657,
-          "inFlight": 0
-        },
-        {
-          "t": 69859,
-          "inFlight": 0
-        },
-        {
-          "t": 70063,
-          "inFlight": 0
-        },
-        {
-          "t": 70263,
-          "inFlight": 0
-        },
-        {
-          "t": 70463,
-          "inFlight": 0
-        },
-        {
-          "t": 70669,
-          "inFlight": 0
-        },
-        {
-          "t": 70872,
-          "inFlight": 0
-        },
-        {
-          "t": 71076,
-          "inFlight": 0
-        },
-        {
-          "t": 71279,
-          "inFlight": 0
-        },
-        {
-          "t": 71482,
-          "inFlight": 0
-        },
-        {
-          "t": 71685,
-          "inFlight": 0
-        },
-        {
-          "t": 71888,
-          "inFlight": 0
-        },
-        {
-          "t": 72090,
-          "inFlight": 0
-        },
-        {
-          "t": 72292,
-          "inFlight": 0
-        },
-        {
-          "t": 72494,
-          "inFlight": 0
-        },
-        {
-          "t": 72697,
-          "inFlight": 0
-        },
-        {
-          "t": 72901,
-          "inFlight": 0
-        },
-        {
-          "t": 73104,
-          "inFlight": 0
-        },
-        {
-          "t": 73308,
-          "inFlight": 0
-        },
-        {
-          "t": 73510,
-          "inFlight": 0
-        },
-        {
-          "t": 73712,
-          "inFlight": 0
-        },
-        {
-          "t": 73912,
-          "inFlight": 0
-        },
-        {
-          "t": 74116,
-          "inFlight": 0
-        },
-        {
-          "t": 74322,
-          "inFlight": 0
-        },
-        {
-          "t": 74523,
-          "inFlight": 0
-        },
-        {
-          "t": 74726,
-          "inFlight": 0
-        },
-        {
-          "t": 74929,
-          "inFlight": 0
-        },
-        {
-          "t": 75132,
-          "inFlight": 0
-        },
-        {
-          "t": 75336,
-          "inFlight": 0
-        },
-        {
-          "t": 75540,
-          "inFlight": 0
-        },
-        {
-          "t": 75745,
-          "inFlight": 0
-        },
-        {
-          "t": 75948,
-          "inFlight": 0
-        },
-        {
-          "t": 76155,
-          "inFlight": 0
-        },
-        {
-          "t": 76357,
-          "inFlight": 0
-        },
-        {
-          "t": 76560,
-          "inFlight": 0
-        },
-        {
-          "t": 76763,
-          "inFlight": 0
-        },
-        {
-          "t": 76967,
-          "inFlight": 0
-        },
-        {
-          "t": 77169,
-          "inFlight": 0
-        },
-        {
-          "t": 77371,
-          "inFlight": 0
-        },
-        {
-          "t": 77576,
-          "inFlight": 0
-        },
-        {
-          "t": 77777,
-          "inFlight": 0
-        },
-        {
-          "t": 77980,
-          "inFlight": 0
-        },
-        {
-          "t": 78185,
-          "inFlight": 0
-        },
-        {
-          "t": 78385,
-          "inFlight": 0
-        },
-        {
-          "t": 78588,
-          "inFlight": 0
-        },
-        {
-          "t": 78792,
-          "inFlight": 0
-        },
-        {
-          "t": 78993,
-          "inFlight": 0
-        },
-        {
-          "t": 79196,
-          "inFlight": 0
-        },
-        {
-          "t": 79400,
-          "inFlight": 0
-        },
-        {
-          "t": 79602,
-          "inFlight": 0
-        },
-        {
-          "t": 79806,
-          "inFlight": 0
-        },
-        {
-          "t": 80010,
-          "inFlight": 0
-        },
-        {
-          "t": 80214,
-          "inFlight": 0
-        },
-        {
-          "t": 80415,
-          "inFlight": 0
-        },
-        {
-          "t": 80618,
-          "inFlight": 0
-        },
-        {
-          "t": 80820,
-          "inFlight": 0
-        },
-        {
-          "t": 81023,
-          "inFlight": 0
-        },
-        {
-          "t": 81228,
-          "inFlight": 0
-        },
-        {
-          "t": 81431,
-          "inFlight": 0
-        },
-        {
-          "t": 81634,
-          "inFlight": 0
-        },
-        {
-          "t": 81840,
-          "inFlight": 0
-        },
-        {
-          "t": 82043,
-          "inFlight": 0
-        },
-        {
-          "t": 82246,
-          "inFlight": 0
-        },
-        {
-          "t": 82448,
-          "inFlight": 0
-        },
-        {
-          "t": 82648,
-          "inFlight": 0
-        },
-        {
-          "t": 82853,
-          "inFlight": 0
-        },
-        {
-          "t": 83056,
-          "inFlight": 0
-        },
-        {
-          "t": 83260,
-          "inFlight": 0
-        },
-        {
-          "t": 83461,
-          "inFlight": 0
-        },
-        {
-          "t": 83665,
-          "inFlight": 0
-        },
-        {
-          "t": 83869,
-          "inFlight": 0
-        },
-        {
-          "t": 84073,
-          "inFlight": 0
-        },
-        {
-          "t": 84274,
-          "inFlight": 0
-        },
-        {
-          "t": 84477,
-          "inFlight": 0
-        },
-        {
-          "t": 84681,
-          "inFlight": 0
-        },
-        {
-          "t": 84886,
-          "inFlight": 0
-        },
-        {
-          "t": 85091,
-          "inFlight": 0
-        },
-        {
-          "t": 85297,
-          "inFlight": 0
-        },
-        {
-          "t": 85499,
-          "inFlight": 0
-        },
-        {
-          "t": 85704,
-          "inFlight": 0
-        },
-        {
-          "t": 85907,
-          "inFlight": 0
-        },
-        {
-          "t": 86111,
-          "inFlight": 0
-        },
-        {
-          "t": 86312,
-          "inFlight": 0
-        },
-        {
-          "t": 86516,
-          "inFlight": 0
-        },
-        {
-          "t": 86722,
-          "inFlight": 0
-        },
-        {
-          "t": 86926,
-          "inFlight": 0
-        },
-        {
-          "t": 87131,
-          "inFlight": 0
-        },
-        {
-          "t": 87332,
-          "inFlight": 0
-        },
-        {
-          "t": 87535,
-          "inFlight": 0
-        },
-        {
-          "t": 87740,
-          "inFlight": 0
-        },
-        {
-          "t": 87944,
-          "inFlight": 0
-        },
-        {
-          "t": 88146,
-          "inFlight": 0
-        },
-        {
-          "t": 88350,
-          "inFlight": 0
-        },
-        {
-          "t": 88551,
-          "inFlight": 0
-        },
-        {
-          "t": 88756,
-          "inFlight": 0
-        },
-        {
-          "t": 88960,
-          "inFlight": 0
-        },
-        {
-          "t": 89174,
-          "inFlight": 0
-        },
-        {
-          "t": 89375,
-          "inFlight": 0
-        },
-        {
-          "t": 89575,
-          "inFlight": 0
-        },
-        {
-          "t": 89779,
-          "inFlight": 0
-        },
-        {
-          "t": 89981,
-          "inFlight": 0
-        },
-        {
-          "t": 90184,
-          "inFlight": 0
-        },
-        {
-          "t": 90388,
-          "inFlight": 0
-        },
-        {
-          "t": 90593,
-          "inFlight": 0
-        },
-        {
-          "t": 90795,
-          "inFlight": 0
-        },
-        {
-          "t": 91001,
-          "inFlight": 0
-        },
-        {
-          "t": 91205,
-          "inFlight": 0
-        },
-        {
-          "t": 91406,
-          "inFlight": 0
-        },
-        {
-          "t": 91608,
-          "inFlight": 0
-        },
-        {
-          "t": 91809,
-          "inFlight": 0
-        },
-        {
-          "t": 92015,
-          "inFlight": 0
-        },
-        {
-          "t": 92218,
-          "inFlight": 0
-        },
-        {
-          "t": 92422,
-          "inFlight": 0
-        },
-        {
-          "t": 92624,
-          "inFlight": 0
-        },
-        {
-          "t": 92827,
-          "inFlight": 0
-        },
-        {
-          "t": 93031,
-          "inFlight": 0
-        },
-        {
-          "t": 93233,
-          "inFlight": 0
-        },
-        {
-          "t": 93438,
-          "inFlight": 0
-        },
-        {
-          "t": 93640,
-          "inFlight": 0
-        },
-        {
-          "t": 93840,
-          "inFlight": 0
-        },
-        {
-          "t": 94045,
-          "inFlight": 0
-        },
-        {
-          "t": 94250,
-          "inFlight": 0
-        },
-        {
-          "t": 94453,
-          "inFlight": 0
-        },
-        {
-          "t": 94658,
-          "inFlight": 0
-        },
-        {
-          "t": 94861,
-          "inFlight": 0
-        },
-        {
-          "t": 95062,
-          "inFlight": 0
-        },
-        {
-          "t": 95265,
-          "inFlight": 0
-        },
-        {
-          "t": 95467,
-          "inFlight": 0
-        },
-        {
-          "t": 95669,
-          "inFlight": 0
-        },
-        {
-          "t": 95872,
-          "inFlight": 0
-        },
-        {
-          "t": 96074,
-          "inFlight": 0
-        },
-        {
-          "t": 96279,
-          "inFlight": 0
-        },
-        {
-          "t": 96481,
-          "inFlight": 0
-        },
-        {
-          "t": 96685,
-          "inFlight": 0
-        },
-        {
-          "t": 96887,
-          "inFlight": 0
-        },
-        {
-          "t": 97091,
-          "inFlight": 0
-        },
-        {
-          "t": 97292,
-          "inFlight": 0
-        },
-        {
-          "t": 97496,
-          "inFlight": 0
-        },
-        {
-          "t": 97699,
-          "inFlight": 0
-        },
-        {
-          "t": 97902,
-          "inFlight": 0
-        },
-        {
-          "t": 98103,
-          "inFlight": 0
-        },
-        {
-          "t": 98306,
-          "inFlight": 0
-        },
-        {
-          "t": 98507,
-          "inFlight": 0
-        },
-        {
-          "t": 98712,
-          "inFlight": 0
-        },
-        {
-          "t": 98914,
-          "inFlight": 0
-        },
-        {
-          "t": 99119,
-          "inFlight": 0
-        },
-        {
-          "t": 99323,
-          "inFlight": 0
-        },
-        {
-          "t": 99527,
-          "inFlight": 0
-        },
-        {
-          "t": 99731,
-          "inFlight": 0
-        },
-        {
-          "t": 99935,
-          "inFlight": 0
-        },
-        {
-          "t": 100137,
-          "inFlight": 0
-        },
-        {
-          "t": 100339,
-          "inFlight": 0
-        },
-        {
-          "t": 100542,
-          "inFlight": 0
-        },
-        {
-          "t": 100745,
-          "inFlight": 0
-        },
-        {
-          "t": 100950,
-          "inFlight": 0
-        },
-        {
-          "t": 101155,
-          "inFlight": 0
-        },
-        {
-          "t": 101370,
-          "inFlight": 0
-        },
-        {
-          "t": 101574,
-          "inFlight": 0
-        },
-        {
-          "t": 101776,
-          "inFlight": 0
-        },
-        {
-          "t": 101978,
-          "inFlight": 0
-        },
-        {
-          "t": 102181,
-          "inFlight": 0
-        },
-        {
-          "t": 102385,
-          "inFlight": 0
-        },
-        {
-          "t": 102588,
-          "inFlight": 0
-        },
-        {
-          "t": 102791,
-          "inFlight": 0
-        },
-        {
-          "t": 102994,
-          "inFlight": 0
-        },
-        {
-          "t": 103196,
-          "inFlight": 0
-        },
-        {
-          "t": 103401,
-          "inFlight": 0
-        },
-        {
-          "t": 103605,
-          "inFlight": 0
-        },
-        {
-          "t": 103810,
-          "inFlight": 0
-        },
-        {
-          "t": 104013,
-          "inFlight": 0
-        },
-        {
-          "t": 104214,
-          "inFlight": 0
-        },
-        {
-          "t": 104415,
-          "inFlight": 0
-        },
-        {
-          "t": 104617,
-          "inFlight": 0
-        },
-        {
-          "t": 104821,
-          "inFlight": 0
-        },
-        {
-          "t": 105026,
-          "inFlight": 0
-        },
-        {
-          "t": 105229,
-          "inFlight": 0
-        },
-        {
-          "t": 105431,
-          "inFlight": 0
-        },
-        {
-          "t": 105634,
-          "inFlight": 0
-        },
-        {
-          "t": 105837,
-          "inFlight": 0
-        },
-        {
-          "t": 106041,
-          "inFlight": 0
-        },
-        {
-          "t": 106242,
-          "inFlight": 0
-        },
-        {
-          "t": 106447,
-          "inFlight": 0
-        },
-        {
-          "t": 106651,
-          "inFlight": 0
-        },
-        {
-          "t": 106853,
-          "inFlight": 0
-        },
-        {
-          "t": 107059,
-          "inFlight": 0
-        },
-        {
-          "t": 107261,
-          "inFlight": 0
-        },
-        {
-          "t": 107464,
-          "inFlight": 0
-        },
-        {
-          "t": 107666,
-          "inFlight": 0
-        },
-        {
-          "t": 107870,
-          "inFlight": 0
-        },
-        {
-          "t": 108072,
-          "inFlight": 0
-        },
-        {
-          "t": 108276,
-          "inFlight": 0
-        },
-        {
-          "t": 108479,
-          "inFlight": 0
-        },
-        {
-          "t": 108683,
-          "inFlight": 0
-        },
-        {
-          "t": 108885,
-          "inFlight": 0
-        },
-        {
-          "t": 109088,
-          "inFlight": 0
-        },
-        {
-          "t": 109289,
-          "inFlight": 0
-        },
-        {
-          "t": 109491,
-          "inFlight": 0
-        },
-        {
-          "t": 109693,
-          "inFlight": 0
-        },
-        {
-          "t": 109898,
-          "inFlight": 0
-        },
-        {
-          "t": 110102,
-          "inFlight": 0
-        },
-        {
-          "t": 110305,
-          "inFlight": 0
-        },
-        {
-          "t": 110509,
-          "inFlight": 0
-        },
-        {
-          "t": 110712,
-          "inFlight": 0
-        },
-        {
-          "t": 110918,
-          "inFlight": 0
-        },
-        {
-          "t": 111123,
-          "inFlight": 0
-        },
-        {
-          "t": 111325,
-          "inFlight": 0
-        },
-        {
-          "t": 111529,
-          "inFlight": 0
-        },
-        {
-          "t": 111733,
-          "inFlight": 0
-        },
-        {
-          "t": 111934,
-          "inFlight": 0
-        },
-        {
-          "t": 112136,
-          "inFlight": 0
-        },
-        {
-          "t": 112350,
-          "inFlight": 0
-        },
-        {
-          "t": 112555,
-          "inFlight": 0
-        },
-        {
-          "t": 112758,
-          "inFlight": 0
-        },
-        {
-          "t": 112962,
-          "inFlight": 0
-        },
-        {
-          "t": 113164,
-          "inFlight": 0
-        },
-        {
-          "t": 113367,
-          "inFlight": 0
-        },
-        {
-          "t": 113568,
-          "inFlight": 0
-        },
-        {
-          "t": 113773,
-          "inFlight": 0
-        },
-        {
-          "t": 113976,
-          "inFlight": 0
-        },
-        {
-          "t": 114182,
-          "inFlight": 0
-        },
-        {
-          "t": 114387,
-          "inFlight": 0
-        },
-        {
-          "t": 114587,
-          "inFlight": 0
-        },
-        {
-          "t": 114790,
-          "inFlight": 0
-        },
-        {
-          "t": 114992,
-          "inFlight": 0
-        },
-        {
-          "t": 115195,
-          "inFlight": 0
-        },
-        {
-          "t": 115399,
-          "inFlight": 0
-        },
-        {
-          "t": 115603,
-          "inFlight": 0
-        },
-        {
-          "t": 115805,
-          "inFlight": 0
-        },
-        {
-          "t": 116010,
-          "inFlight": 0
-        },
-        {
-          "t": 116214,
-          "inFlight": 0
-        },
-        {
-          "t": 116416,
-          "inFlight": 0
-        },
-        {
-          "t": 116619,
-          "inFlight": 0
-        },
-        {
-          "t": 116821,
-          "inFlight": 0
-        },
-        {
-          "t": 117025,
-          "inFlight": 0
-        },
-        {
-          "t": 117226,
-          "inFlight": 0
-        },
-        {
-          "t": 117429,
-          "inFlight": 0
-        },
-        {
-          "t": 117632,
-          "inFlight": 0
-        },
-        {
-          "t": 117835,
-          "inFlight": 0
-        },
-        {
-          "t": 118040,
-          "inFlight": 0
-        },
-        {
-          "t": 118243,
-          "inFlight": 0
-        },
-        {
-          "t": 118444,
-          "inFlight": 0
-        },
-        {
-          "t": 118644,
-          "inFlight": 0
-        },
-        {
-          "t": 118849,
-          "inFlight": 0
-        },
-        {
-          "t": 119054,
-          "inFlight": 0
-        },
-        {
-          "t": 119257,
-          "inFlight": 0
-        },
-        {
-          "t": 119461,
-          "inFlight": 0
-        },
-        {
-          "t": 119663,
-          "inFlight": 0
-        },
-        {
-          "t": 119867,
-          "inFlight": 0
-        },
-        {
-          "t": 120069,
-          "inFlight": 0
-        },
-        {
-          "t": 120273,
-          "inFlight": 0
-        },
-        {
-          "t": 120474,
-          "inFlight": 0
-        },
-        {
-          "t": 120677,
-          "inFlight": 0
-        },
-        {
-          "t": 120881,
-          "inFlight": 0
-        },
-        {
-          "t": 121083,
-          "inFlight": 0
-        },
-        {
-          "t": 121284,
-          "inFlight": 0
-        },
-        {
-          "t": 121489,
-          "inFlight": 0
-        },
-        {
-          "t": 121692,
-          "inFlight": 0
-        },
-        {
-          "t": 121895,
-          "inFlight": 0
-        },
-        {
-          "t": 122101,
-          "inFlight": 0
-        },
-        {
-          "t": 122303,
-          "inFlight": 0
-        },
-        {
-          "t": 122505,
-          "inFlight": 0
-        },
-        {
-          "t": 122706,
-          "inFlight": 0
-        },
-        {
-          "t": 122910,
-          "inFlight": 0
-        },
-        {
-          "t": 123115,
-          "inFlight": 0
-        },
-        {
-          "t": 123317,
-          "inFlight": 0
-        },
-        {
-          "t": 123522,
-          "inFlight": 0
-        },
-        {
-          "t": 123725,
-          "inFlight": 0
-        },
-        {
-          "t": 123929,
-          "inFlight": 0
-        },
-        {
-          "t": 124134,
-          "inFlight": 0
-        },
-        {
-          "t": 124337,
-          "inFlight": 0
-        },
-        {
-          "t": 124540,
-          "inFlight": 0
-        },
-        {
-          "t": 124742,
-          "inFlight": 0
-        },
-        {
-          "t": 124945,
-          "inFlight": 0
-        },
-        {
-          "t": 125150,
-          "inFlight": 0
-        },
-        {
-          "t": 125356,
-          "inFlight": 0
-        },
-        {
-          "t": 125558,
-          "inFlight": 0
-        },
-        {
-          "t": 125773,
-          "inFlight": 0
-        },
-        {
-          "t": 125977,
-          "inFlight": 0
-        },
-        {
-          "t": 126179,
-          "inFlight": 0
-        },
-        {
-          "t": 126380,
-          "inFlight": 0
-        },
-        {
-          "t": 126584,
-          "inFlight": 0
-        },
-        {
-          "t": 126788,
-          "inFlight": 0
-        },
-        {
-          "t": 126994,
-          "inFlight": 0
-        },
-        {
-          "t": 127199,
-          "inFlight": 0
-        },
-        {
-          "t": 127405,
-          "inFlight": 0
-        },
-        {
-          "t": 127607,
-          "inFlight": 0
-        },
-        {
-          "t": 127810,
-          "inFlight": 0
-        },
-        {
-          "t": 128015,
-          "inFlight": 0
-        },
-        {
-          "t": 128220,
-          "inFlight": 0
-        },
-        {
-          "t": 128421,
-          "inFlight": 0
-        },
-        {
-          "t": 128624,
-          "inFlight": 0
-        },
-        {
-          "t": 128827,
-          "inFlight": 0
-        },
-        {
-          "t": 129031,
-          "inFlight": 0
-        },
-        {
-          "t": 129233,
-          "inFlight": 0
-        },
-        {
-          "t": 129437,
-          "inFlight": 0
-        },
-        {
-          "t": 129639,
-          "inFlight": 0
-        },
-        {
-          "t": 129841,
-          "inFlight": 0
-        },
-        {
-          "t": 130044,
-          "inFlight": 0
-        },
-        {
-          "t": 130249,
-          "inFlight": 0
-        },
-        {
-          "t": 130453,
-          "inFlight": 0
-        },
-        {
-          "t": 130654,
-          "inFlight": 0
-        },
-        {
-          "t": 130859,
-          "inFlight": 0
-        },
-        {
-          "t": 131061,
-          "inFlight": 0
-        },
-        {
-          "t": 131264,
-          "inFlight": 0
-        },
-        {
-          "t": 131466,
-          "inFlight": 0
-        },
-        {
-          "t": 131671,
-          "inFlight": 0
-        },
-        {
-          "t": 131874,
-          "inFlight": 0
-        },
-        {
-          "t": 132079,
-          "inFlight": 0
-        },
-        {
-          "t": 132283,
-          "inFlight": 0
-        },
-        {
-          "t": 132488,
-          "inFlight": 0
-        },
-        {
-          "t": 132689,
-          "inFlight": 0
-        },
-        {
-          "t": 132891,
-          "inFlight": 0
-        },
-        {
-          "t": 133096,
-          "inFlight": 0
-        },
-        {
-          "t": 133297,
-          "inFlight": 0
-        },
-        {
-          "t": 133499,
-          "inFlight": 0
-        },
-        {
-          "t": 133701,
-          "inFlight": 0
-        },
-        {
-          "t": 133905,
-          "inFlight": 0
-        },
-        {
-          "t": 134110,
-          "inFlight": 0
-        },
-        {
-          "t": 134311,
-          "inFlight": 0
-        },
-        {
-          "t": 134516,
-          "inFlight": 0
-        },
-        {
-          "t": 134719,
-          "inFlight": 0
-        },
-        {
-          "t": 134921,
-          "inFlight": 0
-        },
-        {
-          "t": 135124,
-          "inFlight": 0
-        },
-        {
-          "t": 135324,
-          "inFlight": 0
-        },
-        {
-          "t": 135529,
-          "inFlight": 0
-        },
-        {
-          "t": 135734,
-          "inFlight": 0
-        },
-        {
-          "t": 135938,
+          "t": 7126,
           "inFlight": 0
         }
       ],
       "counters": {
-        "received": 1,
-        "completed": 1,
+        "received": 0,
+        "completed": 0,
         "clientAborted": 0,
+        "upstreamBroken": 0,
         "rej429": {
           "concurrency": 0,
           "rate": 0
@@ -3095,27 +647,19 @@
         "rej5xx": 0
       },
       "billed": {
-        "promptTokens": 50,
-        "completionTokens": 100,
-        "totalTokens": 150,
-        "requests": 1
+        "promptTokens": 0,
+        "completionTokens": 0,
+        "totalTokens": 0,
+        "requests": 0
       },
       "cache": {
         "enabled": false,
         "prefixes": {}
       },
-      "recent": [
-        {
-          "t": 1791550539544,
-          "path": "/v1/chat/completions",
-          "reqHash": "44136fa355b3678a",
-          "bodyLen": 2,
-          "status": 200
-        }
-      ]
+      "recent": []
     },
     "mockAfter": {
-      "uptimeMs": 149176,
+      "uptimeMs": 20438,
       "inFlight": 0,
       "inFlightPeak": 4,
       "series": [
@@ -3124,123 +668,123 @@
           "inFlight": 0
         },
         {
-          "t": 216,
+          "t": 208,
           "inFlight": 0
         },
         {
-          "t": 421,
+          "t": 412,
           "inFlight": 0
         },
         {
-          "t": 624,
+          "t": 615,
           "inFlight": 0
         },
         {
-          "t": 828,
+          "t": 817,
           "inFlight": 0
         },
         {
-          "t": 1032,
+          "t": 1020,
           "inFlight": 0
         },
         {
-          "t": 1235,
+          "t": 1226,
           "inFlight": 0
         },
         {
-          "t": 1438,
+          "t": 1427,
           "inFlight": 0
         },
         {
-          "t": 1640,
+          "t": 1633,
           "inFlight": 0
         },
         {
-          "t": 1843,
+          "t": 1837,
           "inFlight": 0
         },
         {
-          "t": 2045,
+          "t": 2041,
           "inFlight": 0
         },
         {
-          "t": 2251,
+          "t": 2242,
           "inFlight": 0
         },
         {
-          "t": 2455,
+          "t": 2443,
           "inFlight": 0
         },
         {
-          "t": 2657,
+          "t": 2648,
           "inFlight": 0
         },
         {
-          "t": 2858,
+          "t": 2850,
           "inFlight": 0
         },
         {
-          "t": 3060,
+          "t": 3053,
           "inFlight": 0
         },
         {
-          "t": 3263,
+          "t": 3255,
           "inFlight": 0
         },
         {
-          "t": 3465,
+          "t": 3459,
           "inFlight": 0
         },
         {
-          "t": 3671,
+          "t": 3666,
           "inFlight": 0
         },
         {
-          "t": 3873,
+          "t": 3869,
           "inFlight": 0
         },
         {
-          "t": 4076,
+          "t": 4069,
           "inFlight": 0
         },
         {
-          "t": 4279,
+          "t": 4274,
           "inFlight": 0
         },
         {
-          "t": 4483,
+          "t": 4478,
           "inFlight": 0
         },
         {
-          "t": 4684,
+          "t": 4680,
           "inFlight": 0
         },
         {
-          "t": 4888,
+          "t": 4883,
           "inFlight": 0
         },
         {
-          "t": 5092,
+          "t": 5087,
           "inFlight": 0
         },
         {
-          "t": 5295,
+          "t": 5290,
           "inFlight": 0
         },
         {
-          "t": 5497,
+          "t": 5494,
           "inFlight": 0
         },
         {
-          "t": 5700,
+          "t": 5699,
           "inFlight": 0
         },
         {
-          "t": 5902,
+          "t": 5904,
           "inFlight": 0
         },
         {
-          "t": 6105,
+          "t": 6110,
           "inFlight": 0
         },
         {
@@ -3248,2814 +792,287 @@
           "inFlight": 0
         },
         {
-          "t": 6512,
+          "t": 6513,
           "inFlight": 0
         },
         {
-          "t": 6714,
+          "t": 6718,
           "inFlight": 0
         },
         {
-          "t": 6918,
+          "t": 6923,
           "inFlight": 0
         },
         {
-          "t": 7133,
+          "t": 7126,
           "inFlight": 0
         },
         {
-          "t": 7336,
+          "t": 7331,
+          "inFlight": 4
+        },
+        {
+          "t": 7535,
+          "inFlight": 4
+        },
+        {
+          "t": 7740,
+          "inFlight": 4
+        },
+        {
+          "t": 7945,
+          "inFlight": 4
+        },
+        {
+          "t": 8146,
+          "inFlight": 4
+        },
+        {
+          "t": 8348,
+          "inFlight": 4
+        },
+        {
+          "t": 8550,
+          "inFlight": 4
+        },
+        {
+          "t": 8753,
+          "inFlight": 4
+        },
+        {
+          "t": 8956,
+          "inFlight": 4
+        },
+        {
+          "t": 9159,
+          "inFlight": 4
+        },
+        {
+          "t": 9361,
+          "inFlight": 4
+        },
+        {
+          "t": 9565,
+          "inFlight": 4
+        },
+        {
+          "t": 9768,
+          "inFlight": 4
+        },
+        {
+          "t": 9974,
+          "inFlight": 4
+        },
+        {
+          "t": 10176,
+          "inFlight": 4
+        },
+        {
+          "t": 10377,
+          "inFlight": 3
+        },
+        {
+          "t": 10580,
+          "inFlight": 3
+        },
+        {
+          "t": 10783,
+          "inFlight": 3
+        },
+        {
+          "t": 10986,
+          "inFlight": 3
+        },
+        {
+          "t": 11201,
+          "inFlight": 3
+        },
+        {
+          "t": 11407,
+          "inFlight": 3
+        },
+        {
+          "t": 11613,
+          "inFlight": 3
+        },
+        {
+          "t": 11817,
           "inFlight": 0
         },
         {
-          "t": 7541,
+          "t": 12021,
+          "inFlight": 1
+        },
+        {
+          "t": 12223,
+          "inFlight": 1
+        },
+        {
+          "t": 12424,
+          "inFlight": 1
+        },
+        {
+          "t": 12627,
+          "inFlight": 1
+        },
+        {
+          "t": 12828,
+          "inFlight": 1
+        },
+        {
+          "t": 13031,
+          "inFlight": 1
+        },
+        {
+          "t": 13235,
+          "inFlight": 1
+        },
+        {
+          "t": 13438,
           "inFlight": 0
         },
         {
-          "t": 7744,
+          "t": 13643,
           "inFlight": 0
         },
         {
-          "t": 7948,
+          "t": 13847,
+          "inFlight": 1
+        },
+        {
+          "t": 14049,
+          "inFlight": 1
+        },
+        {
+          "t": 14250,
+          "inFlight": 1
+        },
+        {
+          "t": 14452,
+          "inFlight": 1
+        },
+        {
+          "t": 14655,
+          "inFlight": 1
+        },
+        {
+          "t": 14859,
+          "inFlight": 1
+        },
+        {
+          "t": 15061,
+          "inFlight": 1
+        },
+        {
+          "t": 15263,
           "inFlight": 0
         },
         {
-          "t": 8153,
+          "t": 15468,
           "inFlight": 0
         },
         {
-          "t": 8358,
-          "inFlight": 0
+          "t": 15673,
+          "inFlight": 1
         },
         {
-          "t": 8560,
-          "inFlight": 0
+          "t": 15878,
+          "inFlight": 1
         },
         {
-          "t": 8764,
-          "inFlight": 0
+          "t": 16082,
+          "inFlight": 1
         },
         {
-          "t": 8967,
-          "inFlight": 0
+          "t": 16285,
+          "inFlight": 1
         },
         {
-          "t": 9169,
-          "inFlight": 0
+          "t": 16488,
+          "inFlight": 1
         },
         {
-          "t": 9373,
-          "inFlight": 0
+          "t": 16693,
+          "inFlight": 1
         },
         {
-          "t": 9577,
-          "inFlight": 0
-        },
-        {
-          "t": 9780,
-          "inFlight": 0
-        },
-        {
-          "t": 9986,
-          "inFlight": 0
-        },
-        {
-          "t": 10188,
-          "inFlight": 0
-        },
-        {
-          "t": 10392,
-          "inFlight": 0
-        },
-        {
-          "t": 10594,
-          "inFlight": 0
-        },
-        {
-          "t": 10797,
-          "inFlight": 0
-        },
-        {
-          "t": 11002,
-          "inFlight": 0
-        },
-        {
-          "t": 11208,
-          "inFlight": 0
-        },
-        {
-          "t": 11413,
-          "inFlight": 0
-        },
-        {
-          "t": 11618,
-          "inFlight": 0
-        },
-        {
-          "t": 11819,
-          "inFlight": 0
-        },
-        {
-          "t": 12024,
-          "inFlight": 0
-        },
-        {
-          "t": 12226,
-          "inFlight": 0
-        },
-        {
-          "t": 12426,
-          "inFlight": 0
-        },
-        {
-          "t": 12629,
-          "inFlight": 0
-        },
-        {
-          "t": 12832,
-          "inFlight": 0
-        },
-        {
-          "t": 13034,
-          "inFlight": 0
-        },
-        {
-          "t": 13241,
-          "inFlight": 0
-        },
-        {
-          "t": 13446,
-          "inFlight": 0
-        },
-        {
-          "t": 13651,
-          "inFlight": 0
-        },
-        {
-          "t": 13853,
-          "inFlight": 0
-        },
-        {
-          "t": 14056,
-          "inFlight": 0
-        },
-        {
-          "t": 14259,
-          "inFlight": 0
-        },
-        {
-          "t": 14459,
-          "inFlight": 0
-        },
-        {
-          "t": 14660,
-          "inFlight": 0
-        },
-        {
-          "t": 14862,
-          "inFlight": 0
-        },
-        {
-          "t": 15067,
-          "inFlight": 0
-        },
-        {
-          "t": 15271,
-          "inFlight": 0
-        },
-        {
-          "t": 15473,
-          "inFlight": 0
-        },
-        {
-          "t": 15679,
-          "inFlight": 0
-        },
-        {
-          "t": 15884,
-          "inFlight": 0
-        },
-        {
-          "t": 16088,
-          "inFlight": 0
-        },
-        {
-          "t": 16291,
-          "inFlight": 0
-        },
-        {
-          "t": 16494,
-          "inFlight": 0
-        },
-        {
-          "t": 16696,
-          "inFlight": 0
-        },
-        {
-          "t": 16898,
-          "inFlight": 0
+          "t": 16899,
+          "inFlight": 1
         },
         {
           "t": 17103,
           "inFlight": 0
         },
         {
-          "t": 17307,
-          "inFlight": 0
-        },
-        {
-          "t": 17512,
-          "inFlight": 0
-        },
-        {
-          "t": 17716,
-          "inFlight": 0
-        },
-        {
-          "t": 17921,
-          "inFlight": 0
-        },
-        {
-          "t": 18126,
-          "inFlight": 0
-        },
-        {
-          "t": 18330,
-          "inFlight": 0
-        },
-        {
-          "t": 18536,
-          "inFlight": 0
-        },
-        {
-          "t": 18737,
-          "inFlight": 0
-        },
-        {
-          "t": 18940,
-          "inFlight": 0
-        },
-        {
-          "t": 19142,
-          "inFlight": 0
-        },
-        {
-          "t": 19356,
-          "inFlight": 0
-        },
-        {
-          "t": 19561,
-          "inFlight": 0
-        },
-        {
-          "t": 19766,
-          "inFlight": 0
-        },
-        {
-          "t": 19969,
-          "inFlight": 0
-        },
-        {
-          "t": 20173,
-          "inFlight": 0
-        },
-        {
-          "t": 20377,
-          "inFlight": 0
-        },
-        {
-          "t": 20579,
-          "inFlight": 0
-        },
-        {
-          "t": 20781,
-          "inFlight": 0
-        },
-        {
-          "t": 20986,
-          "inFlight": 0
-        },
-        {
-          "t": 21188,
-          "inFlight": 0
-        },
-        {
-          "t": 21392,
-          "inFlight": 0
-        },
-        {
-          "t": 21594,
-          "inFlight": 0
-        },
-        {
-          "t": 21797,
-          "inFlight": 0
-        },
-        {
-          "t": 21999,
-          "inFlight": 0
-        },
-        {
-          "t": 22202,
-          "inFlight": 0
-        },
-        {
-          "t": 22404,
-          "inFlight": 0
-        },
-        {
-          "t": 22608,
-          "inFlight": 0
-        },
-        {
-          "t": 22811,
-          "inFlight": 0
-        },
-        {
-          "t": 23016,
-          "inFlight": 0
-        },
-        {
-          "t": 23217,
-          "inFlight": 0
-        },
-        {
-          "t": 23420,
-          "inFlight": 0
-        },
-        {
-          "t": 23622,
-          "inFlight": 0
-        },
-        {
-          "t": 23825,
-          "inFlight": 0
-        },
-        {
-          "t": 24029,
-          "inFlight": 0
-        },
-        {
-          "t": 24231,
-          "inFlight": 0
-        },
-        {
-          "t": 24433,
-          "inFlight": 0
-        },
-        {
-          "t": 24637,
-          "inFlight": 0
-        },
-        {
-          "t": 24839,
-          "inFlight": 0
-        },
-        {
-          "t": 25042,
-          "inFlight": 0
-        },
-        {
-          "t": 25245,
-          "inFlight": 0
-        },
-        {
-          "t": 25448,
-          "inFlight": 0
-        },
-        {
-          "t": 25650,
-          "inFlight": 0
-        },
-        {
-          "t": 25852,
-          "inFlight": 0
-        },
-        {
-          "t": 26055,
-          "inFlight": 0
-        },
-        {
-          "t": 26258,
-          "inFlight": 0
-        },
-        {
-          "t": 26460,
-          "inFlight": 0
-        },
-        {
-          "t": 26665,
-          "inFlight": 0
-        },
-        {
-          "t": 26866,
-          "inFlight": 0
-        },
-        {
-          "t": 27067,
-          "inFlight": 0
-        },
-        {
-          "t": 27271,
-          "inFlight": 0
-        },
-        {
-          "t": 27474,
-          "inFlight": 0
-        },
-        {
-          "t": 27675,
-          "inFlight": 0
-        },
-        {
-          "t": 27875,
-          "inFlight": 0
-        },
-        {
-          "t": 28078,
-          "inFlight": 0
-        },
-        {
-          "t": 28280,
-          "inFlight": 0
-        },
-        {
-          "t": 28484,
-          "inFlight": 0
-        },
-        {
-          "t": 28689,
-          "inFlight": 0
-        },
-        {
-          "t": 28892,
-          "inFlight": 0
-        },
-        {
-          "t": 29096,
-          "inFlight": 0
-        },
-        {
-          "t": 29299,
-          "inFlight": 0
-        },
-        {
-          "t": 29501,
-          "inFlight": 0
-        },
-        {
-          "t": 29707,
-          "inFlight": 0
-        },
-        {
-          "t": 29909,
-          "inFlight": 0
-        },
-        {
-          "t": 30115,
-          "inFlight": 0
-        },
-        {
-          "t": 30319,
-          "inFlight": 0
-        },
-        {
-          "t": 30519,
-          "inFlight": 0
-        },
-        {
-          "t": 30721,
-          "inFlight": 0
-        },
-        {
-          "t": 30922,
-          "inFlight": 0
-        },
-        {
-          "t": 31125,
-          "inFlight": 0
-        },
-        {
-          "t": 31328,
-          "inFlight": 0
-        },
-        {
-          "t": 31543,
-          "inFlight": 0
-        },
-        {
-          "t": 31748,
-          "inFlight": 0
-        },
-        {
-          "t": 31951,
-          "inFlight": 0
-        },
-        {
-          "t": 32153,
-          "inFlight": 0
-        },
-        {
-          "t": 32355,
-          "inFlight": 0
-        },
-        {
-          "t": 32559,
-          "inFlight": 0
-        },
-        {
-          "t": 32761,
-          "inFlight": 0
-        },
-        {
-          "t": 32962,
-          "inFlight": 0
-        },
-        {
-          "t": 33166,
-          "inFlight": 0
-        },
-        {
-          "t": 33372,
-          "inFlight": 0
-        },
-        {
-          "t": 33577,
-          "inFlight": 0
-        },
-        {
-          "t": 33781,
-          "inFlight": 0
-        },
-        {
-          "t": 33983,
-          "inFlight": 0
-        },
-        {
-          "t": 34184,
-          "inFlight": 0
-        },
-        {
-          "t": 34399,
+          "t": 17304,
           "inFlight": 1
         },
         {
-          "t": 34603,
+          "t": 17510,
           "inFlight": 1
         },
         {
-          "t": 34806,
+          "t": 17715,
           "inFlight": 1
         },
         {
-          "t": 35010,
+          "t": 17917,
           "inFlight": 1
         },
         {
-          "t": 35215,
+          "t": 18120,
           "inFlight": 1
         },
         {
-          "t": 35417,
+          "t": 18325,
           "inFlight": 1
         },
         {
-          "t": 35620,
+          "t": 18527,
           "inFlight": 1
         },
         {
-          "t": 35821,
+          "t": 18730,
+          "inFlight": 0
+        },
+        {
+          "t": 18933,
+          "inFlight": 0
+        },
+        {
+          "t": 19134,
           "inFlight": 1
         },
         {
-          "t": 36021,
-          "inFlight": 0
-        },
-        {
-          "t": 36225,
-          "inFlight": 0
-        },
-        {
-          "t": 36428,
-          "inFlight": 0
-        },
-        {
-          "t": 36632,
-          "inFlight": 0
-        },
-        {
-          "t": 36837,
-          "inFlight": 0
-        },
-        {
-          "t": 37039,
-          "inFlight": 0
-        },
-        {
-          "t": 37244,
-          "inFlight": 0
-        },
-        {
-          "t": 37458,
-          "inFlight": 0
-        },
-        {
-          "t": 37662,
-          "inFlight": 0
-        },
-        {
-          "t": 37862,
-          "inFlight": 0
-        },
-        {
-          "t": 38065,
-          "inFlight": 0
-        },
-        {
-          "t": 38268,
-          "inFlight": 0
-        },
-        {
-          "t": 38468,
-          "inFlight": 0
-        },
-        {
-          "t": 38669,
-          "inFlight": 0
-        },
-        {
-          "t": 38873,
-          "inFlight": 0
-        },
-        {
-          "t": 39077,
-          "inFlight": 0
-        },
-        {
-          "t": 39291,
-          "inFlight": 0
-        },
-        {
-          "t": 39494,
-          "inFlight": 0
-        },
-        {
-          "t": 39697,
-          "inFlight": 0
-        },
-        {
-          "t": 39900,
-          "inFlight": 0
-        },
-        {
-          "t": 40104,
-          "inFlight": 0
-        },
-        {
-          "t": 40308,
-          "inFlight": 0
-        },
-        {
-          "t": 40523,
-          "inFlight": 0
-        },
-        {
-          "t": 40729,
-          "inFlight": 0
-        },
-        {
-          "t": 40934,
-          "inFlight": 0
-        },
-        {
-          "t": 41138,
-          "inFlight": 0
-        },
-        {
-          "t": 41342,
-          "inFlight": 0
-        },
-        {
-          "t": 41545,
-          "inFlight": 0
-        },
-        {
-          "t": 41751,
-          "inFlight": 0
-        },
-        {
-          "t": 41953,
-          "inFlight": 0
-        },
-        {
-          "t": 42159,
-          "inFlight": 0
-        },
-        {
-          "t": 42359,
-          "inFlight": 0
-        },
-        {
-          "t": 42561,
-          "inFlight": 0
-        },
-        {
-          "t": 42766,
-          "inFlight": 0
-        },
-        {
-          "t": 42967,
-          "inFlight": 0
-        },
-        {
-          "t": 43170,
-          "inFlight": 0
-        },
-        {
-          "t": 43374,
-          "inFlight": 0
-        },
-        {
-          "t": 43578,
-          "inFlight": 0
-        },
-        {
-          "t": 43781,
-          "inFlight": 0
-        },
-        {
-          "t": 43982,
-          "inFlight": 0
-        },
-        {
-          "t": 44184,
-          "inFlight": 0
-        },
-        {
-          "t": 44388,
-          "inFlight": 0
-        },
-        {
-          "t": 44592,
-          "inFlight": 0
-        },
-        {
-          "t": 44795,
-          "inFlight": 0
-        },
-        {
-          "t": 44998,
-          "inFlight": 0
-        },
-        {
-          "t": 45200,
-          "inFlight": 0
-        },
-        {
-          "t": 45402,
-          "inFlight": 0
-        },
-        {
-          "t": 45606,
-          "inFlight": 0
-        },
-        {
-          "t": 45809,
-          "inFlight": 0
-        },
-        {
-          "t": 46013,
-          "inFlight": 0
-        },
-        {
-          "t": 46213,
-          "inFlight": 0
-        },
-        {
-          "t": 46414,
-          "inFlight": 0
-        },
-        {
-          "t": 46616,
-          "inFlight": 0
-        },
-        {
-          "t": 46819,
-          "inFlight": 0
-        },
-        {
-          "t": 47026,
-          "inFlight": 0
-        },
-        {
-          "t": 47230,
-          "inFlight": 0
-        },
-        {
-          "t": 47432,
-          "inFlight": 0
-        },
-        {
-          "t": 47633,
-          "inFlight": 0
-        },
-        {
-          "t": 47836,
-          "inFlight": 0
-        },
-        {
-          "t": 48041,
-          "inFlight": 0
-        },
-        {
-          "t": 48246,
-          "inFlight": 0
-        },
-        {
-          "t": 48449,
-          "inFlight": 0
-        },
-        {
-          "t": 48653,
-          "inFlight": 0
-        },
-        {
-          "t": 48856,
-          "inFlight": 0
-        },
-        {
-          "t": 49059,
-          "inFlight": 0
-        },
-        {
-          "t": 49264,
-          "inFlight": 0
-        },
-        {
-          "t": 49466,
-          "inFlight": 0
-        },
-        {
-          "t": 49671,
-          "inFlight": 0
-        },
-        {
-          "t": 49876,
-          "inFlight": 0
-        },
-        {
-          "t": 50079,
-          "inFlight": 0
-        },
-        {
-          "t": 50283,
-          "inFlight": 0
-        },
-        {
-          "t": 50488,
-          "inFlight": 0
-        },
-        {
-          "t": 50691,
-          "inFlight": 0
-        },
-        {
-          "t": 50895,
-          "inFlight": 0
-        },
-        {
-          "t": 51100,
-          "inFlight": 0
-        },
-        {
-          "t": 51304,
-          "inFlight": 0
-        },
-        {
-          "t": 51506,
-          "inFlight": 0
-        },
-        {
-          "t": 51710,
-          "inFlight": 0
-        },
-        {
-          "t": 51911,
-          "inFlight": 0
-        },
-        {
-          "t": 52115,
-          "inFlight": 0
-        },
-        {
-          "t": 52319,
-          "inFlight": 0
-        },
-        {
-          "t": 52521,
-          "inFlight": 0
-        },
-        {
-          "t": 52724,
-          "inFlight": 0
-        },
-        {
-          "t": 52925,
-          "inFlight": 0
-        },
-        {
-          "t": 53130,
-          "inFlight": 0
-        },
-        {
-          "t": 53331,
-          "inFlight": 0
-        },
-        {
-          "t": 53533,
-          "inFlight": 0
-        },
-        {
-          "t": 53736,
-          "inFlight": 0
-        },
-        {
-          "t": 53940,
-          "inFlight": 0
-        },
-        {
-          "t": 54143,
-          "inFlight": 0
-        },
-        {
-          "t": 54347,
-          "inFlight": 0
-        },
-        {
-          "t": 54551,
-          "inFlight": 0
-        },
-        {
-          "t": 54755,
-          "inFlight": 0
-        },
-        {
-          "t": 54958,
-          "inFlight": 0
-        },
-        {
-          "t": 55160,
-          "inFlight": 0
-        },
-        {
-          "t": 55362,
-          "inFlight": 0
-        },
-        {
-          "t": 55562,
-          "inFlight": 0
-        },
-        {
-          "t": 55766,
-          "inFlight": 0
-        },
-        {
-          "t": 55972,
-          "inFlight": 0
-        },
-        {
-          "t": 56176,
-          "inFlight": 0
-        },
-        {
-          "t": 56380,
-          "inFlight": 0
-        },
-        {
-          "t": 56582,
-          "inFlight": 0
-        },
-        {
-          "t": 56787,
-          "inFlight": 0
-        },
-        {
-          "t": 56990,
-          "inFlight": 0
-        },
-        {
-          "t": 57194,
-          "inFlight": 0
-        },
-        {
-          "t": 57399,
-          "inFlight": 0
-        },
-        {
-          "t": 57604,
-          "inFlight": 0
-        },
-        {
-          "t": 57807,
-          "inFlight": 0
-        },
-        {
-          "t": 58011,
-          "inFlight": 0
-        },
-        {
-          "t": 58217,
-          "inFlight": 0
-        },
-        {
-          "t": 58421,
-          "inFlight": 0
-        },
-        {
-          "t": 58626,
-          "inFlight": 0
-        },
-        {
-          "t": 58830,
-          "inFlight": 0
-        },
-        {
-          "t": 59033,
-          "inFlight": 0
-        },
-        {
-          "t": 59235,
-          "inFlight": 0
-        },
-        {
-          "t": 59439,
-          "inFlight": 0
-        },
-        {
-          "t": 59644,
-          "inFlight": 0
-        },
-        {
-          "t": 59850,
-          "inFlight": 0
-        },
-        {
-          "t": 60054,
-          "inFlight": 0
-        },
-        {
-          "t": 60259,
-          "inFlight": 0
-        },
-        {
-          "t": 60461,
-          "inFlight": 0
-        },
-        {
-          "t": 60665,
-          "inFlight": 0
-        },
-        {
-          "t": 60867,
-          "inFlight": 0
-        },
-        {
-          "t": 61073,
-          "inFlight": 0
-        },
-        {
-          "t": 61275,
-          "inFlight": 0
-        },
-        {
-          "t": 61476,
-          "inFlight": 0
-        },
-        {
-          "t": 61679,
-          "inFlight": 0
-        },
-        {
-          "t": 61881,
-          "inFlight": 0
-        },
-        {
-          "t": 62085,
-          "inFlight": 0
-        },
-        {
-          "t": 62291,
-          "inFlight": 0
-        },
-        {
-          "t": 62506,
-          "inFlight": 0
-        },
-        {
-          "t": 62709,
-          "inFlight": 0
-        },
-        {
-          "t": 62913,
-          "inFlight": 0
-        },
-        {
-          "t": 63117,
-          "inFlight": 0
-        },
-        {
-          "t": 63321,
-          "inFlight": 0
-        },
-        {
-          "t": 63523,
-          "inFlight": 0
-        },
-        {
-          "t": 63729,
-          "inFlight": 0
-        },
-        {
-          "t": 63932,
-          "inFlight": 0
-        },
-        {
-          "t": 64135,
-          "inFlight": 0
-        },
-        {
-          "t": 64337,
-          "inFlight": 0
-        },
-        {
-          "t": 64543,
-          "inFlight": 0
-        },
-        {
-          "t": 64746,
-          "inFlight": 0
-        },
-        {
-          "t": 64950,
-          "inFlight": 0
-        },
-        {
-          "t": 65156,
-          "inFlight": 0
-        },
-        {
-          "t": 65360,
-          "inFlight": 0
-        },
-        {
-          "t": 65565,
-          "inFlight": 0
-        },
-        {
-          "t": 65769,
-          "inFlight": 0
-        },
-        {
-          "t": 65975,
-          "inFlight": 0
-        },
-        {
-          "t": 66177,
-          "inFlight": 0
-        },
-        {
-          "t": 66381,
-          "inFlight": 0
-        },
-        {
-          "t": 66583,
-          "inFlight": 0
-        },
-        {
-          "t": 66787,
-          "inFlight": 0
-        },
-        {
-          "t": 66991,
-          "inFlight": 0
-        },
-        {
-          "t": 67195,
-          "inFlight": 0
-        },
-        {
-          "t": 67397,
-          "inFlight": 0
-        },
-        {
-          "t": 67602,
-          "inFlight": 0
-        },
-        {
-          "t": 67808,
-          "inFlight": 0
-        },
-        {
-          "t": 68010,
-          "inFlight": 0
-        },
-        {
-          "t": 68213,
-          "inFlight": 0
-        },
-        {
-          "t": 68416,
-          "inFlight": 0
-        },
-        {
-          "t": 68621,
-          "inFlight": 0
-        },
-        {
-          "t": 68826,
-          "inFlight": 0
-        },
-        {
-          "t": 69031,
-          "inFlight": 0
-        },
-        {
-          "t": 69237,
-          "inFlight": 0
-        },
-        {
-          "t": 69452,
-          "inFlight": 0
-        },
-        {
-          "t": 69657,
-          "inFlight": 0
-        },
-        {
-          "t": 69859,
-          "inFlight": 0
-        },
-        {
-          "t": 70063,
-          "inFlight": 0
-        },
-        {
-          "t": 70263,
-          "inFlight": 0
-        },
-        {
-          "t": 70463,
-          "inFlight": 0
-        },
-        {
-          "t": 70669,
-          "inFlight": 0
-        },
-        {
-          "t": 70872,
-          "inFlight": 0
-        },
-        {
-          "t": 71076,
-          "inFlight": 0
-        },
-        {
-          "t": 71279,
-          "inFlight": 0
-        },
-        {
-          "t": 71482,
-          "inFlight": 0
-        },
-        {
-          "t": 71685,
-          "inFlight": 0
-        },
-        {
-          "t": 71888,
-          "inFlight": 0
-        },
-        {
-          "t": 72090,
-          "inFlight": 0
-        },
-        {
-          "t": 72292,
-          "inFlight": 0
-        },
-        {
-          "t": 72494,
-          "inFlight": 0
-        },
-        {
-          "t": 72697,
-          "inFlight": 0
-        },
-        {
-          "t": 72901,
-          "inFlight": 0
-        },
-        {
-          "t": 73104,
-          "inFlight": 0
-        },
-        {
-          "t": 73308,
-          "inFlight": 0
-        },
-        {
-          "t": 73510,
-          "inFlight": 0
-        },
-        {
-          "t": 73712,
-          "inFlight": 0
-        },
-        {
-          "t": 73912,
-          "inFlight": 0
-        },
-        {
-          "t": 74116,
-          "inFlight": 0
-        },
-        {
-          "t": 74322,
-          "inFlight": 0
-        },
-        {
-          "t": 74523,
-          "inFlight": 0
-        },
-        {
-          "t": 74726,
-          "inFlight": 0
-        },
-        {
-          "t": 74929,
-          "inFlight": 0
-        },
-        {
-          "t": 75132,
-          "inFlight": 0
-        },
-        {
-          "t": 75336,
-          "inFlight": 0
-        },
-        {
-          "t": 75540,
-          "inFlight": 0
-        },
-        {
-          "t": 75745,
-          "inFlight": 0
-        },
-        {
-          "t": 75948,
-          "inFlight": 0
-        },
-        {
-          "t": 76155,
-          "inFlight": 0
-        },
-        {
-          "t": 76357,
-          "inFlight": 0
-        },
-        {
-          "t": 76560,
-          "inFlight": 0
-        },
-        {
-          "t": 76763,
-          "inFlight": 0
-        },
-        {
-          "t": 76967,
-          "inFlight": 0
-        },
-        {
-          "t": 77169,
-          "inFlight": 0
-        },
-        {
-          "t": 77371,
-          "inFlight": 0
-        },
-        {
-          "t": 77576,
-          "inFlight": 0
-        },
-        {
-          "t": 77777,
-          "inFlight": 0
-        },
-        {
-          "t": 77980,
-          "inFlight": 0
-        },
-        {
-          "t": 78185,
-          "inFlight": 0
-        },
-        {
-          "t": 78385,
-          "inFlight": 0
-        },
-        {
-          "t": 78588,
-          "inFlight": 0
-        },
-        {
-          "t": 78792,
-          "inFlight": 0
-        },
-        {
-          "t": 78993,
-          "inFlight": 0
-        },
-        {
-          "t": 79196,
-          "inFlight": 0
-        },
-        {
-          "t": 79400,
-          "inFlight": 0
-        },
-        {
-          "t": 79602,
-          "inFlight": 0
-        },
-        {
-          "t": 79806,
-          "inFlight": 0
-        },
-        {
-          "t": 80010,
-          "inFlight": 0
-        },
-        {
-          "t": 80214,
-          "inFlight": 0
-        },
-        {
-          "t": 80415,
-          "inFlight": 0
-        },
-        {
-          "t": 80618,
-          "inFlight": 0
-        },
-        {
-          "t": 80820,
-          "inFlight": 0
-        },
-        {
-          "t": 81023,
-          "inFlight": 0
-        },
-        {
-          "t": 81228,
-          "inFlight": 0
-        },
-        {
-          "t": 81431,
-          "inFlight": 0
-        },
-        {
-          "t": 81634,
-          "inFlight": 0
-        },
-        {
-          "t": 81840,
-          "inFlight": 0
-        },
-        {
-          "t": 82043,
-          "inFlight": 0
-        },
-        {
-          "t": 82246,
-          "inFlight": 0
-        },
-        {
-          "t": 82448,
-          "inFlight": 0
-        },
-        {
-          "t": 82648,
-          "inFlight": 0
-        },
-        {
-          "t": 82853,
-          "inFlight": 0
-        },
-        {
-          "t": 83056,
-          "inFlight": 0
-        },
-        {
-          "t": 83260,
-          "inFlight": 0
-        },
-        {
-          "t": 83461,
-          "inFlight": 0
-        },
-        {
-          "t": 83665,
-          "inFlight": 0
-        },
-        {
-          "t": 83869,
-          "inFlight": 0
-        },
-        {
-          "t": 84073,
-          "inFlight": 0
-        },
-        {
-          "t": 84274,
-          "inFlight": 0
-        },
-        {
-          "t": 84477,
-          "inFlight": 0
-        },
-        {
-          "t": 84681,
-          "inFlight": 0
-        },
-        {
-          "t": 84886,
-          "inFlight": 0
-        },
-        {
-          "t": 85091,
-          "inFlight": 0
-        },
-        {
-          "t": 85297,
-          "inFlight": 0
-        },
-        {
-          "t": 85499,
-          "inFlight": 0
-        },
-        {
-          "t": 85704,
-          "inFlight": 0
-        },
-        {
-          "t": 85907,
-          "inFlight": 0
-        },
-        {
-          "t": 86111,
-          "inFlight": 0
-        },
-        {
-          "t": 86312,
-          "inFlight": 0
-        },
-        {
-          "t": 86516,
-          "inFlight": 0
-        },
-        {
-          "t": 86722,
-          "inFlight": 0
-        },
-        {
-          "t": 86926,
-          "inFlight": 0
-        },
-        {
-          "t": 87131,
-          "inFlight": 0
-        },
-        {
-          "t": 87332,
-          "inFlight": 0
-        },
-        {
-          "t": 87535,
-          "inFlight": 0
-        },
-        {
-          "t": 87740,
-          "inFlight": 0
-        },
-        {
-          "t": 87944,
-          "inFlight": 0
-        },
-        {
-          "t": 88146,
-          "inFlight": 0
-        },
-        {
-          "t": 88350,
-          "inFlight": 0
-        },
-        {
-          "t": 88551,
-          "inFlight": 0
-        },
-        {
-          "t": 88756,
-          "inFlight": 0
-        },
-        {
-          "t": 88960,
-          "inFlight": 0
-        },
-        {
-          "t": 89174,
-          "inFlight": 0
-        },
-        {
-          "t": 89375,
-          "inFlight": 0
-        },
-        {
-          "t": 89575,
-          "inFlight": 0
-        },
-        {
-          "t": 89779,
-          "inFlight": 0
-        },
-        {
-          "t": 89981,
-          "inFlight": 0
-        },
-        {
-          "t": 90184,
-          "inFlight": 0
-        },
-        {
-          "t": 90388,
-          "inFlight": 0
-        },
-        {
-          "t": 90593,
-          "inFlight": 0
-        },
-        {
-          "t": 90795,
-          "inFlight": 0
-        },
-        {
-          "t": 91001,
-          "inFlight": 0
-        },
-        {
-          "t": 91205,
-          "inFlight": 0
-        },
-        {
-          "t": 91406,
-          "inFlight": 0
-        },
-        {
-          "t": 91608,
-          "inFlight": 0
-        },
-        {
-          "t": 91809,
-          "inFlight": 0
-        },
-        {
-          "t": 92015,
-          "inFlight": 0
-        },
-        {
-          "t": 92218,
-          "inFlight": 0
-        },
-        {
-          "t": 92422,
-          "inFlight": 0
-        },
-        {
-          "t": 92624,
-          "inFlight": 0
-        },
-        {
-          "t": 92827,
-          "inFlight": 0
-        },
-        {
-          "t": 93031,
-          "inFlight": 0
-        },
-        {
-          "t": 93233,
-          "inFlight": 0
-        },
-        {
-          "t": 93438,
-          "inFlight": 0
-        },
-        {
-          "t": 93640,
-          "inFlight": 0
-        },
-        {
-          "t": 93840,
-          "inFlight": 0
-        },
-        {
-          "t": 94045,
-          "inFlight": 0
-        },
-        {
-          "t": 94250,
-          "inFlight": 0
-        },
-        {
-          "t": 94453,
-          "inFlight": 0
-        },
-        {
-          "t": 94658,
-          "inFlight": 0
-        },
-        {
-          "t": 94861,
-          "inFlight": 0
-        },
-        {
-          "t": 95062,
-          "inFlight": 0
-        },
-        {
-          "t": 95265,
-          "inFlight": 0
-        },
-        {
-          "t": 95467,
-          "inFlight": 0
-        },
-        {
-          "t": 95669,
-          "inFlight": 0
-        },
-        {
-          "t": 95872,
-          "inFlight": 0
-        },
-        {
-          "t": 96074,
-          "inFlight": 0
-        },
-        {
-          "t": 96279,
-          "inFlight": 0
-        },
-        {
-          "t": 96481,
-          "inFlight": 0
-        },
-        {
-          "t": 96685,
-          "inFlight": 0
-        },
-        {
-          "t": 96887,
-          "inFlight": 0
-        },
-        {
-          "t": 97091,
-          "inFlight": 0
-        },
-        {
-          "t": 97292,
-          "inFlight": 0
-        },
-        {
-          "t": 97496,
-          "inFlight": 0
-        },
-        {
-          "t": 97699,
-          "inFlight": 0
-        },
-        {
-          "t": 97902,
-          "inFlight": 0
-        },
-        {
-          "t": 98103,
-          "inFlight": 0
-        },
-        {
-          "t": 98306,
-          "inFlight": 0
-        },
-        {
-          "t": 98507,
-          "inFlight": 0
-        },
-        {
-          "t": 98712,
-          "inFlight": 0
-        },
-        {
-          "t": 98914,
-          "inFlight": 0
-        },
-        {
-          "t": 99119,
-          "inFlight": 0
-        },
-        {
-          "t": 99323,
-          "inFlight": 0
-        },
-        {
-          "t": 99527,
-          "inFlight": 0
-        },
-        {
-          "t": 99731,
-          "inFlight": 0
-        },
-        {
-          "t": 99935,
-          "inFlight": 0
-        },
-        {
-          "t": 100137,
-          "inFlight": 0
-        },
-        {
-          "t": 100339,
-          "inFlight": 0
-        },
-        {
-          "t": 100542,
-          "inFlight": 0
-        },
-        {
-          "t": 100745,
-          "inFlight": 0
-        },
-        {
-          "t": 100950,
-          "inFlight": 0
-        },
-        {
-          "t": 101155,
-          "inFlight": 0
-        },
-        {
-          "t": 101370,
-          "inFlight": 0
-        },
-        {
-          "t": 101574,
-          "inFlight": 0
-        },
-        {
-          "t": 101776,
-          "inFlight": 0
-        },
-        {
-          "t": 101978,
-          "inFlight": 0
-        },
-        {
-          "t": 102181,
-          "inFlight": 0
-        },
-        {
-          "t": 102385,
-          "inFlight": 0
-        },
-        {
-          "t": 102588,
-          "inFlight": 0
-        },
-        {
-          "t": 102791,
-          "inFlight": 0
-        },
-        {
-          "t": 102994,
-          "inFlight": 0
-        },
-        {
-          "t": 103196,
-          "inFlight": 0
-        },
-        {
-          "t": 103401,
-          "inFlight": 0
-        },
-        {
-          "t": 103605,
-          "inFlight": 0
-        },
-        {
-          "t": 103810,
-          "inFlight": 0
-        },
-        {
-          "t": 104013,
-          "inFlight": 0
-        },
-        {
-          "t": 104214,
-          "inFlight": 0
-        },
-        {
-          "t": 104415,
-          "inFlight": 0
-        },
-        {
-          "t": 104617,
-          "inFlight": 0
-        },
-        {
-          "t": 104821,
-          "inFlight": 0
-        },
-        {
-          "t": 105026,
-          "inFlight": 0
-        },
-        {
-          "t": 105229,
-          "inFlight": 0
-        },
-        {
-          "t": 105431,
-          "inFlight": 0
-        },
-        {
-          "t": 105634,
-          "inFlight": 0
-        },
-        {
-          "t": 105837,
-          "inFlight": 0
-        },
-        {
-          "t": 106041,
-          "inFlight": 0
-        },
-        {
-          "t": 106242,
-          "inFlight": 0
-        },
-        {
-          "t": 106447,
-          "inFlight": 0
-        },
-        {
-          "t": 106651,
-          "inFlight": 0
-        },
-        {
-          "t": 106853,
-          "inFlight": 0
-        },
-        {
-          "t": 107059,
-          "inFlight": 0
-        },
-        {
-          "t": 107261,
-          "inFlight": 0
-        },
-        {
-          "t": 107464,
-          "inFlight": 0
-        },
-        {
-          "t": 107666,
-          "inFlight": 0
-        },
-        {
-          "t": 107870,
-          "inFlight": 0
-        },
-        {
-          "t": 108072,
-          "inFlight": 0
-        },
-        {
-          "t": 108276,
-          "inFlight": 0
-        },
-        {
-          "t": 108479,
-          "inFlight": 0
-        },
-        {
-          "t": 108683,
-          "inFlight": 0
-        },
-        {
-          "t": 108885,
-          "inFlight": 0
-        },
-        {
-          "t": 109088,
-          "inFlight": 0
-        },
-        {
-          "t": 109289,
-          "inFlight": 0
-        },
-        {
-          "t": 109491,
-          "inFlight": 0
-        },
-        {
-          "t": 109693,
-          "inFlight": 0
-        },
-        {
-          "t": 109898,
-          "inFlight": 0
-        },
-        {
-          "t": 110102,
-          "inFlight": 0
-        },
-        {
-          "t": 110305,
-          "inFlight": 0
-        },
-        {
-          "t": 110509,
-          "inFlight": 0
-        },
-        {
-          "t": 110712,
-          "inFlight": 0
-        },
-        {
-          "t": 110918,
-          "inFlight": 0
-        },
-        {
-          "t": 111123,
-          "inFlight": 0
-        },
-        {
-          "t": 111325,
-          "inFlight": 0
-        },
-        {
-          "t": 111529,
-          "inFlight": 0
-        },
-        {
-          "t": 111733,
-          "inFlight": 0
-        },
-        {
-          "t": 111934,
-          "inFlight": 0
-        },
-        {
-          "t": 112136,
-          "inFlight": 0
-        },
-        {
-          "t": 112350,
-          "inFlight": 0
-        },
-        {
-          "t": 112555,
-          "inFlight": 0
-        },
-        {
-          "t": 112758,
-          "inFlight": 0
-        },
-        {
-          "t": 112962,
-          "inFlight": 0
-        },
-        {
-          "t": 113164,
-          "inFlight": 0
-        },
-        {
-          "t": 113367,
-          "inFlight": 0
-        },
-        {
-          "t": 113568,
-          "inFlight": 0
-        },
-        {
-          "t": 113773,
-          "inFlight": 0
-        },
-        {
-          "t": 113976,
-          "inFlight": 0
-        },
-        {
-          "t": 114182,
-          "inFlight": 0
-        },
-        {
-          "t": 114387,
-          "inFlight": 0
-        },
-        {
-          "t": 114587,
-          "inFlight": 0
-        },
-        {
-          "t": 114790,
-          "inFlight": 0
-        },
-        {
-          "t": 114992,
-          "inFlight": 0
-        },
-        {
-          "t": 115195,
-          "inFlight": 0
-        },
-        {
-          "t": 115399,
-          "inFlight": 0
-        },
-        {
-          "t": 115603,
-          "inFlight": 0
-        },
-        {
-          "t": 115805,
-          "inFlight": 0
-        },
-        {
-          "t": 116010,
-          "inFlight": 0
-        },
-        {
-          "t": 116214,
-          "inFlight": 0
-        },
-        {
-          "t": 116416,
-          "inFlight": 0
-        },
-        {
-          "t": 116619,
-          "inFlight": 0
-        },
-        {
-          "t": 116821,
-          "inFlight": 0
-        },
-        {
-          "t": 117025,
-          "inFlight": 0
-        },
-        {
-          "t": 117226,
-          "inFlight": 0
-        },
-        {
-          "t": 117429,
-          "inFlight": 0
-        },
-        {
-          "t": 117632,
-          "inFlight": 0
-        },
-        {
-          "t": 117835,
-          "inFlight": 0
-        },
-        {
-          "t": 118040,
-          "inFlight": 0
-        },
-        {
-          "t": 118243,
-          "inFlight": 0
-        },
-        {
-          "t": 118444,
-          "inFlight": 0
-        },
-        {
-          "t": 118644,
-          "inFlight": 0
-        },
-        {
-          "t": 118849,
-          "inFlight": 0
-        },
-        {
-          "t": 119054,
-          "inFlight": 0
-        },
-        {
-          "t": 119257,
-          "inFlight": 0
-        },
-        {
-          "t": 119461,
-          "inFlight": 0
-        },
-        {
-          "t": 119663,
-          "inFlight": 0
-        },
-        {
-          "t": 119867,
-          "inFlight": 0
-        },
-        {
-          "t": 120069,
-          "inFlight": 0
-        },
-        {
-          "t": 120273,
-          "inFlight": 0
-        },
-        {
-          "t": 120474,
-          "inFlight": 0
-        },
-        {
-          "t": 120677,
-          "inFlight": 0
-        },
-        {
-          "t": 120881,
-          "inFlight": 0
-        },
-        {
-          "t": 121083,
-          "inFlight": 0
-        },
-        {
-          "t": 121284,
-          "inFlight": 0
-        },
-        {
-          "t": 121489,
-          "inFlight": 0
-        },
-        {
-          "t": 121692,
-          "inFlight": 0
-        },
-        {
-          "t": 121895,
-          "inFlight": 0
-        },
-        {
-          "t": 122101,
-          "inFlight": 0
-        },
-        {
-          "t": 122303,
-          "inFlight": 0
-        },
-        {
-          "t": 122505,
-          "inFlight": 0
-        },
-        {
-          "t": 122706,
-          "inFlight": 0
-        },
-        {
-          "t": 122910,
-          "inFlight": 0
-        },
-        {
-          "t": 123115,
-          "inFlight": 0
-        },
-        {
-          "t": 123317,
-          "inFlight": 0
-        },
-        {
-          "t": 123522,
-          "inFlight": 0
-        },
-        {
-          "t": 123725,
-          "inFlight": 0
-        },
-        {
-          "t": 123929,
-          "inFlight": 0
-        },
-        {
-          "t": 124134,
-          "inFlight": 0
-        },
-        {
-          "t": 124337,
-          "inFlight": 0
-        },
-        {
-          "t": 124540,
-          "inFlight": 0
-        },
-        {
-          "t": 124742,
-          "inFlight": 0
-        },
-        {
-          "t": 124945,
-          "inFlight": 0
-        },
-        {
-          "t": 125150,
-          "inFlight": 0
-        },
-        {
-          "t": 125356,
-          "inFlight": 0
-        },
-        {
-          "t": 125558,
-          "inFlight": 0
-        },
-        {
-          "t": 125773,
-          "inFlight": 0
-        },
-        {
-          "t": 125977,
-          "inFlight": 0
-        },
-        {
-          "t": 126179,
-          "inFlight": 0
-        },
-        {
-          "t": 126380,
-          "inFlight": 0
-        },
-        {
-          "t": 126584,
-          "inFlight": 0
-        },
-        {
-          "t": 126788,
-          "inFlight": 0
-        },
-        {
-          "t": 126994,
-          "inFlight": 0
-        },
-        {
-          "t": 127199,
-          "inFlight": 0
-        },
-        {
-          "t": 127405,
-          "inFlight": 0
-        },
-        {
-          "t": 127607,
-          "inFlight": 0
-        },
-        {
-          "t": 127810,
-          "inFlight": 0
-        },
-        {
-          "t": 128015,
-          "inFlight": 0
-        },
-        {
-          "t": 128220,
-          "inFlight": 0
-        },
-        {
-          "t": 128421,
-          "inFlight": 0
-        },
-        {
-          "t": 128624,
-          "inFlight": 0
-        },
-        {
-          "t": 128827,
-          "inFlight": 0
-        },
-        {
-          "t": 129031,
-          "inFlight": 0
-        },
-        {
-          "t": 129233,
-          "inFlight": 0
-        },
-        {
-          "t": 129437,
-          "inFlight": 0
-        },
-        {
-          "t": 129639,
-          "inFlight": 0
-        },
-        {
-          "t": 129841,
-          "inFlight": 0
-        },
-        {
-          "t": 130044,
-          "inFlight": 0
-        },
-        {
-          "t": 130249,
-          "inFlight": 0
-        },
-        {
-          "t": 130453,
-          "inFlight": 0
-        },
-        {
-          "t": 130654,
-          "inFlight": 0
-        },
-        {
-          "t": 130859,
-          "inFlight": 0
-        },
-        {
-          "t": 131061,
-          "inFlight": 0
-        },
-        {
-          "t": 131264,
-          "inFlight": 0
-        },
-        {
-          "t": 131466,
-          "inFlight": 0
-        },
-        {
-          "t": 131671,
-          "inFlight": 0
-        },
-        {
-          "t": 131874,
-          "inFlight": 0
-        },
-        {
-          "t": 132079,
-          "inFlight": 0
-        },
-        {
-          "t": 132283,
-          "inFlight": 0
-        },
-        {
-          "t": 132488,
-          "inFlight": 0
-        },
-        {
-          "t": 132689,
-          "inFlight": 0
-        },
-        {
-          "t": 132891,
-          "inFlight": 0
-        },
-        {
-          "t": 133096,
-          "inFlight": 0
-        },
-        {
-          "t": 133297,
-          "inFlight": 0
-        },
-        {
-          "t": 133499,
-          "inFlight": 0
-        },
-        {
-          "t": 133701,
-          "inFlight": 0
-        },
-        {
-          "t": 133905,
-          "inFlight": 0
-        },
-        {
-          "t": 134110,
-          "inFlight": 0
-        },
-        {
-          "t": 134311,
-          "inFlight": 0
-        },
-        {
-          "t": 134516,
-          "inFlight": 0
-        },
-        {
-          "t": 134719,
-          "inFlight": 0
-        },
-        {
-          "t": 134921,
-          "inFlight": 0
-        },
-        {
-          "t": 135124,
-          "inFlight": 0
-        },
-        {
-          "t": 135324,
-          "inFlight": 0
-        },
-        {
-          "t": 135529,
-          "inFlight": 0
-        },
-        {
-          "t": 135734,
-          "inFlight": 0
-        },
-        {
-          "t": 135938,
-          "inFlight": 0
-        },
-        {
-          "t": 136138,
-          "inFlight": 4
-        },
-        {
-          "t": 136342,
-          "inFlight": 4
-        },
-        {
-          "t": 136546,
-          "inFlight": 4
-        },
-        {
-          "t": 136747,
-          "inFlight": 4
-        },
-        {
-          "t": 136953,
-          "inFlight": 4
-        },
-        {
-          "t": 137157,
-          "inFlight": 4
-        },
-        {
-          "t": 137359,
-          "inFlight": 4
-        },
-        {
-          "t": 137561,
-          "inFlight": 4
-        },
-        {
-          "t": 137763,
-          "inFlight": 4
-        },
-        {
-          "t": 137978,
-          "inFlight": 4
-        },
-        {
-          "t": 138179,
-          "inFlight": 4
-        },
-        {
-          "t": 138382,
-          "inFlight": 4
-        },
-        {
-          "t": 138581,
-          "inFlight": 4
-        },
-        {
-          "t": 138786,
-          "inFlight": 4
-        },
-        {
-          "t": 138989,
-          "inFlight": 4
-        },
-        {
-          "t": 139192,
-          "inFlight": 3
-        },
-        {
-          "t": 139397,
-          "inFlight": 3
-        },
-        {
-          "t": 139599,
-          "inFlight": 3
-        },
-        {
-          "t": 139799,
-          "inFlight": 3
-        },
-        {
-          "t": 140003,
-          "inFlight": 3
-        },
-        {
-          "t": 140206,
-          "inFlight": 3
-        },
-        {
-          "t": 140410,
-          "inFlight": 3
-        },
-        {
-          "t": 140615,
-          "inFlight": 0
-        },
-        {
-          "t": 140819,
+          "t": 19338,
           "inFlight": 1
         },
         {
-          "t": 141024,
+          "t": 19542,
           "inFlight": 1
         },
         {
-          "t": 141231,
+          "t": 19749,
           "inFlight": 1
         },
         {
-          "t": 141435,
+          "t": 19954,
           "inFlight": 1
         },
         {
-          "t": 141640,
+          "t": 20159,
           "inFlight": 1
         },
         {
-          "t": 141844,
-          "inFlight": 1
-        },
-        {
-          "t": 142047,
-          "inFlight": 1
-        },
-        {
-          "t": 142249,
-          "inFlight": 0
-        },
-        {
-          "t": 142452,
-          "inFlight": 0
-        },
-        {
-          "t": 142657,
-          "inFlight": 1
-        },
-        {
-          "t": 142858,
-          "inFlight": 1
-        },
-        {
-          "t": 143061,
-          "inFlight": 1
-        },
-        {
-          "t": 143266,
-          "inFlight": 1
-        },
-        {
-          "t": 143468,
-          "inFlight": 1
-        },
-        {
-          "t": 143671,
-          "inFlight": 1
-        },
-        {
-          "t": 143874,
-          "inFlight": 1
-        },
-        {
-          "t": 144076,
-          "inFlight": 0
-        },
-        {
-          "t": 144280,
-          "inFlight": 1
-        },
-        {
-          "t": 144483,
-          "inFlight": 1
-        },
-        {
-          "t": 144684,
-          "inFlight": 1
-        },
-        {
-          "t": 144887,
-          "inFlight": 1
-        },
-        {
-          "t": 145089,
-          "inFlight": 1
-        },
-        {
-          "t": 145296,
-          "inFlight": 1
-        },
-        {
-          "t": 145510,
-          "inFlight": 1
-        },
-        {
-          "t": 145712,
-          "inFlight": 0
-        },
-        {
-          "t": 145916,
-          "inFlight": 0
-        },
-        {
-          "t": 146120,
-          "inFlight": 1
-        },
-        {
-          "t": 146323,
-          "inFlight": 1
-        },
-        {
-          "t": 146529,
-          "inFlight": 1
-        },
-        {
-          "t": 146733,
-          "inFlight": 1
-        },
-        {
-          "t": 146936,
-          "inFlight": 1
-        },
-        {
-          "t": 147141,
-          "inFlight": 1
-        },
-        {
-          "t": 147343,
-          "inFlight": 1
-        },
-        {
-          "t": 147548,
-          "inFlight": 0
-        },
-        {
-          "t": 147754,
-          "inFlight": 0
-        },
-        {
-          "t": 147956,
-          "inFlight": 1
-        },
-        {
-          "t": 148159,
-          "inFlight": 1
-        },
-        {
-          "t": 148373,
-          "inFlight": 1
-        },
-        {
-          "t": 148579,
-          "inFlight": 1
-        },
-        {
-          "t": 148782,
-          "inFlight": 1
-        },
-        {
-          "t": 148988,
+          "t": 20359,
           "inFlight": 1
         }
       ],
       "counters": {
-        "received": 17,
-        "completed": 17,
+        "received": 16,
+        "completed": 16,
         "clientAborted": 0,
+        "upstreamBroken": 0,
         "rej429": {
           "concurrency": 0,
           "rate": 0
@@ -6063,10 +1080,10 @@
         "rej5xx": 0
       },
       "billed": {
-        "promptTokens": 850,
-        "completionTokens": 1700,
-        "totalTokens": 2550,
-        "requests": 17
+        "promptTokens": 800,
+        "completionTokens": 1600,
+        "totalTokens": 2400,
+        "requests": 16
       },
       "cache": {
         "enabled": false,
@@ -6074,119 +1091,112 @@
       },
       "recent": [
         {
-          "t": 1791550539544,
-          "path": "/v1/chat/completions",
-          "reqHash": "44136fa355b3678a",
-          "bodyLen": 2,
-          "status": 200
-        },
-        {
-          "t": 1791550641181,
+          "t": 1791714681587,
           "path": "/v1/chat/completions",
           "reqHash": "d67685f68c3fed4f",
           "bodyLen": 89,
           "status": 200
         },
         {
-          "t": 1791550641182,
+          "t": 1791714681587,
           "path": "/v1/chat/completions",
           "reqHash": "baea1988b9a62d55",
           "bodyLen": 89,
           "status": 200
         },
         {
-          "t": 1791550641182,
+          "t": 1791714681588,
           "path": "/v1/chat/completions",
           "reqHash": "fd650a8c0af62bb0",
           "bodyLen": 89,
           "status": 200
         },
         {
-          "t": 1791550641182,
+          "t": 1791714681588,
           "path": "/v1/chat/completions",
           "reqHash": "848b6fbde1e04433",
           "bodyLen": 89,
           "status": 200
         },
         {
-          "t": 1791550642684,
+          "t": 1791714683034,
           "path": "/v1/chat/completions",
           "reqHash": "c14bc62b948a9f03",
           "bodyLen": 89,
           "status": 200
         },
         {
-          "t": 1791550642685,
+          "t": 1791714683035,
           "path": "/v1/chat/completions",
           "reqHash": "73fc784ceadef033",
           "bodyLen": 89,
           "status": 200
         },
         {
-          "t": 1791550642686,
+          "t": 1791714683047,
           "path": "/v1/chat/completions",
           "reqHash": "4e52b6c52f1c2fc8",
           "bodyLen": 89,
           "status": 200
         },
         {
-          "t": 1791550642687,
+          "t": 1791714683048,
           "path": "/v1/chat/completions",
           "reqHash": "25c7ab3876bba11a",
           "bodyLen": 89,
           "status": 200
         },
         {
-          "t": 1791550644190,
+          "t": 1791714684533,
           "path": "/v1/chat/completions",
           "reqHash": "dae07c400f645429",
           "bodyLen": 89,
           "status": 200
         },
         {
-          "t": 1791550644205,
+          "t": 1791714684535,
           "path": "/v1/chat/completions",
           "reqHash": "d9b6c2400b3b627e",
           "bodyLen": 90,
           "status": 200
         },
         {
-          "t": 1791550644206,
+          "t": 1791714684547,
           "path": "/v1/chat/completions",
           "reqHash": "9d2826ea6058c38f",
           "bodyLen": 106,
           "status": 200
         },
         {
-          "t": 1791550645988,
+          "t": 1791714686300,
           "path": "/v1/chat/completions",
           "reqHash": "7316161c2ac29819",
           "bodyLen": 110,
           "status": 200
         },
         {
-          "t": 1791550647731,
+          "t": 1791714688079,
           "path": "/v1/chat/completions",
           "reqHash": "40d5652c8f44b2ea",
           "bodyLen": 110,
           "status": 200
         },
         {
-          "t": 1791550649450,
+          "t": 1791714689843,
           "path": "/v1/chat/completions",
           "reqHash": "0fad23dddd12934f",
           "bodyLen": 110,
           "status": 200
         },
         {
-          "t": 1791550651225,
+          "t": 1791714691599,
           "path": "/v1/chat/completions",
           "reqHash": "72724f77e6bf276c",
           "bodyLen": 110,
           "status": 200
         },
         {
-          "t": 1791550652954,
+          "t": 1791714693367,
           "path": "/v1/chat/completions",
           "reqHash": "c424b3e2bed96c99",
           "bodyLen": 110,
@@ -6212,7 +1222,7 @@
         "requests": 16
       },
       "inFlightPeakAfter": 4,
-      "inFlightPeakBefore": 1
+      "inFlightPeakBefore": 0
     },
     "tuning": {
       "fanout": 10,
@@ -6225,6 +1235,6 @@
       "serviceExpectMs": 1275,
       "note": "sem=4 与 mock capacity=4 为 E2-a 设定值；断言阈值以此为准（C19 空闲档 P95 < 2000ms）"
     },
-    "wallMs": 13192
+    "wallMs": 13178
   }
 }

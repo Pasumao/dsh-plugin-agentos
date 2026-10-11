@@ -4,13 +4,14 @@
     "deepseek-main": {
       "baseUrl": "http://127.0.0.1:9001",
       "apiKeyEnv": "DS_KEY",
-      "defaultPriority": "normal"
+      "defaultPriority": "normal",
+      "class": "big"
     },
     "deepseek-batch": {
       "baseUrl": "http://127.0.0.1:9001",
       "apiKeyEnv": "DS_KEY",
       "defaultPriority": "batch",
-      "class": "batch"
+      "class": "little"
     }
   },
   "gateway": {
