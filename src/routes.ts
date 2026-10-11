@@ -82,11 +82,22 @@ export class UpstreamRegistry {
         disabled.set(id, { reason: 'invalid-alias', apiKeyEnv: null });
         continue;
       }
-      const envName = typeof raw.apiKeyEnv === 'string' ? raw.apiKeyEnv : '';
-      const key = envName !== '' ? (process.env[envName] ?? '') : '';
-      if (envName === '' || key === '') {
-        // §14.2 拒绝启用：key 缺失即该 upstream 不进 entries（resolve 不到）。
-        disabled.set(id, { reason: 'missing-api-key-env', apiKeyEnv: envName || null });
+      // §14.2/§29.4-15 启用判定：内联 apiKey 或多 key（apiKeyEnvs ?? [apiKeyEnv]）
+      // 任一有值即可；apiKey 字段存首个可用值（多 key 轮转在网关侧 KeyPool 逐
+      // key 解析，注册表只承载 doctor/registry 语义，值只在内存）。
+      const inlineKey = typeof raw.apiKey === 'string' && raw.apiKey !== '' ? raw.apiKey : '';
+      const envNames = raw.apiKeyEnvs
+        ?? (typeof raw.apiKeyEnv === 'string' && raw.apiKeyEnv !== '' ? [raw.apiKeyEnv] : []);
+      let firstKey = inlineKey;
+      if (firstKey === '') {
+        for (const n of envNames) {
+          const v = process.env[n];
+          if (typeof v === 'string' && v !== '') { firstKey = v; break; }
+        }
+      }
+      if (firstKey === '') {
+        // §14.2 拒绝启用：key 全缺即该 upstream 不进 entries（resolve 不到）。
+        disabled.set(id, { reason: 'missing-api-key-env', apiKeyEnv: envNames[0] ?? null });
         continue;
       }
       const base = String(raw.baseUrl ?? '').replace(/\/+$/, '');
@@ -94,7 +105,7 @@ export class UpstreamRegistry {
         disabled.set(id, { reason: 'invalid-base-url', apiKeyEnv: null });
         continue;
       }
-      entries.set(id, { ...raw, id, apiKey: key });
+      entries.set(id, { ...raw, id, apiKey: firstKey });
     }
     this.entries = entries;
     this.disabled = disabled;

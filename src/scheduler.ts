@@ -262,6 +262,8 @@ export interface SchedulerOptions {
   circuit?: { windowMs: number; failRatio: number; openMs: number };
   /** §5.5 AIMD 三通道参数（默认 streak 20 / L_target 350 / 窗 5s）。 */
   aimd?: { successStreak: number; latencyTargetMs: number | null; settlementMs: number };
+  /** §14 per-upstream RPM 覆盖（id → 覆盖值；未列出的 upstream 回退 rpm/rpmBurst）。 */
+  perUpstreamRpm?: Record<string, { rpm: number | null; rpmBurst: number | null }>;
 }
 
 /**
@@ -273,6 +275,12 @@ export interface SchedulerOptions {
 export class LlmScheduler {
   private readonly opts: SchedulerOptions;
   private readonly units = new Map<string, Unit>();
+  /**
+   * 每 upstream 外部 sem 上限（§29.4-15 多 key：有效并发 ≤ 可用 key 数）。
+   * provider 返回 null/非有限数 = 该 upstream 无上限；仅 enforce 态由调用方
+   * 设置（shadow 态纯代理，不设 cap——semLimit 本就 ∞，避免误封顶）。
+   */
+  private readonly semCaps = new Map<string, () => number | null>();
   /** 指纹回声窗口：fingerprint → 过期时间（QUEUE_TIMEOUT 记录；60s 窗，P1 决策）。 */
   private readonly echo = new Map<string, number>();
   private readonly queuedSamples: number[] = []; // 最近 256 条排队耗时（stats 用）
@@ -305,13 +313,35 @@ export class LlmScheduler {
       aimd: opts.aimd ?? { successStreak: 20, latencyTargetMs: 350, settlementMs: 5_000 },
     };
     const hooks = { onBucketAvailable: (unit: Unit) => this.pump(unit) };
-    for (const id of upstreams) this.units.set(id, new Unit(id, opts.mode, concurrency, minC, maxC, p2, hooks));
+    for (const id of upstreams) {
+      const ov = opts.perUpstreamRpm?.[id];
+      const uP2 = ov ? { ...p2, rpm: ov.rpm, rpmBurst: ov.rpmBurst } : p2;
+      this.units.set(id, new Unit(id, opts.mode, concurrency, minC, maxC, uP2, hooks));
+    }
     this.tickTimer = setInterval(() => this.onTick(), 250);
     this.tickTimer.unref?.();
   }
 
   private unitOf(upstream: string): Unit {
     return this.units.get(upstream) as Unit;
+  }
+
+  /**
+   * §29.4-15 多 key：设置/清除（cap=null）某 upstream 的可用 key 数上限。
+   * 放行闸门与 watchdog 满载判定都改用 effectiveSemLimit（min(aimd, cap)）。
+   */
+  setSemCap(upstream: string, cap: (() => number | null) | null): void {
+    if (cap === null) this.semCaps.delete(upstream);
+    else this.semCaps.set(upstream, cap);
+  }
+
+  /** 有效并发上限 = min(unit.semLimit, semCap)（§29.4-15；cap 缺失/非有限数 → 无封顶）。 */
+  private effectiveSemLimit(unit: Unit): number {
+    const cap = this.semCaps.get(unit.id);
+    if (cap === undefined) return unit.semLimit();
+    const v = cap();
+    if (v === null || !Number.isFinite(v)) return unit.semLimit();
+    return Math.min(unit.semLimit(), Math.max(0, Math.floor(v)));
   }
 
   /**
@@ -444,7 +474,7 @@ export class LlmScheduler {
    * 被闸 item 原样退回队首（保留全部预算），资源只在真正放行时消费。
    */
   private pump(unit: Unit): void {
-    while (unit.busy < unit.semLimit()) {
+    while (unit.busy < this.effectiveSemLimit(unit)) {
       const item = this.pickNext(unit);
       if (!item) return;
       if (!unit.shadow) {
@@ -525,7 +555,7 @@ export class LlmScheduler {
             if (now > item.deadline) {
               // 队首且满载 → 豁免一次（§5.2）：固定 +1000ms 豁免窗（P1 决策）；
               // 在途剩余时长的精细估计随 P2 延迟通道（E[service] 分位数）完善。
-              if (!item.deadlineWaived && this.isHeadOfQueue(unit, item) && unit.busy >= unit.semLimit()) {
+              if (!item.deadlineWaived && this.isHeadOfQueue(unit, item) && unit.busy >= this.effectiveSemLimit(unit)) {
                 item.deadlineWaived = true;
                 item.deadline += this.watchdogWaiveMs;
               } else {

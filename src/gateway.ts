@@ -39,6 +39,9 @@ export const VERSION = '0.4.2'
 // 对外面（shell index.ts / CLI / selfcheck·smoke 从 gateway.js 取）。
 export { HEALTH_PATH, PLUGIN_ID } from './routes.js'
 import { HEALTH_PATH, PLUGIN_ID, SCHEDULED_PATH } from './routes.js'
+import { resolveRetryPolicy, resolveRpmPolicy } from './upstream-policy.js'
+import { resolvePoolPersistPaths } from './pool-persist.js'
+import { DEFAULT_RETRYABLE_CODES } from './retry.js'
 
 const HOST = '127.0.0.1' // 只绑回环（§12.3-7）
 const MAX_BODY_BYTES = 16 * 1024 * 1024
@@ -101,6 +104,35 @@ export function normalizeConfig(partial: unknown): GatewayConfig {
       }
       // 内联 key（本地测试便捷形态，优先于 env；§14.2 首选仍是 apiKeyEnv）
       if (typeof u['apiKey'] === 'string' && u['apiKey'] !== '') uc.apiKey = u['apiKey']
+      // §29.4-15 多 key 故障轮转：env 名数组（归一口径 keys = apiKeyEnvs ?? [apiKeyEnv]；
+      // 形状非法/全空 → 不收，回退单 key 判定）
+      if (Array.isArray(u['apiKeyEnvs'])) {
+        const envs = (u['apiKeyEnvs'] as unknown[]).filter((x): x is string => typeof x === 'string' && x !== '')
+        if (envs.length > 0) uc.apiKeyEnvs = envs
+      }
+      // §14.1 per-upstream Gate1 覆盖（§5.13）：形状合法才收；域机检（§5.12/§5.13）
+      // 在消费侧 resolveRetryPolicy——但启动期就消费（startGateway 构造期校验），
+      // 越界配置照样拒启，不满足「绝不静默钳制」的相反面。
+      const ovRaw = isObj(u['retry']) ? u['retry'] : undefined
+      if (ovRaw !== undefined) {
+        const ov: import('./types.js').UpstreamRetryOverride = {}
+        const mr = ovRaw['maxRetries']
+        if (typeof mr === 'number' && Number.isInteger(mr) && mr >= 0) ov.maxRetries = mr
+        if (Array.isArray(ovRaw['retryableCodes'])) {
+          const codes = (ovRaw['retryableCodes'] as unknown[]).filter(
+            (x): x is number => typeof x === 'number' && Number.isInteger(x) && x >= 400 && x < 600,
+          )
+          ov.retryableCodes = codes
+        }
+        if (ov.maxRetries !== undefined || ov.retryableCodes !== undefined) uc.retry = ov
+      }
+      // §14 per-upstream RPM 覆盖：数值或显式 null（undefined = 回退全局；null = 停用/派生）
+      const uRpm = u['rpm']
+      if (uRpm === null) uc.rpm = null
+      else if (typeof uRpm === 'number' && Number.isFinite(uRpm) && uRpm > 0) uc.rpm = Math.floor(uRpm)
+      const uBurst = u['rpmBurst']
+      if (uBurst === null) uc.rpmBurst = null
+      else if (typeof uBurst === 'number' && Number.isFinite(uBurst) && uBurst > 0) uc.rpmBurst = Math.floor(uBurst)
       if (u['defaultPriority'] === 'high' || u['defaultPriority'] === 'normal' || u['defaultPriority'] === 'batch') {
         uc.defaultPriority = u['defaultPriority']
       }
@@ -160,7 +192,14 @@ export function normalizeConfig(partial: unknown): GatewayConfig {
     port: intOr(raw['port'], 8391, 0),
     upstreams,
     pools,
-    routing: { escalateAfterRetries: intOr(rt['escalateAfterRetries'], 2) },
+    // §5.8.2 workStealMaxShare：借用并发上限份额（0,1]；缺省 0.25（§14）
+    routing: {
+      escalateAfterRetries: intOr(rt['escalateAfterRetries'], 2),
+      workStealMaxShare: typeof rt['workStealMaxShare'] === 'number'
+        && Number.isFinite(rt['workStealMaxShare']) && rt['workStealMaxShare'] > 0 && rt['workStealMaxShare'] <= 1
+        ? rt['workStealMaxShare']
+        : 0.25,
+    },
     rpm,
     rpmBurst,
     circuit: {
@@ -318,15 +357,26 @@ function parseRetryAfterMs(headers: Record<string, string>): number | null {
 }
 
 /**
- * upstream 鉴权 key 解析：内联 `apiKey` 优先（本地测试便捷形态），否则
- * 读 `apiKeyEnv` 环境变量（§14.2 密文纪律首选）。两者皆缺 → undefined
- * （调用方按 §14.2 拒绝启用该 upstream：503 响亮失败，不炸宿主）。
+ * upstream 鉴权 key 解析（§29.4-15 多 key 归一口径 + §14.2 密文纪律）：
+ * 内联 `apiKey` 优先（单 key 便捷形态），否则 `apiKeyEnvs ?? [apiKeyEnv]`
+ * 逐个读环境变量（缺值/空值跳过）。返回空数组 = 无可用 key（调用方按 §14.2
+ * 拒绝启用该 upstream）。value 只在内存流转，绝不进审计/日志/错误响应。
  */
+function keyEntriesOf(upstream: UpstreamConfig): Array<{ name: string; value: string }> {
+  if (typeof upstream.apiKey === 'string' && upstream.apiKey !== '') {
+    return [{ name: 'inline', value: upstream.apiKey }]
+  }
+  const names = upstream.apiKeyEnvs ?? (upstream.apiKeyEnv !== '' ? [upstream.apiKeyEnv] : [])
+  const out: Array<{ name: string; value: string }> = []
+  for (const n of names) {
+    const v = process.env[n]
+    if (typeof v === 'string' && v !== '') out.push({ name: n, value: v })
+  }
+  return out
+}
+
 function apiKeyOf(upstream: UpstreamConfig): string | undefined {
-  if (typeof upstream.apiKey === 'string' && upstream.apiKey !== '') return upstream.apiKey
-  const envName = upstream.apiKeyEnv ?? ''
-  if (envName === '') return undefined
-  return process.env[envName]
+  return keyEntriesOf(upstream)[0]?.value
 }
 
 /** 直通（§5.10）：纯转发，不排队不计数不重试，仅审计。 */
@@ -423,7 +473,22 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
   const proxyMod = await import('./proxy.js')
   const statsMod = await import('./stats.js')
   const poolMod = await import('./pool.js')
+  const keysMod = await import('./keys.js')
 
+  // §14 per-upstream RPM 覆盖：仅在 upstream 显式给出 rpm/rpmBurst 时逐池解析
+  //（未列出的 upstream 回退全局 rpm/rpmBurst，§14）
+  const perUpstreamRpm: Record<string, { rpm: number | null; rpmBurst: number | null }> = {}
+  for (const [alias, u] of Object.entries(cfg.upstreams)) {
+    if (u.rpm !== undefined || u.rpmBurst !== undefined) {
+      perUpstreamRpm[alias] = resolveRpmPolicy(
+        {
+          ...(u.rpm !== undefined ? { rpm: u.rpm } : {}),
+          ...(u.rpmBurst !== undefined ? { rpmBurst: u.rpmBurst } : {}),
+        },
+        { rpm: cfg.rpm, rpmBurst: cfg.rpmBurst },
+      )
+    }
+  }
   const scheduler = new schedulerMod.LlmScheduler(Object.keys(cfg.upstreams), cfg.gateway.concurrency, {
     mode: cfg.gateway.mode,
     admissionTimeoutMs: cfg.gateway.admissionTimeoutMs,
@@ -432,6 +497,7 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
     rpmBurst: cfg.rpmBurst,
     circuit: cfg.circuit,
     aimd: cfg.aimd,
+    ...(Object.keys(perUpstreamRpm).length > 0 ? { perUpstreamRpm } : {}),
   })
   const audit = new statsMod.AuditLog(cfg.logDir)
   // SelfHealth 由本网关的 healthTimer 统一驱动（250ms 拍）：autoStart 必须
@@ -440,17 +506,55 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
   const health = new statsMod.SelfHealth({ autoStart: false, intervalMs: AUDIT_TIMER_MS })
   const healthTimer = setInterval(() => { try { health.tick() } catch { /* 忽略 */ } }, AUDIT_TIMER_MS)
 
-  // ---- P2.5 池路由（§5.8）：池表空 = 行为与无池一致；绑定表持久化挂 logDir ----
+  // ---- §29.4-15 多 key 故障轮转（KeyPool）+ 有效并发 ≤ 可用 key 数（sem 上限）----
+  // key 值经 keyEntriesOf 在网关启动时一次性解析（env 变化需重启；§14.2 语义）。
+  // 审计事件只带 env 变量名（name），绝不带 value。单 key upstream 同样建池
+  // （KeyPool 单 key 逐位退化现状：pick 恒返回唯一 key，事件仅是附加遥测）；
+  // sem 上限仅 enforce 态设置（shadow 态纯代理不封顶，§5.8.2/A2）。
+  const keyPools = new Map<string, import('./keys.js').KeyPool>()
+  for (const [alias, u] of Object.entries(cfg.upstreams)) {
+    const keys = keyEntriesOf(u)
+    if (keys.length === 0) continue
+    const kp = new keysMod.KeyPool({
+      keys,
+      onEvent: (e) => {
+        audit.write({
+          event: e.type, upstream: alias, key: e.key,
+          ...(e.from !== undefined ? { from: e.from } : {}),
+          ...(e.detail !== undefined ? { detail: e.detail } : {}),
+        })
+      },
+    })
+    keyPools.set(alias, kp)
+    if (cfg.gateway.mode === 'enforce') scheduler.setSemCap(alias, () => kp.activeCount())
+  }
+  /** /scheduler/stats 的 keys 视图（§29.4-15）：仅多 key upstream 暴露（不含 value）。 */
+  const keysView = (): Record<string, import('./keys.js').KeySnapshot[]> => {
+    const out: Record<string, import('./keys.js').KeySnapshot[]> = {}
+    for (const [alias, kp] of keyPools) {
+      const snap = kp.snapshot()
+      if (snap.length > 1) out[alias] = snap
+    }
+    return out
+  }
+
+  // ---- P2.5 池路由（§5.8）：池表空 = 行为与无池一致；绑定表按池各落各文件 ----
+  //（§14 pools.persistPath：显式 string 优先 / 显式 null 不持久化 / 缺省单池
+  // pool.json、多池 pool.<id>.json 防互踩；解析见 pool-persist.ts，0.5.0 起
+  // 多池不再共用首池单文件）
   const poolEntries = Object.entries(cfg.pools)
-  const firstPool = poolEntries[0]
+  const perPool: Record<string, string> = {}
+  for (const e of resolvePoolPersistPaths(
+    poolEntries.map(([id, p]) => ({
+      poolId: id,
+      ...(p.persistPath !== undefined ? { persistPath: p.persistPath } : {}),
+    })),
+    cfg.logDir,
+  )) {
+    if (e.path !== null) perPool[e.poolId] = e.path
+  }
   const poolPersist: import('./pool.js').PoolPersistOptions | undefined =
-    cfg.logDir !== undefined && firstPool !== undefined
-      ? {
-          path: join(cfg.logDir, firstPool[1].persistPath
-            ?? (poolEntries.length === 1 ? 'pool.json' : `pool.${firstPool[0]}.json`)),
-          ...(poolEntries.length === 1 ? {} : { poolId: firstPool[0] }),
-        }
-      : undefined
+    Object.keys(perPool).length > 0 ? { perPool } : undefined
   const poolMgr = new poolMod.PoolManager({
     pools: poolEntries.map(([id, p]) => ({
       id,
@@ -462,6 +566,7 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
       ...(p.boundedLoad !== undefined ? { boundedLoad: p.boundedLoad } : {}),
     })),
     escalateAfterRetries: cfg.routing.escalateAfterRetries,
+    workStealMaxShare: cfg.routing.workStealMaxShare,
     onWarn: (msg: string) => process.stderr.write(`[agentos] pool: ${msg}\n`),
     ...(poolPersist !== undefined ? { persist: poolPersist } : {}),
   })
@@ -578,6 +683,7 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
         self: health.snapshot(),
         inFlight,
         affinity: poolEntries.length > 0 ? poolMgr.affinityView() : undefined,
+        keys: keysView(),
       })
       return
     }
@@ -642,8 +748,10 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
       bindingKey = decision.bindingKey
       for (const ev of decision.events) audit.write({ event: 'cache_migrate', ...ev })
       const member = decision.memberId
+      // 成员采纳判定用 keyEntriesOf 口径（内联 apiKey / 多 key 任一可用即可，
+      // 0.4.2 起内联 key 的池成员此前会被误拒——0.5.0 修复）
       if (member !== null && cfg.upstreams[member] !== undefined
-        && process.env[cfg.upstreams[member].apiKeyEnv] !== undefined) {
+        && apiKeyOf(cfg.upstreams[member]) !== undefined) {
         effectiveAlias = member
       }
       // 池不可用/成员全灭 → 回退路径寻址的 alias（§14：alias 寻址回退）。
@@ -651,7 +759,6 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
     // let 而非 const：work-steal 改派（§5.8.2）会整体换 effectiveAlias，转发
     // 目标与 key 必须随之重取（见下方改派块）。
     let effectiveUpstream = cfg.upstreams[effectiveAlias] ?? upstream
-    let apiKey = apiKeyOf(effectiveUpstream) ?? ''
 
     // §5.4 优先级判定：显式头 > upstream defaultPriority > normal（升级可提 high）。
     const prioHeader = req.headers['x-agentos-priority']
@@ -681,7 +788,7 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
         const fromAlias = effectiveAlias
         effectiveAlias = targetId // §5.8.2 改派：per-request 一次性借用，不改绑定
         effectiveUpstream = targetUpstream
-        apiKey = apiKeyOf(targetUpstream) ?? ''
+        // key 不在此处定：转发块每轮按 effectiveAlias 从 KeyPool 现挑（§29.4-15）
         borrowedPool = bigPoolId
         stealPool = bigPoolId
         audit.write({ event: 'work_steal', from: fromAlias, to: effectiveAlias, pool: borrowedPool, borrowed: verdict.borrowed, limit: verdict.borrowLimit })
@@ -765,7 +872,8 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
     }
 
     // 429 吸收循环（§5.12/§5.13）：吸收 ≤absorb429Max 次，超出透传。
-    for (;;) {
+    //（outer 标签：内层 auth-failover 重发循环的 continue 须区分目标）
+    outer: for (;;) {
       if (draining) {
         returnBorrow() // §5.8.2：drain 离场不经 drop，借用随退（恰好归还一次）
         writeFrame(res, { status: 503, code: 'DRAIN', detail: 'gateway is draining (§13.2)' })
@@ -814,9 +922,27 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
         if (typeof ct === 'string') fwdHeaders['content-type'] = ct
         fwdHeaders['accept-encoding'] = 'identity'
         const controller = new AbortController()
+        // §29.4-15 多 key：每次转发前挑当前可用 key（key 值只在内存；429/401/403
+        // 反馈见下方分支）。全灭（多 key 全 disabled/冷却）→ 503 快速失败，不空耗排队。
+        const kp = keyPools.get(effectiveAlias)
+        let keyPick = kp !== undefined ? kp.pick() : null
+        if (kp !== undefined && keyPick === null) {
+          drop('rate-limited')
+          audit.write({ event: 'REQUEST', outcome: 'KEY_POOL_EXHAUSTED', upstream: effectiveAlias, identity })
+          writeFrame(res, { status: 503, code: 'UPSTREAM_FAILED', detail: `upstream ${effectiveAlias} key pool exhausted (all keys cooling down or disabled, §29.4-15)` })
+          return
+        }
+        // §14.1 per-upstream Gate1 覆盖：upstream.retry 在场时逐请求解析；域机检
+        // （§5.12/§5.13）在此处，越界配置 throw → HANDLER_ERROR（启动即消费路径，
+        // 不满足「绝不静默钳制」的相反面）。无覆盖时与旧行为逐位一致。
+        const retryPolicy = resolveRetryPolicy(effectiveUpstream.retry, {
+          maxRetries: cfg.retry.gate1MaxAttempts,
+          retryableCodes: DEFAULT_RETRYABLE_CODES,
+          maxTotalAttempts: cfg.retry.maxTotalAttempts,
+        })
         const args = {
           upstream: effectiveUpstream,
-          apiKey,
+          apiKey: keyPick?.value ?? '',
           method,
           targetUrl,
           headers: fwdHeaders,
@@ -826,36 +952,54 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
         }
         // watchdog 用 race 而非只靠 abort：契约允许 proxy 不因 signal 提前返回
         // （§6：signal 只是 clientGone 标记），超时判决权在协调器侧。
-        const fwdP = proxyMod.forwardWithRetry(args, cfg.retry.gate1MaxAttempts)
+        // 内层循环 = §29.4-15 auth failover：401/403 → 停用该 key、换下一可用
+        // key 于同一 slot 内重发（Gate1 之外、不重新排队；有界 = 可用 key 数，
+        // 全部换尽则把 401/403 照常透传给客户端）。
         let r
-        try {
-          const winner = await Promise.race([
-            fwdP.then((v) => ({ kind: 'result' as const, v })),
-            delayUnref(cfg.gateway.deadlineMs).then(() => ({ kind: 'watchdog' as const })),
-          ])
-          if (winner.kind === 'watchdog') {
-            void fwdP.catch(() => { /* 后台转发结果丢弃 */ })
-            drop('timeout-kill')
-            audit.write({ event: 'REQUEST', outcome: 'WATCHDOG', upstream: effectiveAlias, identity, deadlineMs: cfg.gateway.deadlineMs })
-            writeFrame(res, { status: 504, code: 'WATCHDOG', detail: `request exceeded deadlineMs=${cfg.gateway.deadlineMs} (T1)` })
-            return
+        for (;;) {
+          args.apiKey = keyPick?.value ?? ''
+          const fwdP = proxyMod.forwardWithRetry(args, retryPolicy.maxRetries, { retryableCodes: retryPolicy.retryableCodes })
+          try {
+            const winner = await Promise.race([
+              fwdP.then((v) => ({ kind: 'result' as const, v })),
+              delayUnref(cfg.gateway.deadlineMs).then(() => ({ kind: 'watchdog' as const })),
+            ])
+            if (winner.kind === 'watchdog') {
+              void fwdP.catch(() => { /* 后台转发结果丢弃 */ })
+              drop('timeout-kill')
+              audit.write({ event: 'REQUEST', outcome: 'WATCHDOG', upstream: effectiveAlias, identity, deadlineMs: cfg.gateway.deadlineMs })
+              writeFrame(res, { status: 504, code: 'WATCHDOG', detail: `request exceeded deadlineMs=${cfg.gateway.deadlineMs} (T1)` })
+              return
+            }
+            r = winner.v
+          } catch (e) {
+            const frame = frameOf(e)
+            drop(frame ? outcomeOfCode(frame.code) : 'rate-limited')
+            // ---- P2.5 反馈升级：Gate1 重试耗尽（抛出形态）→ 换 big 重发一次 ----
+            if (frame?.code === 'GATE1_EXHAUSTED' && tryEscalate()) continue outer
+            if (frame) {
+              audit.write({ event: 'REQUEST', outcome: frame.code, upstream: effectiveAlias, identity })
+              writeFrame(res, frame)
+              return
+            }
+            throw e
           }
-          r = winner.v
-        } catch (e) {
-          const frame = frameOf(e)
-          drop(frame ? outcomeOfCode(frame.code) : 'rate-limited')
-          // ---- P2.5 反馈升级：Gate1 重试耗尽（抛出形态）→ 换 big 重发一次 ----
-          if (frame?.code === 'GATE1_EXHAUSTED' && tryEscalate()) continue
-          if (frame) {
-            audit.write({ event: 'REQUEST', outcome: frame.code, upstream: effectiveAlias, identity })
-            writeFrame(res, frame)
-            return
+          if ((r.status === 401 || r.status === 403) && kp !== undefined && keyPick !== null) {
+            kp.onAuthFailure(keyPick.name)
+            const next = kp.pick()
+            if (next !== null && next.value !== keyPick.value) {
+              audit.write({ event: 'KEY_FAILOVER_RETRY', upstream: effectiveAlias, from: keyPick.name, to: next.name })
+              keyPick = next
+              continue
+            }
           }
-          throw e
+          break
         }
 
         // ---- 429：归因吸收重排队或透传（不走 Gate1 计数；两通道分离 §5.5/§5.7）----
         if (r.status === 429) {
+          // §29.4-15 per-key 429：该 key 进冷却并轮转首选（单 key 退化为仅事件）。
+          if (kp !== undefined && keyPick !== null) kp.onRateLimited(keyPick.name)
           // Retry-After 优先取 proxy 层已解析值（支持 HTTP-date 形态），
           // 本地秒数解析仅作兜底。
           const detail = r as { retryAfterMs?: number | null }
@@ -912,7 +1056,7 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
           // borrow 已随上方 drop 归还（本分支先 drop 再转发，§5.8.2 离场即还）——
           // fail-open 绕过调度准入，不占用借用语义。
           audit.write({ event: 'FAIL_OPEN', upstream: effectiveAlias, error: String((e as Error)?.message ?? e) })
-          await forwardFailOpen(res, effectiveUpstream, apiKey, method, rest, body)
+          await forwardFailOpen(res, effectiveUpstream, apiKeyOf(effectiveUpstream) ?? '', method, rest, body)
           return
         }
         audit.write({ event: 'REQUEST', outcome: frame.code, upstream: effectiveAlias, identity })

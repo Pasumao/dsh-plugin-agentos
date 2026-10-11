@@ -1,5 +1,44 @@
 # Changelog
 
+## 0.5.0（deferred 补齐批次：多 key 轮转 + work-steal 真实改派 + per-upstream 覆盖 + 多池持久化）
+
+三并行子智能体（git worktree 隔离）+ 架构师接线，v0.4.0 批次遗留清单全部落地：
+
+- **`src/keys.ts` KeyPool 多 key 故障轮转（§29.4-15，Agent A，26 用例 122 断言）**：
+  `upstreams[].apiKeyEnvs: string[]` 多 env 名（归一口径 keys = apiKeyEnvs ?? [apiKeyEnv]，
+  内联 apiKey 在场时单 key 优先）；只做故障轮转不做负载轮转——401/403 → key 永久停用
+  （KEY_DISABLED）、429 → key 冷却 60s 并轮转首选（KEY_COOLDOWN/KEY_FAILOVER）、到点惰性
+  复活（KEY_REVIVED）、全灭发 KEY_POOL_EXHAUSTED；网关侧接线：每转发前 `pick()`、401/403
+  **同 slot 内换 key 重发**（Gate1 之外不重新排队，有界=可用 key 数，全换尽才透传给客户端）、
+  429 喂 `onRateLimited`、**enforce 态有效并发 = min(AIMD sem, 可用 key 数)**
+  （scheduler.setSemCap；shadow 态不封顶）；单 key upstream 逐位退化现状；审计/事件只带
+  env 名绝不带 value；`/scheduler/stats` 新增 `keys` 视图（仅多 key upstream）。
+- **work-steal 网关侧真实改派（§5.8.2/§5.8.3，Agent B，7 用例 98 断言端到端）**：
+  `poolMgr.canSteal` 六守卫接入 runScheduled——batch 优先级 + `x-agentos-quality-tolerant: 1`
+  + little 池拥堵 + 某 big 池全员队空 + 借用额度 < max(1, floor(workStealMaxShare×C_big))；
+  先验目标可转发性后占额度（杜绝「借而不改」）；borrow 持续整个逻辑请求生命周期（429 吸收
+  重排队同步复得额度）、离场即还（幂等，含 drain/准入超时/acquire 拒绝三条不经 drop 的
+  退出路径）；不写绑定、不计 cache_migrate；改派落 work_steal 审计、被拒落 work_steal_skip。
+  **顺带修复 0.4.2 缺陷：池成员采纳判定位不认内联 apiKey**（改用 keyEntriesOf 口径）。
+- **per-upstream retry/RPM 覆盖 + 多池各自持久化（§14.1/§5.13，Agent C，33 用例 108 断言）**：
+  `src/upstream-policy.ts` 纯函数解析 `upstreams[].retry{maxRetries,retryableCodes}` 与
+  `rpm/rpmBurst` 覆盖（缺省键回退全局；maxRetries 域 [0,maxTotalAttempts-1] 越界 throw 含
+  §5.12；码集 400..599 整数、空数组=全不可重试；null=停用/派生透传）——proxy.forwardWithRetry
+  增可选 `policy.retryableCodes`（缺省行为逐位不变）；`src/pool-persist.ts`
+  `resolvePoolPersistPaths`（显式 string 优先 / 显式 null 不持久化 / 缺省单池 pool.json、
+  多池 pool.<id>.json 防互踩）；pool.ts persist 增第三形态 `perPool`（poolId→绝对路径各落
+  各文件：损坏/版本不符只丢该池、按池内容脏检只写脏池、单池写失败不连坐；legacy
+  {path}/{path,poolId} 两形态行为一字不改）。gateway 接线：normalizeConfig 新收
+  apiKeyEnvs/retry/rpm/rpmBurst + `routing.workStealMaxShare`（0.4.x 起配置面声明但未接线，
+  本版起喂 PoolManager）；`/scheduler/stats` 的池绑定表改 perPool 多文件。
+- 回归 = build + selfcheck 15 + smoke 29 + shellcheck 17 + node:test **153 套件**全绿
+  （基线 87 + keys 26 + wsgw 7 + policy 16 + poolpersist 17）。
+- 已知偏差（E11 校准时统一）：`upstreams[].retry.maxRetries` 口径与 `gate1DecideEx` 一致
+  （本实现内 = 总尝试数），设计书 §14.1 措辞为「重试次数」——两类口径的全局缺省行为一致
+  （=2），显式覆盖时按本实现口径生效。
+
+# Changelog
+
 ## 0.4.2（upstreams[].apiKey 内联 key + 真实上游首打）
 
 用户拍板「别搞环境变量，就整个配置文件测试」：

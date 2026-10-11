@@ -15,8 +15,8 @@ export interface GatewayConfig {
   upstreams: Record<string, UpstreamConfig>;
   /** P2.5 池表（§14 pools；空对象 = 行为与无池一致） */
   pools: Record<string, PoolConfig>;
-  /** §14 routing：池路由全局参数（本批只接 escalateAfterRetries；workSteal 接线待下批） */
-  routing: { escalateAfterRetries: number };
+  /** §14 routing：池路由全局参数（workStealMaxShare 喂 PoolManager 借用上限，§5.8.2） */
+  routing: { escalateAfterRetries: number; workStealMaxShare: number };
   /** §5.6 令牌桶：per-upstream RPM（§14 默认 240）；null = 桶停用 */
   rpm: number | null;
   /** §5.6 burst；null = 派生默认 gateway.concurrency */
@@ -61,6 +61,14 @@ export interface PoolConfig {
   boundedLoad?: number;
 }
 
+/** §14.1 upstreams[].retry：per-upstream Gate1 覆盖（§5.13；解析见 upstream-policy.ts）。 */
+export interface UpstreamRetryOverride {
+  /** 覆盖全局尝试数（口径与 gate1DecideEx 一致：本实现内 = 总尝试数，设计书 §14.1 措辞为重试次数——偏差在 E11 校准时统一）。 */
+  maxRetries?: number;
+  /** 覆盖全局可重试码集（400..599 整数；空数组 = 全部不可重试，合法）。 */
+  retryableCodes?: number[];
+}
+
 export interface UpstreamConfig {
   baseUrl: string;
   /**
@@ -71,6 +79,18 @@ export interface UpstreamConfig {
   apiKey?: string;
   /** env 变量名；与 apiKey 至少配一个，均缺失时该 upstream 拒绝启用（§14.2） */
   apiKeyEnv: string;
+  /**
+   * §29.4-15 多 key 故障轮转：env 变量名数组（归一口径 keys = apiKeyEnvs ?? [apiKeyEnv]，
+   * 内联 apiKey 在场时单 key 优先）。只做故障轮转不做负载轮转（§29.4-15）；全部
+   * env 均缺值时回退单 key 判定（全缺 → 拒绝启用）。实现：src/keys.ts KeyPool。
+   */
+  apiKeyEnvs?: string[];
+  /** §14.1 per-upstream Gate1 覆盖（缺省键回退全局 retry；域机检 §5.12）。 */
+  retry?: UpstreamRetryOverride;
+  /** §14 per-upstream RPM 覆盖；null = 该 upstream 桶停用（缺省 undefined = 回退全局）。 */
+  rpm?: number | null;
+  /** §14 per-upstream burst 覆盖；null = 派生该 upstream 并发。 */
+  rpmBurst?: number | null;
   defaultPriority?: Priority;
   /** big.LITTLE 分档（§5.8：'big'|'little'；缺省未分档） */
   class?: 'big' | 'little';

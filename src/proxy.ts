@@ -271,8 +271,19 @@ export function forwardOnce(args: ForwardOnceArgs): Promise<ForwardResult> {
  * Gate1 重试循环（§5.13）：本函数运行期间 slot 保持（调用方在 acquire 之后再
  * 调本函数即可——重试不重新排队、不重新等桶，v1.3-R1）。
  * 429 与最终失败原样返回给协调器，由其决定吸收重排队或透传。
+ *
+ * §14.1 per-upstream 覆盖（0.5.0）：policy.retryableCodes 在场时按码集判定
+ * 可重试（含 502 传输错误形态——码集不含 502 即不重试，语义如实交给配置方）；
+ * 缺省维持原行为（5xx 可重试）。
  */
-export async function forwardWithRetry(args: ForwardOnceArgs, maxAttempts: number): Promise<ForwardResult> {
+export interface Gate1RetryPolicy { retryableCodes?: readonly number[] }
+
+export async function forwardWithRetry(
+  args: ForwardOnceArgs,
+  maxAttempts: number,
+  policy?: Gate1RetryPolicy,
+): Promise<ForwardResult> {
+  const codes = policy?.retryableCodes;
   let attempt = 0;
   for (;;) {
     attempt++;
@@ -281,7 +292,10 @@ export async function forwardWithRetry(args: ForwardOnceArgs, maxAttempts: numbe
     // 0.2.1 前写成 `r.status !== 429 && !r.retryable` ——429 落进重试分支，
     // slot 内退避重试最长 30s×次数，恰与吸收循环设计相抵（README 已知张力，
     // 0.2.2 修复，smoke C3 口径同步改回）。
-    if (r.status === 429 || !r.retryable) return r;
+    const retryable = codes !== undefined
+      ? r.status >= 400 && r.status < 600 && codes.includes(r.status)
+      : r.retryable;
+    if (r.status === 429 || !retryable) return r;
     const retryAfterMs = r.retryAfterMs ?? null;
     if (retryAfterMs !== null && retryAfterMs > PASS_THROUGH_AFTER_S * 1000) {
       // >120s 硬限速直通：上游明确要求长冷却，等待不如把信号交给上层（retry.js 同义）。
