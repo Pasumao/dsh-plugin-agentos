@@ -1,0 +1,220 @@
+/**
+ * stats.ts — ndjson 审计 + 自健康（设计书 §11 / §13.2 / §14.2 / §29.3-C9，模块 B8 的 TS 移植）。
+ *
+ * 审计纪律（§14.2）：ndjson 不落 key、不落 key 前缀、不落完整请求体；
+ * 身份只落档位计数，不落身份键原文——本类只负责「调用方给什么写什么」的
+ * 批量落盘与背压，脱敏责任在写入方（GatewayError.context 等构造点）。
+ *
+ * 批量写 + 背压丢弃（§13.2 事件循环纪律）：写经 queueMicrotask 批量刷新，
+ * 单次 appendFile；缓冲超 maxBuffered（默认 256 行）丢最旧并计数可见；
+ * 写盘失败计数不抛（观测永不反噬主路径）。
+ *
+ * 自健康（C9）：loop lag 采样（默认每秒一拍，超出部分即事件循环滞后），
+ * P50/95/99 + RSS/heap；连续超标产生「建议 standalone」事件。
+ *
+ * 零依赖：仅 node: 内置模块。
+ */
+import { appendFile, mkdir } from 'node:fs/promises';
+import { join } from 'node:path';
+
+/** 审计计数（/scheduler/self 快速查看；dropped/writeErrors 可见即纪律）。 */
+export interface AuditStats {
+  /** 已受理行数。 */
+  lines: number;
+  /** 写盘失败吞掉的行数（计数不抛）。 */
+  writeErrors: number;
+  /** 背压丢弃的最旧行数。 */
+  dropped: number;
+}
+
+export interface AuditLogOptions {
+  /** 定时刷新间隔 ms（默认 0 = 仅 microtask 即时刷；>0 时启用 unref 定时器兜底）。 */
+  flushEveryMs?: number;
+  /** 缓冲上限行数（默认 256；超出丢最旧，dropped 计数）。 */
+  maxBuffered?: number;
+  /** 内存环形 recent 上限（默认 100）。 */
+  recentMax?: number;
+}
+
+/**
+ * ndjson 审计：批量缓冲 + 刷新，失败计数不抛。
+ * logDir 为 undefined 时完全不落盘（仅内存 recent/stats）——无配置不报错。
+ */
+export class AuditLog {
+  /** 审计文件绝对路径；undefined = 不落盘模式。 */
+  readonly file: string | undefined;
+  readonly recent: string[] = [];
+  readonly stats: AuditStats = { lines: 0, writeErrors: 0, dropped: 0 };
+
+  private readonly buf: string[] = [];
+  private readonly maxBuffered: number;
+  private readonly recentMax: number;
+  private flushing = false;
+  private dirEnsured = false;
+  private timer: NodeJS.Timeout | undefined;
+
+  /** @param logDir 审计目录（undefined = 不落盘）；文件名固定 scheduler.ndjson。 */
+  constructor(logDir: string | undefined, opts: AuditLogOptions = {}) {
+    this.file = logDir === undefined ? undefined : join(logDir, 'scheduler.ndjson');
+    this.maxBuffered = opts.maxBuffered ?? 256;
+    this.recentMax = opts.recentMax ?? 100;
+    const every = opts.flushEveryMs ?? 0;
+    if (this.file !== undefined && every > 0) {
+      this.timer = setInterval(() => {
+        void this.flush();
+      }, every);
+      this.timer.unref?.();
+    }
+  }
+
+  /**
+   * 受理一条审计记录：序列化进缓冲，异步批量落盘。
+   * @param entry 记录字段（调用方脱敏：绝不含 key / key 前缀 / 完整请求体，§14.2）
+   */
+  write(entry: Record<string, unknown>): void {
+    const line = JSON.stringify({ t: new Date().toISOString(), ...entry });
+    this.buf.push(line);
+    this.recent.push(line);
+    if (this.recent.length > this.recentMax) this.recent.shift();
+    this.stats.lines++;
+    if (this.buf.length > this.maxBuffered) {
+      // 背压保护：写盘跟不上时丢弃最旧（计数可见）。
+      this.buf.splice(0, this.buf.length - this.maxBuffered);
+      this.stats.dropped += 1;
+    }
+    queueMicrotask(() => {
+      void this.flush();
+    });
+  }
+
+  /** 把当前缓冲整体 append 到 ndjson 文件；并发去重；失败计数不抛。 */
+  async flush(): Promise<void> {
+    if (this.flushing || this.buf.length === 0 || this.file === undefined) return;
+    this.flushing = true;
+    const batch = this.buf.splice(0, this.buf.length);
+    try {
+      if (!this.dirEnsured) {
+        await mkdir(join(this.file, '..'), { recursive: true });
+        this.dirEnsured = true;
+      }
+      await appendFile(this.file, `${batch.join('\n')}\n`, 'utf8');
+    } catch {
+      this.stats.writeErrors += batch.length;
+    } finally {
+      this.flushing = false;
+      if (this.buf.length > 0) queueMicrotask(() => {
+        void this.flush();
+      });
+    }
+  }
+
+  /** 终态：停定时器并冲刷残留缓冲（gateway 关停时调用）。 */
+  async dispose(): Promise<void> {
+    if (this.timer !== undefined) {
+      clearInterval(this.timer);
+      this.timer = undefined;
+    }
+    await this.flush();
+  }
+}
+
+export interface SelfHealthOptions {
+  /** lag 告警阈值 ms（默认 50）。 */
+  lagWarnMs?: number;
+  /** 环形样本上限（默认 120 ≈ 2 分钟）。 */
+  maxSamples?: number;
+  /** 采样间隔 ms（默认 1000；tick 亦可可被外部驱动）。 */
+  intervalMs?: number;
+  /** 是否自动启动内部采样定时器（默认 true，对齐 JS 版行为）。 */
+  autoStart?: boolean;
+}
+
+/** 自健康快照：契约要求 p50/p95/p99 三键；其余为 §11 可观测性附加字段。 */
+export interface SelfHealthSnapshot {
+  p50: number;
+  p95: number;
+  p99: number;
+  lagWarnCount: number;
+  suggestStandalone: boolean;
+  rssMB: number;
+  heapMB: number;
+  nodeUptimeS: number;
+}
+
+/**
+ * 自健康（C9）：loop lag 采样 + RSS；lag 连续超标 ≥10 拍产生「建议 standalone」。
+ * tick() 公开，gateway 亦可外部驱动（契约形态）；默认自带 unref 定时器。
+ */
+export class SelfHealth {
+  readonly samples: number[] = [];
+  lagWarnCount = 0;
+  suggestStandalone = false;
+
+  private readonly lagWarnMs: number;
+  private readonly maxSamples: number;
+  private readonly intervalMs: number;
+  private last = Date.now();
+  private timer: NodeJS.Timeout | undefined;
+
+  constructor(opts: SelfHealthOptions = {}) {
+    this.lagWarnMs = opts.lagWarnMs ?? 50;
+    this.maxSamples = opts.maxSamples ?? 120;
+    this.intervalMs = opts.intervalMs ?? 1000;
+    if (opts.autoStart ?? true) this.start();
+  }
+
+  /** 启动内部采样定时器（unref，不阻进程退出）。 */
+  start(): void {
+    if (this.timer !== undefined) return;
+    this.timer = setInterval(() => this.tick(), this.intervalMs);
+    this.timer.unref?.();
+  }
+
+  /** 采样一拍：以「实际间隔 − 标称间隔」为 loop lag 样本，超标计数。 */
+  tick(): void {
+    const now = Date.now();
+    const lag = now - this.last - this.intervalMs;
+    this.samples.push(lag);
+    if (this.samples.length > this.maxSamples) this.samples.shift();
+    if (lag > this.lagWarnMs) {
+      this.lagWarnCount++;
+      if (this.lagWarnCount >= 10) this.suggestStandalone = true;
+    }
+    this.last = now;
+  }
+
+  /** 分位数（无样本返回 0，契约快照为 number）。公式与 JS 版一致：floor(n·p) 夹到末位。 */
+  pct(p: number): number {
+    if (this.samples.length === 0) return 0;
+    const s = [...this.samples].sort((a, b) => a - b);
+    return s[Math.min(s.length - 1, Math.floor(s.length * p))] ?? 0;
+  }
+
+  /** 快照（§11 / C9）。 */
+  snapshot(): SelfHealthSnapshot {
+    const mem = process.memoryUsage();
+    return {
+      p50: this.pct(0.5),
+      p95: this.pct(0.95),
+      p99: this.pct(0.99),
+      lagWarnCount: this.lagWarnCount,
+      suggestStandalone: this.suggestStandalone,
+      rssMB: Math.round(mem.rss / 1024 / 1024),
+      heapMB: Math.round(mem.heapUsed / 1024 / 1024),
+      nodeUptimeS: Math.round(process.uptime()),
+    };
+  }
+
+  /** 停止采样定时器。 */
+  dispose(): void {
+    if (this.timer !== undefined) {
+      clearInterval(this.timer);
+      this.timer = undefined;
+    }
+  }
+}
+
+/** 便捷：审计文件路径（logDir 下，默认 scheduler.ndjson）。 */
+export function auditFilePath(logDir: string, name = 'scheduler.ndjson'): string {
+  return join(logDir, name);
+}

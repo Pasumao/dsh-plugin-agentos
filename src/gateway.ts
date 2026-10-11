@@ -1,0 +1,697 @@
+/**
+ * gateway.ts — HTTP 网关组装面：配置归一化、路由分发、单例保证、生命周期协调
+ * （设计书 §5.4 优先级、§5.9 单例+TOCTOU、§5.10 直通、§12.4 fail-open、
+ *   §12.3-7 admin 回环+Bearer、§13.2 优雅停机 drain、§14 配置全表）
+ *
+ * 请求生命周期：
+ *   arrive → 路径寻址（/<alias>/...）→ 排队（scheduler.acquire，显式
+ *   X-AgentOS-Priority 头 > upstream defaultPriority > normal）
+ *   → 转发（proxy.forwardWithRetry，Gate1 重试保 slot）→ release
+ *   429 不走 Gate1 重试通道：吸收重排队（≤retry.absorb429Max，调
+ *   scheduler.absorb429）或透传 + Retry-After（§5.12）。
+ *
+ * fail-open（§12.4 模式一）：调度子系统异常（非契约错误帧）时跳过排队直接
+ * 转发——宁超发不卡死；响应带 `X-AgentOS-Mode: fail-open`；
+ * SIM_FAULT=sched-error:1.0 环境变量为 E10 注入钩子。
+ *
+ * 零依赖：只 import node: 内置模块；scheduler/proxy/stats 以动态 import
+ * 惰性加载（配置层可独立加载测试，内核未编译齐全时 normalizeConfig 仍可用）。
+ */
+import { createServer } from 'node:http'
+import type { IncomingMessage, Server, ServerResponse } from 'node:http'
+import { request as httpRequest } from 'node:http'
+import { request as httpsRequest } from 'node:https'
+import { randomUUID } from 'node:crypto'
+import { writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import type {
+  ErrorCode,
+  ErrorFrame,
+  GatewayConfig,
+  Priority,
+  StartedGateway,
+  UpstreamConfig,
+} from './types.js'
+
+export const VERSION = '0.3.0'
+// 常量单一事实来源 = routes.ts（避免各模块自持副本漂移——0.2.1 前 routes.ts
+// 的 PLUGIN_ID 曾停留旧插件名 'dsh-plugin-agentos'）。再导出维持 gateway 模块
+// 对外面（shell index.ts / CLI / selfcheck·smoke 从 gateway.js 取）。
+export { HEALTH_PATH, PLUGIN_ID } from './routes.js'
+import { HEALTH_PATH, PLUGIN_ID, SCHEDULED_PATH } from './routes.js'
+
+const HOST = '127.0.0.1' // 只绑回环（§12.3-7）
+const MAX_BODY_BYTES = 16 * 1024 * 1024
+const PRIORITIES: readonly string[] = ['high', 'normal', 'batch']
+const AUDIT_TIMER_MS = 250
+
+/** 契约错误码 → HTTP 状态（§5.12 错误语义映射，v1 精简表）。 */
+const FRAME_STATUS: Record<ErrorCode, number> = {
+  QUEUE_TIMEOUT: 503,
+  ADMISSION_TIMEOUT: 503,
+  BACKPRESSURE: 429,
+  DRAIN: 503,
+  UPSTREAM_FAILED: 502,
+  GATE1_EXHAUSTED: 502,
+  PRIMITIVE_BROKEN: 500,
+  WATCHDOG: 504,
+}
+
+const isObj = (v: unknown): v is Record<string, unknown> =>
+  typeof v === 'object' && v !== null && !Array.isArray(v)
+
+function intOr(v: unknown, fallback: number, min = 1): number {
+  const n = typeof v === 'number' && Number.isFinite(v) ? Math.floor(v) : fallback
+  return n < min ? Math.max(fallback, min) : n
+}
+
+/**
+ * normalizeConfig：§14 配置项全表的默认值与形状归一（插件壳把宿主传入的
+ * config 浅合并到默认值上），并对总尝试 ≤6 不变量做机检（§5.12）：
+ * 违规配置直接拒绝启动，绝不静默钳制（静默 = 验收口径漂移）。
+ */
+export function normalizeConfig(partial: unknown): GatewayConfig {
+  const raw = isObj(partial) ? partial : {}
+  const g = isObj(raw['gateway']) ? raw['gateway'] : {}
+  const r = isObj(raw['retry']) ? raw['retry'] : {}
+
+  const upstreams: Record<string, UpstreamConfig> = {}
+  if (isObj(raw['upstreams'])) {
+    for (const [alias, u] of Object.entries(raw['upstreams'])) {
+      if (!isObj(u)) continue
+      const uc: UpstreamConfig = {
+        baseUrl: typeof u['baseUrl'] === 'string' ? u['baseUrl'] : '',
+        apiKeyEnv: typeof u['apiKeyEnv'] === 'string' ? u['apiKeyEnv'] : '',
+      }
+      if (u['defaultPriority'] === 'high' || u['defaultPriority'] === 'normal' || u['defaultPriority'] === 'batch') {
+        uc.defaultPriority = u['defaultPriority']
+      }
+      if (u['class'] === 'high' || u['class'] === 'batch') {
+        uc.class = u['class']
+      }
+      upstreams[alias] = uc
+    }
+  }
+
+  const cfg: GatewayConfig = {
+    port: intOr(raw['port'], 8391, 0),
+    upstreams,
+    gateway: {
+      mode: g['mode'] === 'shadow' ? 'shadow' : 'enforce',
+      concurrency: intOr(g['concurrency'], 4),
+      admissionTimeoutMs: intOr(g['admissionTimeoutMs'], 120_000),
+      deadlineMs: intOr(g['deadlineMs'], 600_000),
+      drainMs: intOr(g['drainMs'], 30_000),
+    },
+    retry: {
+      gate1MaxAttempts: intOr(r['gate1MaxAttempts'], 2),
+      maxTotalAttempts: intOr(r['maxTotalAttempts'], 6),
+      absorb429Max: intOr(r['absorb429Max'], 2, 0),
+    },
+  }
+  const adminToken = raw['adminToken']
+  if (typeof adminToken === 'string' && adminToken !== '') cfg.adminToken = adminToken
+  const logDir = raw['logDir']
+  if (typeof logDir === 'string' && logDir !== '') cfg.logDir = logDir
+
+  // ---- 不变量机检（§5.12 / selfcheck 断言面）----
+  if (cfg.retry.maxTotalAttempts > 6) {
+    throw new Error(
+      `config violates total-attempt invariant: maxTotalAttempts ${cfg.retry.maxTotalAttempts} > 6 (§5.12)`,
+    )
+  }
+  if (cfg.retry.gate1MaxAttempts < 1 || cfg.retry.gate1MaxAttempts > cfg.retry.maxTotalAttempts) {
+    throw new Error(
+      `config violates gate1 bound: gate1MaxAttempts ${cfg.retry.gate1MaxAttempts} must be in [1, maxTotalAttempts ${cfg.retry.maxTotalAttempts}] (§5.12)`,
+    )
+  }
+  if (cfg.gateway.deadlineMs < cfg.gateway.admissionTimeoutMs) {
+    throw new Error('gateway.deadlineMs (T1 hard cap) must be >= gateway.admissionTimeoutMs (§5.2)')
+  }
+  return cfg
+}
+
+/** 单例探活：识别「应答方是否本方案网关」（§5.9）。 */
+async function probeExisting(port: number): Promise<{ kind: 'ours' | 'foreign'; version?: string } | null> {
+  try {
+    const res = await fetch(`http://127.0.0.1:${port}${HEALTH_PATH}`, { signal: AbortSignal.timeout(500) })
+    if (!res.ok) return null
+    const body: unknown = await res.json().catch(() => null)
+    const plugin = isObj(body) ? body['plugin'] : undefined
+    if (plugin !== PLUGIN_ID) return { kind: 'foreign' }
+    const v = isObj(body) ? body['version'] : undefined
+    const version = typeof v === 'string' ? v : undefined
+    const out: { kind: 'ours' | 'foreign'; version?: string } = { kind: 'ours' }
+    if (version !== undefined) out.version = version
+    return out
+  } catch {
+    return null
+  }
+}
+
+const delay = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
+
+/**
+ * 不阻退出的 delay：兜底 race（准入超时 / watchdog）专用。普通 delay 的
+ * setTimeout 会持有事件循环引用直到触发（默认 120s/600s）——每个已正常完成的
+ * 调度请求都留一个悬挂计时器，高流量下堆积、standalone CLI 收尾被拖住最长
+ * deadlineMs。unref 后进程活着照常触发、不拖退出，语义不变。
+ */
+const delayUnref = (ms: number) => new Promise<void>((r) => {
+  const t = setTimeout(() => r(), ms)
+  t.unref?.()
+})
+
+/**
+ * §5.3 prefix 档身份源：请求体 messages 前缀（512B；与 JS 版
+ * `JSON.stringify(bodyObj?.messages ?? '').slice(0, 512)` 同语义）。
+ * 0.2.1 前误传 upstream alias——同 upstream 全部匿名请求塌缩为同一身份，
+ * per-identity DRR 公平与回声提级全部失真。解析失败得 ''（→ rt: 档）。
+ */
+function messagesPrefixOf(body: Buffer): string {
+  try {
+    const parsed: unknown = JSON.parse(body.toString('utf8'))
+    return JSON.stringify((parsed as { messages?: unknown } | null)?.messages ?? '').slice(0, 512)
+  } catch {
+    return ''
+  }
+}
+
+/** 错误帧码头 + 结构化 body（§5.12 机器可读错误契约）。 */
+function frameOf(e: unknown): ErrorFrame | null {
+  const code = (e as { code?: unknown } | null)?.code
+  if (typeof code === 'string' && Object.hasOwn(FRAME_STATUS, code)) {
+    const c = code as ErrorCode
+    const detail = (e as { detail?: unknown }).detail
+    const retryAfterMs = (e as { retryAfterMs?: unknown }).retryAfterMs
+    const frame: ErrorFrame = {
+      status: FRAME_STATUS[c],
+      code: c,
+      detail: typeof detail === 'string' ? detail : String((e as Error)?.message ?? c),
+    }
+    if (typeof retryAfterMs === 'number' && Number.isFinite(retryAfterMs)) frame.retryAfterMs = retryAfterMs
+    return frame
+  }
+  return null
+}
+
+function writeFrame(res: ServerResponse, frame: ErrorFrame): void {
+  if (res.headersSent) {
+    try { res.end() } catch { /* 客户端已断 */ }
+    return
+  }
+  const headers: Record<string, string | number> = {
+    'content-type': 'application/json',
+    'x-agentos-error': frame.code,
+  }
+  if (frame.retryAfterMs !== undefined) {
+    headers['retry-after'] = String(Math.max(1, Math.ceil(frame.retryAfterMs / 1000)))
+  }
+  res.writeHead(frame.status, headers)
+  res.end(JSON.stringify({ error: { code: frame.code, detail: frame.detail, retryAfterMs: frame.retryAfterMs ?? null } }))
+}
+
+function readRawBody(req: IncomingMessage): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = []
+    let total = 0
+    req.on('data', (c: Buffer) => {
+      total += c.length
+      if (total > MAX_BODY_BYTES) {
+        const err: Error & { code?: string } = new Error('request body exceeds 16MB')
+        err.code = 'ADMISSION_TIMEOUT' // v1 无独立 OVERSIZE 码：按准入拒绝语义处理
+        req.destroy()
+        reject(err)
+        return
+      }
+      chunks.push(c)
+    })
+    req.on('end', () => resolve(Buffer.concat(chunks)))
+    req.on('error', (e) => reject(e))
+  })
+}
+
+function parseRetryAfterMs(headers: Record<string, string>): number | null {
+  const v = headers['retry-after']
+  if (v === undefined) return null
+  const s = Number(v)
+  return Number.isFinite(s) ? Math.max(0, Math.round(s * 1000)) : null
+}
+
+/** 直通（§5.10）：纯转发，不排队不计数不重试，仅审计。 */
+function rawPassthrough(
+  req: IncomingMessage,
+  res: ServerResponse,
+  upstream: UpstreamConfig,
+  upstreamPath: string,
+  audit: { write(entry: Record<string, unknown>): void },
+): Promise<void> {
+  return new Promise((resolve) => {
+    let done = false
+    const finish = () => { if (!done) { done = true; resolve() } }
+    try {
+      const url = new URL(upstream.baseUrl)
+      const isTls = url.protocol === 'https:'
+      const transport = isTls ? httpsRequest : httpRequest
+      const apiKey = process.env[upstream.apiKeyEnv] ?? ''
+      const headers: Record<string, string> = {}
+      for (const [k, v] of Object.entries(req.headers)) {
+        const lk = k.toLowerCase()
+        if (typeof v !== 'string') continue
+        if (lk === 'host' || lk === 'connection' || lk === 'transfer-encoding' || lk === 'content-length'
+          || lk === 'accept-encoding' || lk.startsWith('x-agentos-')) continue
+        headers[k] = v
+      }
+      headers['host'] = url.host
+      if (apiKey !== '') headers['authorization'] = `Bearer ${apiKey}`
+      headers['accept-encoding'] = 'identity'
+      const up = transport(
+        {
+          hostname: url.hostname,
+          port: url.port || (isTls ? 443 : 80),
+          path: upstreamPath,
+          method: req.method,
+          headers,
+        },
+        (upRes) => {
+          res.writeHead(upRes.statusCode ?? 502, upRes.headers)
+          upRes.pipe(res)
+          upRes.on('end', () => {
+            audit.write({ event: 'PASSTHROUGH', path: upstreamPath, status: upRes.statusCode })
+            finish()
+          })
+          upRes.on('error', () => { try { res.end() } catch { /* 忽略 */ } finish() })
+        },
+      )
+      up.on('error', () => {
+        try { res.writeHead(502, { 'content-type': 'application/json' }); res.end('{"error":{"code":"UPSTREAM_FAILED"}}') } catch { /* 忽略 */ }
+        finish()
+      })
+      req.pipe(up)
+    } catch {
+      try { res.writeHead(502, { 'content-type': 'application/json' }); res.end('{"error":{"code":"UPSTREAM_FAILED"}}') } catch { /* 忽略 */ }
+      finish()
+    }
+  })
+}
+
+/** §14 默认（缺省）配置，测试与文档引用用。 */
+export function defaultConfig(): GatewayConfig {
+  return normalizeConfig({})
+}
+
+/**
+ * startGateway：唯一组装入口（插件壳与 standalone CLI 共用）。
+ * - 单例（§5.9）：先探活，是本方案网关 → 转客户端模式；
+ *   TOCTOU（F4）：listen 撞 EADDRINUSE ≠ 探活失败，二次探活 5×100ms；
+ *   异己进程占用 → 拒绝接管，绝不 +1 换端口（双网关 = 静默失效复活）。
+ */
+export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> {
+  // ---- admin token（§14.2 密文纪律：token 只进 stderr 与运行目录文件）----
+  let adminToken = cfg.adminToken ?? process.env.AGENTOS_ADMIN_TOKEN ?? ''
+  if (adminToken === '') {
+    adminToken = randomUUID()
+    process.stderr.write(`[agentos] admin token (auto-generated): ${adminToken}\n`)
+    try {
+      await writeFile(join(cfg.logDir ?? process.cwd(), 'gateway-token.txt'), adminToken + '\n', { encoding: 'utf8', mode: 0o600 })
+    } catch { /* 运行目录不可写时仅 stderr */ }
+  }
+
+  // ---- 单例探活（§5.9）----
+  const existing = await probeExisting(cfg.port)
+  if (existing?.kind === 'ours') {
+    process.stderr.write(`[agentos] gateway already running on port ${cfg.port} (v${existing.version ?? '?'}) — client mode\n`)
+    return { port: cfg.port, mode: 'client', close: async () => { /* 复用既有网关，无事可做 */ } }
+  }
+  if (existing?.kind === 'foreign') {
+    throw new Error(`port ${cfg.port} occupied by a non-agentos process; refusing to take over (§5.9)`)
+  }
+
+  // ---- 惰性加载并行模块（scheduler/proxy/stats；契约见 types.ts）----
+  const schedulerMod = await import('./scheduler.js')
+  const proxyMod = await import('./proxy.js')
+  const statsMod = await import('./stats.js')
+
+  const scheduler = new schedulerMod.LlmScheduler(Object.keys(cfg.upstreams), cfg.gateway.concurrency, {
+    mode: cfg.gateway.mode,
+    admissionTimeoutMs: cfg.gateway.admissionTimeoutMs,
+    deadlineMs: cfg.gateway.deadlineMs,
+  })
+  const audit = new statsMod.AuditLog(cfg.logDir)
+  // SelfHealth 由本网关的 healthTimer 统一驱动（250ms 拍）：autoStart 必须
+  // 关——否则内部 1s 定时器与外部 250ms tick 双重采样，lag=实际间隔−1000ms
+  // 恒为负，自健康数据全成噪声（0.2.1 校对发现）。intervalMs 与外部拍频一致。
+  const health = new statsMod.SelfHealth({ autoStart: false, intervalMs: AUDIT_TIMER_MS })
+  const healthTimer = setInterval(() => { try { health.tick() } catch { /* 忽略 */ } }, AUDIT_TIMER_MS)
+
+  let draining = false
+  let inFlight = 0
+  let closed = false
+
+  const server: Server = createServer((req, res) => {
+    handleRequest(req, res).catch((e: unknown) => {
+      const frame = frameOf(e)
+      if (frame) {
+        writeFrame(res, frame)
+        audit.write({ event: 'HANDLER_ERROR', code: frame.code, detail: frame.detail })
+      } else {
+        if (!res.headersSent) {
+          try {
+            res.writeHead(500, { 'content-type': 'application/json' })
+            res.end(JSON.stringify({ error: { code: 'PRIMITIVE_BROKEN', detail: String((e as Error)?.message ?? e) } }))
+          } catch { /* 客户端已断 */ }
+        } else {
+          try { res.end() } catch { /* 同上 */ }
+        }
+        audit.write({ event: 'HANDLER_ERROR', detail: String((e as Error)?.message ?? e) })
+      }
+    })
+  })
+
+  const drain = async (): Promise<void> => {
+    if (draining) return
+    draining = true
+    audit.write({ event: 'drain-begin', inFlight })
+    const t0 = Date.now()
+    // §13.2：停收新请求（draining 闸门）→ 等在途归零（≤drainMs）→ close。
+    while (inFlight > 0 && Date.now() - t0 < cfg.gateway.drainMs) await delay(20)
+    await new Promise<void>((resolve) => { server.close(() => resolve()) })
+    audit.write({ event: 'drain-end', inFlight, elapsedMs: Date.now() - t0 })
+  }
+
+  const disposeAll = async (): Promise<void> => {
+    if (closed) return
+    closed = true
+    clearInterval(healthTimer)
+    try { health.dispose() } catch { /* autoStart=false 时无内部定时器，防御性 */ }
+    await drain()
+    await audit.dispose().catch(() => { /* 尽力而为 */ })
+    try { scheduler.dispose() } catch { /* 忽略 */ }
+  }
+
+  // ---- HTTP 路由（§5.1 / §5.10 / §12.3-7）----
+
+  const isAdminRequest = (req: IncomingMessage): boolean => {
+    const ra = req.socket.remoteAddress ?? ''
+    const loopback = ra === '127.0.0.1' || ra === '::1' || ra === '::ffff:127.0.0.1'
+    if (!loopback) return false // §12.3-7：admin 只回环
+    return req.headers.authorization === `Bearer ${adminToken}`
+  }
+
+  function writeJson(res: ServerResponse, status: number, body: unknown): void {
+    if (res.headersSent) { try { res.end() } catch { /* 忽略 */ } return }
+    res.writeHead(status, { 'content-type': 'application/json' })
+    res.end(JSON.stringify(body))
+  }
+
+  async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const pathname = new URL(req.url ?? '/', 'http://x').pathname
+    const method = (req.method ?? 'GET').toUpperCase()
+
+    if (pathname === HEALTH_PATH) {
+      writeJson(res, 200, {
+        ok: true,
+        plugin: PLUGIN_ID,
+        version: VERSION,
+        mode: cfg.gateway.mode,
+        scheduler: scheduler.statsSnapshot(),
+        self: health.snapshot(),
+      })
+      return
+    }
+
+    if (pathname === '/scheduler/stats') {
+      // 只读遥测端点：无鉴权（与 JS 版 gateway.js 行为一致；agentos-sim probe/assert 直接拉取）。
+      // 写操作（/drain）才要求 loopback + Bearer（§12.3-7）。
+      writeJson(res, 200, { scheduler: scheduler.statsSnapshot(), self: health.snapshot(), inFlight })
+      return
+    }
+
+    if (pathname === '/drain') {
+      // 鉴权失败不走 8 码契约（auth 不是网关调度错误；0.2.1 前误用
+      // PRIMITIVE_BROKEN 码头，会污染 doctor 的错误分类），plain 401。
+      if (!isAdminRequest(req)) { writeJson(res, 401, { error: { code: 'UNAUTHORIZED', detail: 'admin requires loopback + Bearer token (§12.3-7)' } }); return }
+      if (method !== 'POST') { writeJson(res, 405, { error: 'POST only' }); return }
+      writeJson(res, 202, { status: 'draining', inFlight })
+      void drain().then(() => disposeAll()).catch(() => { /* 尽力而为 */ })
+      return
+    }
+
+    // /<alias>/... 路径寻址（§5.1）
+    const m = /^\/([^/]+)((?:\/.*)?)$/.exec(pathname)
+    const alias = m?.[1]
+    const rest = m?.[2]
+    if (alias === undefined || rest === undefined || rest === '') {
+      writeJson(res, 404, { error: { code: 'NOT_FOUND', detail: `no route for ${pathname}` } })
+      return
+    }
+    const upstream = cfg.upstreams[alias]
+    if (!upstream) { writeJson(res, 404, { error: { code: 'NOT_FOUND', detail: `unknown upstream ${alias}` } }); return }
+    if (process.env[upstream.apiKeyEnv] === undefined) {
+      writeFrame(res, { status: 503, code: 'UPSTREAM_FAILED', detail: `upstream ${alias} disabled: missing api key env ${upstream.apiKeyEnv} (§14.2)` })
+      return
+    }
+
+    // §5.10 直通：仅 POST /v1/chat/completions 进调度，其余一律直通。
+    const scheduled = method === 'POST' && (rest === SCHEDULED_PATH || rest.endsWith(SCHEDULED_PATH))
+    if (!scheduled) {
+      await rawPassthrough(req, res, upstream, rest, audit)
+      return
+    }
+
+    await runScheduled(req, res, alias, upstream, method, rest)
+  }
+
+  /** 调度端点协调器：排队 → 转发（Gate1）→ 429 吸收循环 → release。 */
+  async function runScheduled(req: IncomingMessage, res: ServerResponse, alias: string, upstream: UpstreamConfig, method: string, rest: string): Promise<void> {
+    if (draining) {
+      writeFrame(res, { status: 503, code: 'DRAIN', detail: 'gateway is draining (§13.2)' })
+      return
+    }
+
+    const body = await readRawBody(req)
+    const apiKey = process.env[upstream.apiKeyEnv] ?? ''
+
+    // §5.4 优先级判定：显式头 > upstream defaultPriority > normal。
+    const prioHeader = req.headers['x-agentos-priority']
+    const prioExplicit = typeof prioHeader === 'string' && PRIORITIES.includes(prioHeader)
+    const priority: Priority = prioExplicit
+      ? (prioHeader as Priority)
+      : (upstream.defaultPriority ?? 'normal')
+
+    const remoteInfo: { address?: string } = {}
+    if (req.socket.remoteAddress !== undefined) remoteInfo.address = req.socket.remoteAddress
+    const identity = schedulerMod.identityOf(
+      req.headers as Record<string, string | string[] | undefined>,
+      remoteInfo,
+      messagesPrefixOf(body), // §5.3：messages 前缀（非 alias）
+    )
+
+    const simFault = process.env.SIM_FAULT === 'sched-error:1.0' // E10 注入钩子
+
+    let attempts429 = 0
+    let slotHeld = false
+    const hold = () => { if (!slotHeld) { slotHeld = true; inFlight++ } }
+    const drop = () => {
+      if (!slotHeld) return
+      slotHeld = false
+      inFlight--
+      try { scheduler.release(alias) } catch { /* 忽略 */ }
+    }
+
+    // 客户端断开：在途转发尽力完成（abort 只在 watchdog 触发）。
+    let clientGone = false
+    res.on('close', () => { clientGone = true })
+
+    // 429 吸收循环（§5.12/§5.13）：吸收 ≤absorb429Max 次，超出透传。
+    for (;;) {
+      if (draining) { writeFrame(res, { status: 503, code: 'DRAIN', detail: 'gateway is draining (§13.2)' }); return }
+
+      // ---- 排队准入（admission 超时在网关侧兜底，queue full 由契约帧上报）----
+      let acquired = false
+      let consumed = false
+      const acquireP = scheduler.acquire(alias, { identity, priority, enqueueTs: Date.now() })
+        .then(() => { acquired = true })
+      // 兜底计时器 unref（delayUnref）：不随请求堆积持有事件循环引用。
+      const admission = delayUnref(cfg.gateway.admissionTimeoutMs).then(() => 'admission-timeout' as const)
+      const turn = await Promise.race([acquireP.then(() => 'acquired' as const), admission])
+      if (turn === 'admission-timeout') {
+        // 迟到的 acquire 名额必须归还，否则信号量泄漏。
+        void acquireP.then(() => { if (!consumed) { try { scheduler.release(alias) } catch { /* 忽略 */ } } }).catch(() => { /* 忽略 */ })
+        audit.write({ event: 'REQUEST', outcome: 'QUEUE_TIMEOUT', upstream: alias, identity })
+        writeFrame(res, { status: 503, code: 'QUEUE_TIMEOUT', detail: `queue admission timed out after ${cfg.gateway.admissionTimeoutMs}ms`, retryAfterMs: 1000 })
+        return
+      }
+      consumed = true
+      hold()
+
+      try {
+        if (simFault) throw new Error('SIM_FAULT sched-error')
+
+        // ---- 转发：Gate1 重试在 proxy 内保 slot；watchdog（T1 硬顶）在此兜底 ----
+        const target = new URL(upstream.baseUrl)
+        const targetUrl = `${target.protocol}//${target.host}${rest}`
+        const fwdHeaders: Record<string, string> = {}
+        const ct = req.headers['content-type']
+        if (typeof ct === 'string') fwdHeaders['content-type'] = ct
+        fwdHeaders['accept-encoding'] = 'identity'
+        const controller = new AbortController()
+        const args = {
+          upstream,
+          apiKey,
+          method,
+          targetUrl,
+          headers: fwdHeaders,
+          body,
+          deadlineMs: cfg.gateway.deadlineMs,
+          signal: controller.signal,
+        }
+        // watchdog 用 race 而非只靠 abort：契约允许 proxy 不因 signal 提前返回
+        // （§6：signal 只是 clientGone 标记），超时判决权在协调器侧。
+        const fwdP = proxyMod.forwardWithRetry(args, cfg.retry.gate1MaxAttempts)
+        let r
+        try {
+          const winner = await Promise.race([
+            fwdP.then((v) => ({ kind: 'result' as const, v })),
+            delayUnref(cfg.gateway.deadlineMs).then(() => ({ kind: 'watchdog' as const })),
+          ])
+          if (winner.kind === 'watchdog') {
+            void fwdP.catch(() => { /* 后台转发结果丢弃 */ })
+            drop()
+            audit.write({ event: 'REQUEST', outcome: 'WATCHDOG', upstream: alias, identity, deadlineMs: cfg.gateway.deadlineMs })
+            writeFrame(res, { status: 504, code: 'WATCHDOG', detail: `request exceeded deadlineMs=${cfg.gateway.deadlineMs} (T1)` })
+            return
+          }
+          r = winner.v
+        } catch (e) {
+          drop()
+          const frame = frameOf(e)
+          if (frame) {
+            audit.write({ event: 'REQUEST', outcome: frame.code, upstream: alias, identity })
+            writeFrame(res, frame)
+            return
+          }
+          throw e
+        }
+
+        // ---- 429：吸收重排队或透传（不走 Gate1 计数）----
+        if (r.status === 429) {
+          // Retry-After 优先取 proxy 层已解析值（支持 HTTP-date 形态），
+          // 本地秒数解析仅作兜底。
+          const detail = r as { retryAfterMs?: number | null }
+          const retryAfterMs = typeof detail.retryAfterMs === 'number'
+            ? detail.retryAfterMs
+            : parseRetryAfterMs(r.headers)
+          if (attempts429 < cfg.retry.absorb429Max) {
+            attempts429++
+            try { scheduler.absorb429(alias, retryAfterMs ?? 1000) } catch { /* 忽略 */ }
+            drop()
+            audit.write({ event: '429_ABSORB', upstream: alias, attempt: attempts429, retryAfterMs: retryAfterMs ?? null })
+            continue // 吸收：退回队首重排队
+          }
+          drop()
+          const headers: Record<string, string> = { 'content-type': 'application/json' }
+          if (retryAfterMs !== null) headers['retry-after'] = String(Math.max(1, Math.ceil(retryAfterMs / 1000)))
+          res.writeHead(429, headers)
+          res.end(r.body)
+          audit.write({ event: 'REQUEST', outcome: '429-passthrough', upstream: alias, identity, attempts429 })
+          return
+        }
+
+        // ---- 正常回写 ----
+        drop()
+        if (clientGone) { audit.write({ event: 'REQUEST', outcome: 'client-gone', upstream: alias }); return }
+        const outHeaders: Record<string, string> = { ...r.headers }
+        if (!Object.keys(outHeaders).some((k) => k.toLowerCase() === 'content-type')) {
+          outHeaders['content-type'] = 'application/json'
+        }
+        res.writeHead(r.status, outHeaders)
+        res.end(r.body)
+        audit.write({ event: 'REQUEST', outcome: 'ok', upstream: alias, status: r.status, identity, bytes: r.body.length })
+        return
+      } catch (e) {
+        drop()
+        const frame = frameOf(e)
+        if (!frame) {
+          // fail-open（§12.4 模式一）：调度子系统异常 → 直通转发，宁超发不卡死。
+          audit.write({ event: 'FAIL_OPEN', upstream: alias, error: String((e as Error)?.message ?? e) })
+          await forwardFailOpen(res, upstream, apiKey, method, rest, body)
+          return
+        }
+        audit.write({ event: 'REQUEST', outcome: frame.code, upstream: alias, identity })
+        writeFrame(res, frame)
+        return
+      }
+    }
+  }
+
+  /** fail-open 直通（最小转发；不占 slot、不重试；带 X-AgentOS-Mode 码头）。 */
+  async function forwardFailOpen(
+    res: ServerResponse,
+    upstream: UpstreamConfig,
+    apiKey: string,
+    method: string,
+    rest: string,
+    body: Buffer,
+  ): Promise<void> {
+    if (res.headersSent || res.writableEnded) return
+    try {
+      const target = new URL(upstream.baseUrl)
+      const r = await proxyMod.forwardOnce({
+        upstream,
+        apiKey,
+        method,
+        targetUrl: `${target.protocol}//${target.host}${rest}`,
+        headers: { 'content-type': 'application/json', 'accept-encoding': 'identity' },
+        body,
+        deadlineMs: 600_000,
+      })
+      if (res.headersSent || res.writableEnded) return
+      res.writeHead(r.status, {
+        'content-type': r.headers['content-type'] ?? 'application/json',
+        'x-agentos-mode': 'fail-open',
+      })
+      res.end(r.body)
+    } catch (e) {
+      if (res.headersSent || res.writableEnded) return
+      writeFrame(res, { status: 502, code: 'UPSTREAM_FAILED', detail: `fail-open forward failed: ${String((e as Error)?.message ?? e)}` })
+    }
+  }
+
+  // ---- listen（F4 TOCTOU：EADDRINUSE 二次探活 5×100ms）----
+  const listening = await new Promise<'listening' | 'client'>((resolve, reject) => {
+    const onError = async (err: NodeJS.ErrnoException): Promise<void> => {
+      if (err.code !== 'EADDRINUSE') { reject(err); return }
+      for (let i = 0; i < 5; i++) {
+        await delay(100)
+        const again = await probeExisting(cfg.port)
+        if (again?.kind === 'ours') {
+          server.close()
+          audit.write({ event: 'client-mode-after-addrinuse', port: cfg.port })
+          resolve('client')
+          return
+        }
+      }
+      reject(err)
+    }
+    server.once('error', (err) => { void onError(err) })
+    server.listen(cfg.port, HOST, () => resolve('listening'))
+  })
+
+  if (listening === 'client') {
+    clearInterval(healthTimer)
+    try { scheduler.dispose() } catch { /* 忽略 */ }
+    await audit.dispose().catch(() => { /* 忽略 */ })
+    return { port: cfg.port, mode: 'client', close: async () => { /* 复用既有网关 */ } }
+  }
+
+  const address = server.address()
+  const actualPort = typeof address === 'object' && address !== null ? address.port : cfg.port
+  audit.write({ event: 'listening', port: actualPort, mode: cfg.gateway.mode })
+
+  return {
+    port: actualPort,
+    mode: 'primary',
+    close: disposeAll,
+  }
+}

@@ -1,0 +1,31 @@
+# dsh-plugin-agentos bundle patch: 挂载一行，交给 profile 的
+# dsh.profile.bundles（与 dsh-plugin-context-trim 同款机制）自动应用。
+# `name` 必须等于 package.json 的 `name`（loader 按该名从 profile 的
+# node_modules 解析插件模块）。严禁在 profile 层再 insert 同 id（双挂载即崩）。
+#
+# upstream 配置说明（0.2.2 修正）：
+#  - 真机上游 = DeepSeek 官方端点；API key 读用户级环境变量 DEEPSEEK_API_KEY。
+#    env 缺失时该 upstream 按 §14.2 拒绝启用（调度端点 503 UPSTREAM_FAILED
+#    响亮失败，不炸宿主）——设置后重启客户端生效。
+#  - 跑 agentos-sim（E2-a 等）请临时改回 baseUrl: http://127.0.0.1:9001 +
+#    apiKeyEnv: DS_KEY（mock 形态），勿把 mock 地址留在挂载配置里上真机。
+- insert:
+    - id: dsh-plugin-agentos
+      name: dsh-plugin-agentos
+      config:
+        port: 8391
+        upstreams:
+          deepseek-main:
+            baseUrl: https://api.deepseek.com
+            apiKeyEnv: DEEPSEEK_API_KEY
+            defaultPriority: normal
+        gateway:
+          mode: enforce
+          concurrency: 4
+          admissionTimeoutMs: 10000
+          deadlineMs: 60000
+          drainMs: 5000
+        retry:
+          gate1MaxAttempts: 3
+          maxTotalAttempts: 6
+          absorb429Max: 3

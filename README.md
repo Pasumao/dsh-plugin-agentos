@@ -1,0 +1,100 @@
+# dsh-plugin-agentos
+
+Agent OS 调度网关（并发信号量 / 三队列 DRR / Gate1-2 透明重试 / 错误契约 / 单例 / 优雅停机），
+纯 TypeScript、零运行时依赖。设计文档：[`DESIGN.md`](DESIGN.md)（v2.3，唯一语义事实来源）；
+代码对照：[`设计说明.md`](设计说明.md)。本插件是 `dsh-plugin-agentos` 名下的**唯一在维护实现**
+（旧 legacy 实现已于 2026-10-11 退役删除，发行史存档见 [`docs/CHANGELOG-legacy.md`](docs/CHANGELOG-legacy.md)）。
+
+零运行时依赖（仅 `node:` 内置模块）；devDependencies 仅 typescript + @types/node。
+
+## 快速开始
+
+```bash
+npm install        # devDeps
+npm run build      # tsc → dist/
+npm run selfcheck  # 13 项断言（§14 机检 / 注入三守卫 / 身份三档 / 自健康）
+npm run smoke      # 29 项断言（排队/在途上限/Gate1/429 吸收/watchdog/直通/drain/单例）
+npm run shellcheck # 17 项断言（插件壳：cordis 代理假宿主/路由注册/status 诊断/effect 停机/配置机检/desktop 无 webServer 形态/降级）
+
+# standalone 网关（可被 WORKSPACE\agentos-sim 直接驱动）
+DS_KEY=x node dist/gateway/index.js --config agentos.config.json
+```
+
+## agentos-sim 实测（2026-10-09）
+
+E2-a 信号量场景：**PASS**（16/16 成功；mock 在途峰值 4 = sem 设定值，排队生效；
+交互空闲档 P95 附加 193ms < 2000ms 判据）。跑法：
+
+```bash
+node WORKSPACE/agentos-sim/loadgen.mjs --run scenarios/E2a_semaphore.mjs \
+  --target http://127.0.0.1:9001 --gateway http://127.0.0.1:8391/deepseek-main \
+  --out reports/E2a-ts-report.json
+node WORKSPACE/agentos-sim/assert.mjs --exp E2-a --mock http://127.0.0.1:9001 \
+  --gateway http://127.0.0.1:8391/deepseek-main --report reports/E2a-ts-report.json
+```
+
+实测产物：`reports/E2a-ts-{report,verdict,gwstats}.json`。
+
+## 结构
+
+| 文件 | 内容（设计条款） |
+|---|---|
+| `src/types.ts` | 跨模块唯一接口契约（ambient declarations） |
+| `src/errors.ts` | 错误契约 8 码 → HTTP + X-AgentOS-Error 码头/指纹回声（§5.12/B5） |
+| `src/routes.ts` | alias 注册表 / 路径寻址 / apiKeyEnv 纪律（§5.1/B6、§14.2） |
+| `src/retry.ts` | Gate1 全语义决策 + Gate2 终态帧（§5.13/B7） |
+| `src/scheduler.ts` | 三队列 DRR / starve-aging / 自适应 deadline / watchdog / AIMD / 回声窗（§5.2/5.3/5.5） |
+| `src/proxy.ts` | forwardOnce / slot 内自旋重试 / SseTap / injectUsage 三守卫（§5.13/5.11/§6） |
+| `src/gateway.ts` | normalizeConfig / 单例二次探活 / 429 吸收循环 / fail-open / drain / admin（§5.4/5.9/12/13/14） |
+| `src/gateway/index.ts` | standalone CLI |
+| `src/index.ts` | dsh 插件壳：webServer 可选探测（`ctx.get('webServer')`，无服务得 undefined）+ `/agentos/status` 诊断路由 + effect 优雅停机 + §12.4 降级（`npm run shellcheck` 17 项） |
+
+## 与 legacy 版已声明的语义差异
+
+见 `docs/INTEGRATION.md` 集成清单与各文件头注释；要点：INTERNAL 归并 UPSTREAM_FAILED、
+parsePath 不可寻址抛 UnknownRouteError(404)、AuditLog.write 单参形态、identityOf 返回
+前缀键、`/scheduler/stats` 只读无鉴权（与 JS 版一致，写操作 /drain 才要 loopback+Bearer）。
+
+## 已知张力（记录在案）
+
+- ~~`proxy.forwardWithRetry` 对 429 也做 slot 内重试~~（0.2.2 已修复：429 立即返回
+  协调器走吸收/透传，与 `retry.ts`「429 一律 terminal」及 §5.13 对齐，smoke C3 口径
+  同步改回；此条销案留档）。
+- `forwardOnce` 的 signal 只标记 clientGone 不中断上游（§6 原子性），watchdog 由协调器
+  Promise.race 判 504 WATCHDOG。
+
+## 宿主差异备忘（实测 2026-10-11，0.2.1 修正）
+
+- **cordis 4 的 ctx 是代理：任何未进 `inject` 的属性访问——包括 `ctx.webServer !== undefined`
+  这类存在性探测——都直接抛 `cannot get property "webServer" without inject`**（0.2.0 在
+  Desktop 0.2.0-rc.2 实炸的根因之一，crash log `dist/index.js:71`）。可选依赖的唯一官方
+  姿势（知识库 `develop/framework/service.md` + `cordis-tutorial/03-services.md`）：
+  不进 inject，使用点 `ctx.get('webServer')`，无提供方时得 undefined。
+- **声明 `dsh.client` 就必须导出 `exports["./client"]` bundle**（知识库
+  `reference/subsystems/client-modules.md`），否则拖垮必需插件 client-modules、整个宿主
+  启动失败回落无插件模式（0.2.0 实炸根因之二）。本插件纯 host 侧，0.2.1 起不再声明。
+- Desktop 宿主**提供** webServer 服务（crash log 佐证：同 boot 内硬
+  `inject=['webServer','tools','systemPrompt']` 的 JS 版 dsh-plugin-agentos 激活成功、
+  未进 waiting 列表）；知识库 web-server.md「Electron 不使用本服务器」说的是 UI 装载
+  方式，不是服务不存在。
+- **与其它 AgentOS 实例不可同 profile 同时当 primary 挂载**：两个独立实例默认同端口
+  8391 且互认对方为 foreign（PLUGIN_ID 相同则不互认——单例探活按 PLUGIN_ID 识别自身），
+  后启动者按 §5.9 拒绝接管、降级 503。要多实例并存请改 `port`。
+- 宿主实际加载的 desktop profile 是 `~\.dsh\profiles\desktop`（`DeepSeek Harness.exe`
+  启动参数第三项），插件以 `file:WORKSPACE/plugins/...` + bundles 挂载。
+- **pnpm 对 `file:` 依赖不会自动刷新副本**：源码 rebuild 后需
+  `Remove-Item -Recurse -Force node_modules\dsh-plugin-agentos` 再 `pnpm install`。
+
+## 相关插件
+
+本插件是 DeepSeek Harness (dsh) 生态的 host 侧调度网关，与下列
+已发布插件均**无依赖关系、互不冲突、可同时挂载共存**：它们各自解决通知、开发知识、图片、
+表格、Windows 防坑与会话门控问题，而本插件专注于 LLM 请求的并发调度层。以下均为
+GitHub 用户 [Pasumao](https://github.com/Pasumao) 发布的 dsh 插件：
+
+- [dsh-notify](https://github.com/Pasumao/dsh-notify) — Windows 停机通知：agent 停止运行（完成/中止/出错/等待选择/会话关闭）时弹原生 toast，零依赖零构建。
+- [dsh-plugin-dev-kb](https://github.com/Pasumao/dsh-plugin-dev-kb) — 插件开发知识库：dsh 官方文档站完整 Markdown 镜像（中英双语）+ 仓库补充参考 + 全量搜索索引。
+- [dsh-plugin-image-tools](https://github.com/Pasumao/dsh-plugin-image-tools) — 图片三件套：ask_user_choice 图片选择卡 / show_images 回复内嵌图片 / save_received_images 收图存文件。
+- [dsh-plugin-table-zoom](https://github.com/Pasumao/dsh-plugin-table-zoom) — 表格浮窗：markdown 表格过长/过宽时弹出可拖拽、缩放、平移的浮窗完整查看，一键复制 Markdown。
+- [dsh-plugin-windows-guard](https://github.com/Pasumao/dsh-plugin-windows-guard) — Windows 防坑：编码/路径/进程防坑 skill + 乱码检测、危险命令拦截、编码诊断修复工具。
+- [dsh-plugin-context-trim](https://github.com/Pasumao/dsh-plugin-context-trim) — 会话注入门控：按会话取消/恢复插件贡献的 skill、tool、系统提示词段落，零依赖零配置。

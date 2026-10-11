@@ -1,0 +1,9 @@
+node_modules/
+dist/
+*.log
+.DS_Store
+gateway-token.txt
+scheduler.ndjson
+reports/E2A-verdict.json
+reports/E2a-stats.json
+reports/E2a-gwstats.json

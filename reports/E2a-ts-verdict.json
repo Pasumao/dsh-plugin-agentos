@@ -1,0 +1,56 @@
+{
+  "exp": "E2A",
+  "verdict": "PASS",
+  "checks": [
+    {
+      "name": "E2A.inflight_peak_le_sem",
+      "pass": true,
+      "actual": 4,
+      "expect": "≤ sem(4)",
+      "evidence": "mock 自报 inFlightPeak=4；网关 sem.current=—"
+    },
+    {
+      "name": "E2A.mock_429_zero",
+      "pass": true,
+      "actual": 0,
+      "expect": "== 0",
+      "evidence": "mock rej429 差值：并发域 0 / 速率域 0（网关应全部排队消化）"
+    },
+    {
+      "name": "E2A.all_succeeded",
+      "pass": true,
+      "actual": "16/16",
+      "expect": "ok == total 且 total ≥ 11",
+      "evidence": "429 分类请求 0（loadgen 辅证）"
+    },
+    {
+      "name": "E2A.interactive_idle_p95_lt_2s",
+      "pass": true,
+      "actual": "193ms",
+      "expect": "< 2000ms（有空闲容量时）",
+      "evidence": "样本 5 条，P50=144ms（§15.3 条件式承诺）"
+    },
+    {
+      "name": "E2A.evidence.saturated_interactive",
+      "pass": true,
+      "actual": "—",
+      "expect": "附证（不判定）",
+      "evidence": "满载档交互附加时延 = 2921ms（§15.3 满载档：应 ≈ 最长在途剩余，非缺陷）"
+    },
+    {
+      "name": "E2A.evidence.gateway_sem",
+      "pass": true,
+      "actual": "—",
+      "expect": "附证（不判定）",
+      "evidence": "网关 sem.current（断言时）= —；完整 stats 见 gwstats 快照"
+    },
+    {
+      "name": "E2A.evidence.service_expect",
+      "pass": true,
+      "actual": "—",
+      "expect": "附证（不判定）",
+      "evidence": "单请求预期服务时长 = 1275ms（附加时延 = 总时长 − 服务时长）"
+    }
+  ],
+  "fetchedAt": "2026-10-09T12:57:34.482Z"
+}

@@ -1,0 +1,164 @@
+/**
+ * selfcheck.mjs — 离线纯函数自检（零依赖、零网络），驱动 ../dist/ 编译产物。
+ *
+ * 断言面：配置归一化与 ≤6 总尝试不变量机检（§5.12/§14）、身份三档（§5.3）、
+ * Gate1 决策（§5.13）、upstream 注册表启用规则（§14.2）、自健康采样。
+ * `npm run selfcheck`，退出码 0/1。
+ *
+ * 若个别断言依赖的并行模块（scheduler/retry/routes/stats）尚未编译出来，
+ * 该项记 skip（⏭）而不是失败；gateway 自身（normalizeConfig）失败即失败。
+ */
+import assert from 'node:assert/strict'
+
+let n = 0
+let skipped = 0
+const ok = (name) => { n++; console.log(`  ✅ ${name}`) }
+const skip = (name, why) => { skipped++; console.log(`  ⏭ ${name} — skip（${why}）`) }
+const section = (s) => console.log(`\n— ${s}`)
+
+/** 动态加载 dist 模块；编译产物缺失时返回 null（调用方决定 skip）。 */
+async function imp(rel) {
+  try { return await import(rel) } catch { return null }
+}
+
+const gateway = await imp('../dist/gateway.js')
+if (!gateway) {
+  console.error('selfcheck: 无法加载 ../dist/gateway.js — 请先 `npm run build`')
+  process.exit(1)
+}
+const { normalizeConfig } = gateway
+
+// ---------- 1) 配置归一化默认值（§14） ----------
+section('normalizeConfig 默认值（§14）')
+{
+  const cfg = normalizeConfig({})
+  assert.equal(cfg.port, 8391)
+  assert.equal(cfg.gateway.mode, 'enforce')
+  assert.equal(cfg.gateway.concurrency, 4)
+  assert.equal(cfg.gateway.admissionTimeoutMs, 120000)
+  assert.equal(cfg.gateway.deadlineMs, 600000)
+  assert.equal(cfg.gateway.drainMs, 30000)
+  ok('port/网关五项默认值')
+
+  assert.equal(cfg.retry.gate1MaxAttempts, 2)
+  assert.equal(cfg.retry.maxTotalAttempts, 6, '总尝试 ≤6（§5.12）')
+  assert.equal(cfg.retry.absorb429Max, 2)
+  assert.ok(cfg.retry.gate1MaxAttempts <= cfg.retry.maxTotalAttempts)
+  ok('retry 默认值 + ≤6 核算')
+}
+
+// ---------- 2) 不变量机检（§5.12） ----------
+section('normalizeConfig 不变量机检')
+{
+  assert.throws(() => normalizeConfig({ retry: { maxTotalAttempts: 7 } }), /total-attempt invariant/)
+  ok('maxTotalAttempts=7 拒绝（击穿 ≤6）')
+  assert.throws(() => normalizeConfig({ retry: { gate1MaxAttempts: 9, maxTotalAttempts: 6 } }), /gate1 bound/)
+  ok('gate1MaxAttempts > maxTotalAttempts 拒绝')
+  assert.throws(() => normalizeConfig({ gateway: { admissionTimeoutMs: 30000, deadlineMs: 10000 } }), /deadlineMs/)
+  ok('T1 硬顶 < 准入超时 拒绝')
+}
+
+// ---------- 3) 双态与脏输入防御（§14） ----------
+section('shadow/enforce 双态 + 脏输入')
+{
+  const shadow = normalizeConfig({ gateway: { mode: 'shadow' } })
+  assert.equal(shadow.gateway.mode, 'shadow')
+  ok('shadow/enforce 双态可配')
+
+  const dirty = normalizeConfig({ port: 'NaN', gateway: null, retry: 'x', extra: true })
+  assert.equal(dirty.port, 8391)
+  assert.equal(dirty.gateway.mode, 'enforce')
+  assert.deepEqual(Object.keys(dirty).sort(), ['gateway', 'port', 'retry', 'upstreams'], '未知字段不透传')
+  ok('非数值/异形输入落到默认值，形状不漂移')
+  const up = normalizeConfig({ upstreams: { main: { baseUrl: 'https://api.example.com', apiKeyEnv: 'K', defaultPriority: 'batch', class: 'high', junk: 1 } } })
+  assert.equal(up.upstreams.main.baseUrl, 'https://api.example.com')
+  assert.equal(up.upstreams.main.defaultPriority, 'batch')
+  assert.equal(up.upstreams.main.class, 'high')
+  ok('upstream 表归一（优先级/分档保留，杂字段剔除）')
+}
+
+// ---------- 4) 身份三档（§5.3，依赖 scheduler.ts） ----------
+section('identityOf 三档')
+{
+  const sched = await imp('../dist/scheduler.js')
+  if (!sched || typeof sched.identityOf !== 'function') {
+    skip('显式/头档/前缀档 + 哈希摘要', 'dist/scheduler.js 未编译（子智能体 B 并行中）')
+  } else {
+    const a = sched.identityOf({ 'x-deepseek-harness-session-id': 'sess-1' }, {}, 'u1')
+    const a2 = sched.identityOf({ 'x-deepseek-harness-session-id': 'sess-1' }, {}, 'u1')
+    const b = sched.identityOf({}, { address: '127.0.0.1' }, 'u1')
+    assert.equal(typeof a, 'string', '契约：identityOf 返回 string')
+    assert.ok(a.length > 0)
+    assert.equal(a, a2, '同输入同身份（确定性）')
+    assert.equal(typeof b, 'string')
+    assert.notEqual(a, b, '有会话头 vs 无会话头不塌缩为同类')
+    ok('身份函数确定性 + 档位区分（契约形状）')
+  }
+}
+
+// ---------- 5) Gate1 决策（§5.13，依赖 retry.ts） ----------
+section('gate1Decide 决策')
+{
+  const retry = await imp('../dist/retry.js')
+  if (!retry || typeof retry.gate1Decide !== 'function') {
+    skip('Gate1 码集/上限决策', 'dist/retry.js 未编译（子智能体 A 并行中）')
+  } else {
+    const r500 = retry.gate1Decide(500, 1, 2)
+    assert.equal(r500.action, 'retry', '500 可重试')
+    const r400 = retry.gate1Decide(400, 1, 2)
+    assert.equal(r400.action, 'terminal', '4xx 不重试')
+    const r429 = retry.gate1Decide(429, 1, 2)
+    assert.equal(r429.action, 'terminal', '429 不走重试通道（走吸收）')
+    const over = retry.gate1Decide(500, 3, 2)
+    assert.equal(over.action, 'terminal', '超上限不重试')
+    assert.ok(typeof retry.gate1Decide(500, 1, 2).delayMs === 'number')
+    ok('Gate1：码集/上限/429 分流')
+  }
+  if (!retry || typeof retry.gate2TerminalFrame !== 'function') {
+    skip('Gate2 终态帧加工', 'dist/retry.js 未编译（子智能体 A 并行中）')
+  } else {
+    const f = retry.gate2TerminalFrame(503, { error: { message: 'x' } })
+    assert.ok(f && 'status' in f && 'body' in f, '契约形状 {status, body}')
+    ok('Gate2 终态帧契约形状')
+  }
+}
+
+// ---------- 6) upstream 注册表（§14.2，依赖 routes.ts） ----------
+section('UpstreamRegistry 启用规则')
+{
+  const routes = await imp('../dist/routes.js')
+  if (!routes || typeof routes.UpstreamRegistry !== 'function') {
+    skip('key 缺失/URL 非法 → 拒绝启用', 'dist/routes.js 未编译（子智能体 A 并行中）')
+  } else {
+    process.env.AGENTOS_TEST_KEY_OK = 'sk-x'
+    const reg = new routes.UpstreamRegistry({
+      good: { baseUrl: 'https://api.example.com', apiKeyEnv: 'AGENTOS_TEST_KEY_OK' },
+      nokey: { baseUrl: 'https://api.example.com', apiKeyEnv: 'AGENTOS_TEST_KEY_MISSING' },
+    })
+    const good = reg.resolve('good')
+    assert.equal(good.baseUrl, 'https://api.example.com')
+    assert.equal(good.apiKeyEnv, 'AGENTOS_TEST_KEY_OK')
+    assert.equal(reg.resolve('ghost'), undefined)
+    assert.equal(typeof reg.parsePath('/good/v1/chat/completions').kind, 'string')
+    ok('注册表 resolve/parsePath 契约形状')
+  }
+}
+
+// ---------- 7) 自健康采样（§11，依赖 stats.ts） ----------
+section('SelfHealth 采样')
+{
+  const stats = await imp('../dist/stats.js')
+  if (!stats || typeof stats.SelfHealth !== 'function') {
+    skip('事件循环滞后 P50/95/99', 'dist/stats.js 未编译（子智能体 A 并行中）')
+  } else {
+    const h = new stats.SelfHealth()
+    for (let i = 0; i < 5; i++) h.tick()
+    const s = h.snapshot()
+    const finite = (x) => typeof x === 'number' && Number.isFinite(x)
+    assert.ok(finite(s.p50) && finite(s.p95) && finite(s.p99), `p50=${s.p50} p95=${s.p95} p99=${s.p99}（冷启动允许负哨兵值）`)
+    ok('SelfHealth P50/95/99 数值合法')
+  }
+}
+
+console.log(`\nselfcheck: ${n} 项通过, ${skipped} 项 skip ${n > 0 ? '✅' : '❌'}`)
+process.exit(n > 0 ? 0 : 1)

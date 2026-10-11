@@ -1,0 +1,28 @@
+{
+  "port": 8391,
+  "upstreams": {
+    "deepseek-main": {
+      "baseUrl": "http://127.0.0.1:9001",
+      "apiKeyEnv": "DS_KEY",
+      "defaultPriority": "normal"
+    },
+    "deepseek-batch": {
+      "baseUrl": "http://127.0.0.1:9001",
+      "apiKeyEnv": "DS_KEY",
+      "defaultPriority": "batch",
+      "class": "batch"
+    }
+  },
+  "gateway": {
+    "mode": "enforce",
+    "concurrency": 4,
+    "admissionTimeoutMs": 10000,
+    "deadlineMs": 60000,
+    "drainMs": 5000
+  },
+  "retry": {
+    "gate1MaxAttempts": 3,
+    "maxTotalAttempts": 6,
+    "absorb429Max": 3
+  }
+}
