@@ -5,9 +5,42 @@
  * gateway/shell）之间的接口契约。任何跨模块签名改动必须先改这里。
  * 语义以本仓库 DESIGN.md（v2.3）为准；
  * 已退役的 legacy 实现（行为参照）发行史见 docs/CHANGELOG-legacy.md。
+ *
+ * 跨模块类型以 type-only import 引用（编译期 only，零运行时依赖）：
+ * CanonicalUsage/UsageVendor（B4 适配层）、GatewayEvents（进程内事件流）、
+ * CacheSnapshot/CacheUpstreamView（C10）、IdentitiesSnapshot（B3）。
  */
+import type { CanonicalUsage, UsageVendor } from './gateway/usage-adapter.js';
+import type { GatewayEvents } from './gateway/events.js';
+import type { CacheSnapshot, CacheUpstreamView } from './gateway/cache-telemetry.js';
+import type { IdentitiesSnapshot } from './gateway/identity-ledger.js';
 
 // ---------- 配置（设计书 §14 全表） ----------
+
+/** C10 缓存遥测 per-upstream 累计（§5.1 usage.upstreams.<id>，usage 事件驱动）。 */
+export interface UpstreamUsageTotals {
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  totalTokens: number;
+  requests: number;
+  usageAbsent: number;
+}
+
+/** §5.1 usage.recent 逐请求条目（≤32，新→旧）。 */
+export interface UsageRecentEntry {
+  t: number;
+  id: string;
+  upstream: string;
+  identityKey: string;
+  identityMode: string;
+  vendor: string;
+  input: number | null;
+  output: number | null;
+  cacheRead: number | null;
+  usagePresent: boolean;
+}
 
 export interface GatewayConfig {
   port: number;
@@ -41,6 +74,19 @@ export interface GatewayConfig {
     /** 总尝试 ≤6 是不变量，normalizeConfig 必须机检（§5.12） */
     maxTotalAttempts: number;
     absorb429Max: number;
+  };
+  /** C10 缓存遥测时序参数（telemetry-notes §5.4） */
+  cacheTelemetry: { bucketMs: number; bucketCount: number; dropRatio: number; minSamples: number };
+  /** §29.4-14 请求指纹去重窗口（首版仅非流式；只合并在途不缓存结果） */
+  dedup: { enabled: boolean; windowMs: number };
+  /** §29.4-13 容量探测（默认 off——boot 期外部副作用交运维显式开启） */
+  capacityProbe: {
+    enabled: boolean;
+    requests: number;
+    timeoutMs: number;
+    intervalMs: number;
+    model?: string;
+    chatPath?: string;
   };
   adminToken?: string;
   logDir?: string;
@@ -187,6 +233,21 @@ export interface SchedulableRequest {
   identity: string;
   priority: Priority;
   enqueueTs: number;
+  /** 请求 id（usage/admission 事件关联键；缺省事件载荷 id 为空串）。 */
+  id?: string;
+}
+
+/** release 携带的请求级遥测 meta（usage/left 事件数据源，telemetry-notes §2.2）。 */
+export interface ReleaseMeta {
+  id?: string;
+  identity?: string;
+  stream?: boolean;
+  /** canonical 归一 usage（tap/非流式旁路产物）。 */
+  usage?: CanonicalUsage | null;
+  usagePresent?: boolean;
+  vendor?: UsageVendor;
+  ttftMs?: number | null;
+  simCache?: 'HIT' | 'MISS' | null;
 }
 
 export interface SchedulerStats {
@@ -201,7 +262,19 @@ export interface SchedulerStats {
     bucket?: { rate: number; burst: number; tokens: number; starved: boolean };
     /** §5.5 AIMD 视图（P2 起挂载） */
     aimd?: { current: number; min: number; max: number; streak: number; medianMs: number | null; attributions: number };
+    /** §5.1 per-upstream usage 累计（本网关记账，usage 事件驱动） */
+    usage?: UpstreamUsageTotals;
+    /** C10 per-upstream 命中率视图（cacheTelemetry 注入后挂载） */
+    cache?: CacheUpstreamView;
   }>;
+  /** B3 身份台账段（identityLedger 注入后挂载；telemetry-notes §5.1） */
+  identities?: IdentitiesSnapshot;
+  /** 档位计数（入队口径，§5.3「档位全链路可见」） */
+  identityModes?: Record<string, number>;
+  /** §5.1 usage 段（per-upstream 累计 + 最近 ≤32 逐请求环，新→旧） */
+  usage?: { upstreams: Record<string, UpstreamUsageTotals>; recent: UsageRecentEntry[] };
+  /** C10 缓存遥测段（cacheTelemetry 注入后挂载） */
+  cache?: CacheSnapshot;
 }
 
 /** release 的结果信号（§5.7 反馈分类；缺省 'ok' 兼容旧调用）。 */
@@ -226,10 +299,15 @@ export declare class LlmScheduler {
     /** §5.5 AIMD 三通道（P2） */
     aimd?: { successStreak: number; latencyTargetMs: number | null; settlementMs: number };
   });
+  /** 进程内事件流（八事件，telemetry-notes §2.2；消费者由 gateway attach）。 */
+  readonly events: GatewayEvents;
   /** 获得执行名额；enforce 态排队，shadow 态直通 */
   acquire(upstream: string, req: SchedulableRequest): Promise<void>;
-  /** 原语结束；outcome 决定 §5.7/§5.5 反馈分类（缺省 'ok'） */
-  release(upstream: string, outcome?: ReleaseOutcome): void;
+  /**
+   * 原语结束；outcome 决定 §5.7/§5.5 反馈分类（缺省 'ok'）。meta 在场时
+   * 发 usage/left 事件并累计 §5.1 usage 段（每 ok 请求恰一条 usage 事件）。
+   */
+  release(upstream: string, outcome?: ReleaseOutcome, meta?: ReleaseMeta): void;
   /** Gate1 窗口内 429：归因（头优先）后并发域减 sem / 速率域罚令牌桶（§5.5） */
   absorb429(upstream: string, retryAfterMs: number | null, hint?: { headers?: Record<string, string>; bucketBottomed?: boolean }): void;
   /** §5.5 通道二采样（tap 的 ttfbMs；成功逻辑请求恰一条） */
@@ -258,6 +336,8 @@ export interface StartedGateway {
   port: number;
   mode: 'primary' | 'client';
   close(): Promise<void>;
+  /** 进程内事件流（primary 态暴露；client 模式复用既有网关时缺省）。 */
+  telemetry?: { events: GatewayEvents };
 }
 
 /** normalizeConfig：默认值合并（§14）+ 总尝试 ≤6 不变量机检 */

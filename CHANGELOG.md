@@ -1,5 +1,56 @@
 # Changelog
 
+## 0.6.0（遥测层 + P8 数据内核重建批次：改名事故丢失件的第一批重建）
+
+> 背景：2026-10-11 目录改名（dsh-plugin-agentos-ts → dsh-plugin-agentos）经 git-archive
+> 迁移丢失旧仓 .git 及 15 个提交，恢复批次（0.5.0）只重建了网关主线；设计文档标记
+> 「已落地」的遥测件与 P4–P8 内核实际不在树中（详见 DESIGN.md §29 勘误横幅）。本批按
+> 幸存契约（docs/telemetry-notes.md 全文 + DESIGN §29.4）重建第一批，三并行子智能体
+> （git worktree 隔离）+ 架构师接线；**回归 selfcheck 15 + smoke 29 + shellcheck 17 +
+> node:test 298 全绿**（新增 145 用例：p2b 45 / p8 59 / p2e 39 + 架构接线 e2e 2）。
+
+- **B4 usage 适配层（telemetry-notes §1，Agent A，58 断言）**：`src/gateway/usage-adapter.ts`
+  实装 matchUsage 四档识别（deepseek-flat > anthropic > openai-details > openai-plain，
+  扁平优先；DeepSeek input=miss 即 949=768+181 口径；OpenAI prompt 含 cached 取差；
+  不可识别 → null 计 usage_absent）+ mergeUsage 逐字段 MAX（§17 SUM 双记反例）。
+- **B3 身份台账（§3，Agent A，50 断言）**：`src/gateway/identity-ledger.ts`——
+  admission/status429/usage 三事件记账（到达口径含背压拒）、inFlight 平衡封底、
+  1024 lastSeen 驱逐、top-16、queuedProvider seam（scheduler 队列实时值注入）。
+- **C10 缓存遥测（§4/§8，Agent A，72+47 断言）**：`src/gateway/cache-telemetry.ts`——
+  BucketRing 30×10s 同槽跨期清零、token 加权三级命中率、样本判定不稀释、骤降
+  sticky-self-clearing（CACHE_DROP_ALERT）、cache_migrate per-pool total+32 环形+
+  池数 8 驱逐、CACHE_CHURN 滑窗去抖自恢复。
+- **P8 数据内核（§29.4-1/2/4，Agent B，59 用例 244 断言）**：`src/events.ts`
+  AgentosBus（7 频道/三态 pattern/512 重放环+since 补读/慢消费者隔离不反噬发布方）、
+  `src/budget.ts` BudgetManager（日/任务双限额、§17 权重 cacheRead 0.1/cacheWrite 1.25、
+  本地时区日切、flag/pause 上升沿恰一次、temp+rename 原子台账）、`src/reconcile.ts`
+  DeliveryLedger（commit/deliver/break 三事实 append-only ndjson、崩溃残余 stale、
+  per-upstream 对账报告、字段 id/t 对齐审计行可 join）。本批为独立内核（单测锁定），
+  壳层事件桥接随后续批次接线。
+- **去重窗口/容量探测/影子遥测（§29.4-14/§29.4-13/§9，Agent C，39 用例 163 断言）**：
+  `src/gateway/dedup.ts`（2s 指纹窗、stream 恒放行、settle/fail 结算、DEDUP_LEADER_GONE
+  不悬挂）、`src/gateway/capacity-probe.ts`（默认仅 GET /models 测 RTT，model+apiKey
+  在场才发最小 chat 探 TTFT；绝不 throw；RTT P50→sem 经验映射）、
+  `src/gateway/shadow-telemetry.ts`（fan-out 直方/前缀塌缩率/在途轨迹事件流重建 300 点/
+  loop tax 直通；enforce 恒空剖面；绝不 setInterval）。
+- **网关事件流 + 架构师接线**：`src/gateway/events.ts`（八事件类型映射 = P8 桥接契约 +
+  同步分发/订阅方隔离）；scheduler 注入事件流（admission queued/admitted/timeout/
+  backpressure/left + circuit 三态 diff + usage 恰一条/ok），release 增 ReleaseMeta
+  （SchedulableRequest.id）；proxy SseTap offerUsage/canonical/vendor/simCache + 非流式
+  2xx usage 旁路 + x-sim-cache 捕获；stats.ts AuditLog.followEvents（USAGE/CIRCUIT/
+  CACHE_DROP_ALERT/CACHE_MIGRATE/CACHE_CHURN 行种，构造期直连消除首请求前盲窗）；
+  gateway.ts 组装面：遥测消费者 attach + /scheduler/stats 顶层
+  identities/identityModes/usage/cache/dedupHits/probes 段 + per-upstream .usage/.cache
+  视图 + **去重窗口接入 runScheduled**（指纹=路由后成员+体哈希；leader 终态回放给
+  follower，未结算 follower 最多等 admissionTimeoutMs 后自转发 fail-open）+ status429
+  两态事件 + 容量探测 fire-and-forget（默认 off，只落 probes 视图+PROBE 审计行）+
+  normalizeConfig 新增 cacheTelemetry/dedup/capacityProbe 三组键（selfcheck 键集机检同步）。
+  **行为变更一处：smoke 场景 A 请求体逐条唯一化**（同体并发请求现被去重合并——特性语义，
+  6 条同体请求只打上游 1 次）。
+- **杂项**：`.gitattributes`（eol=lf）；dist/ 摘出版本库（.gitignore 自始排除，desktop
+  file: 挂载消费磁盘态）；DESIGN.md §29/设计说明.md 加「改名事故丢失勘误」横幅；
+  VERSION 0.4.2 → 0.6.0（health 端点）。
+
 ## 0.5.0（deferred 补齐批次：多 key 轮转 + work-steal 真实改派 + per-upstream 覆盖 + 多池持久化）
 
 三并行子智能体（git worktree 隔离）+ 架构师接线，v0.4.0 批次遗留清单全部落地：

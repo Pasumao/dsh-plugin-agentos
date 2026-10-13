@@ -27,6 +27,8 @@
 import http from 'node:http';
 import https from 'node:https';
 import type { ForwardOnceArgs, ForwardResult } from './types.js';
+import { matchUsage, mergeUsage } from './gateway/usage-adapter.js';
+import type { CanonicalUsage, UsageVendor } from './gateway/usage-adapter.js';
 
 const HOP_BY_HOP = new Set([
   'connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization',
@@ -68,10 +70,29 @@ export class SseTap {
   usage: unknown = null;
   finishReason: unknown = null;
   bytes = 0;
+  /** B4 canonical 归一 usage（逐帧 mergeUsage MAX 合并；不可识别恒 null）。 */
+  canonical: CanonicalUsage | null = null;
+  /** 最近一次可识别帧的 vendor（'unknown' = 尚无）。 */
+  vendor: UsageVendor = 'unknown';
+  /** mock 旁路头 x-sim-cache（C10 数据源之二；真实上游恒 null）。 */
+  simCache: 'HIT' | 'MISS' | null = null;
   private buf = '';
   private firstByteAt: number | null = null;
   private readonly startAt = Date.now();
   private pending = '';
+
+  /**
+   * B4 旁路喂入（telemetry-notes §1.3）：原样存 usage 向后兼容 + MAX 归一存
+   * canonical。解析失败/不可识别 → canonical 不动（§5.11-3 可告警不崩溃）。
+   */
+  offerUsage(raw: unknown): void {
+    if (raw === null || raw === undefined) return;
+    const m = matchUsage(raw);
+    if (m === null) return;
+    this.usage = raw;
+    this.canonical = mergeUsage(this.canonical, m.usage);
+    if (m.vendor !== 'unknown') this.vendor = m.vendor;
+  }
 
   push(chunk: Buffer | string): void {
     if (this.firstByteAt === null) this.firstByteAt = Date.now();
@@ -95,8 +116,10 @@ export class SseTap {
     try { obj = JSON.parse(payload); } catch { return; }
     if (typeof obj !== 'object' || obj === null) return;
     const rec = obj as Record<string, unknown>;
-    // usage 嗅探：末 chunk / 空 choices chunk 两形态都取（后到覆盖先前的 null）。
+    // usage 嗅探：末 chunk / 空 choices chunk 两形态都取（后到覆盖先前的 null）；
+    // 同帧喂 B4 适配层（原样 + canonical MAX 归一）。
     if (this.usage === null || rec['usage']) this.usage = rec['usage'] ?? this.usage;
+    if (rec['usage'] !== undefined && rec['usage'] !== null) this.offerUsage(rec['usage']);
     const choices = rec['choices'];
     if (Array.isArray(choices) && choices.length > 0) {
       const c0 = choices[0];
@@ -125,6 +148,13 @@ export interface ForwardResultDetail extends ForwardResult {
   serviceMs?: number;
   isSse?: boolean;
   tap?: SseTap;
+  /** B4 非流式 canonical usage（2xx JSON 体 usage 字段适配产物；流式在 tap.canonical）。 */
+  canonical?: CanonicalUsage | null;
+  /** 上游是否交付了可识别 usage（§5.11-3：不可识别计 false）。 */
+  usagePresent?: boolean;
+  vendor?: UsageVendor;
+  /** mock 旁路头 x-sim-cache（流式同tap.simCache；真实上游恒 null）。 */
+  simCache?: 'HIT' | 'MISS' | null;
 }
 
 /**
@@ -207,6 +237,11 @@ export function forwardOnce(args: ForwardOnceArgs): Promise<ForwardResult> {
         const raStr = Array.isArray(raHeader) ? (raHeader[0] ?? null) : raHeader;
         const contentType = upRes.headers['content-type'];
         const isSse = /text\/event-stream/i.test(String(contentType ?? ''));
+        // mock 旁路头（C10 数据源之二）：流式记到 tap；非流式随 detail 交付。
+        const scRaw = upRes.headers['x-sim-cache'];
+        const sc0 = Array.isArray(scRaw) ? (scRaw[0] ?? null) : scRaw;
+        const simCache = sc0 === 'HIT' || sc0 === 'MISS' ? sc0 : null;
+        if (isSse) tap.simCache = simCache;
 
         upRes.on('data', (c: Buffer) => {
           chunks.push(c);
@@ -216,6 +251,22 @@ export function forwardOnce(args: ForwardOnceArgs): Promise<ForwardResult> {
         });
         upRes.on('end', () => {
           const bodyBuffer = Buffer.concat(chunks);
+          // B4 非流式旁路（telemetry-notes §1.3）：2xx JSON 体 usage 字段适配；
+          // 解析失败不影响转发（§5.11-3 旁路纪律）。
+          let canonical: CanonicalUsage | null = null;
+          let vendor: UsageVendor = 'unknown';
+          if (!isSse && status >= 200 && status < 300) {
+            try {
+              const parsed = JSON.parse(bodyBuffer.toString('utf8')) as { usage?: unknown } | null;
+              if (parsed !== null && typeof parsed === 'object') {
+                const m = matchUsage(parsed.usage);
+                if (m !== null) {
+                  canonical = m.usage;
+                  vendor = m.vendor;
+                }
+              }
+            } catch { /* 旁路解析绝不影响转发 */ }
+          }
           const detail: ForwardResultDetail = {
             status,
             headers: flattenHeaders(upRes.headers),
@@ -227,6 +278,10 @@ export function forwardOnce(args: ForwardOnceArgs): Promise<ForwardResult> {
             // 5xx 与 ≥600 异常码 → Gate1 可重试；4xx 透传；2xx/3xx ok。
             retryable: status >= 500,
             killed,
+            canonical,
+            usagePresent: canonical !== null,
+            vendor,
+            simCache,
           };
           finish(detail);
         });

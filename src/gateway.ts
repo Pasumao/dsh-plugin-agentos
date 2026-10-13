@@ -21,7 +21,7 @@ import { createServer } from 'node:http'
 import type { IncomingMessage, Server, ServerResponse } from 'node:http'
 import { request as httpRequest } from 'node:http'
 import { request as httpsRequest } from 'node:https'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type {
@@ -29,11 +29,12 @@ import type {
   ErrorFrame,
   GatewayConfig,
   Priority,
+  ReleaseMeta,
   StartedGateway,
   UpstreamConfig,
 } from './types.js'
 
-export const VERSION = '0.4.2'
+export const VERSION = '0.6.0'
 // 常量单一事实来源 = routes.ts（避免各模块自持副本漂移——0.2.1 前 routes.ts
 // 的 PLUGIN_ID 曾停留旧插件名 'dsh-plugin-agentos'）。再导出维持 gateway 模块
 // 对外面（shell index.ts / CLI / selfcheck·smoke 从 gateway.js 取）。
@@ -79,6 +80,19 @@ function upstreamPathOf(upstream: UpstreamConfig, rest: string): string {
 function intOr(v: unknown, fallback: number, min = 1): number {
   const n = typeof v === 'number' && Number.isFinite(v) ? Math.floor(v) : fallback
   return n < min ? Math.max(fallback, min) : n
+}
+
+/** identityOf 键前缀 → 事件档位枚举（telemetry-notes §2.2；rt: 兜底）。 */
+function identityModeOf(k: string): 'ext' | 'hdr' | 'pfx' | 'rt' {
+  return k.startsWith('ext:') ? 'ext' : k.startsWith('hdr:') ? 'hdr' : k.startsWith('pfx:') ? 'pfx' : 'rt'
+}
+
+/** 中位数（PROBE 审计行用；空数组 null）。 */
+function medianOf(xs: number[]): number | null {
+  if (xs.length === 0) return null
+  const s = [...xs].sort((a, b) => a - b)
+  const mid = Math.floor(s.length / 2)
+  return s.length % 2 === 1 ? (s[mid] ?? 0) : Math.round(((s[mid - 1] ?? 0) + (s[mid] ?? 0)) / 2)
 }
 
 /**
@@ -224,6 +238,39 @@ export function normalizeConfig(partial: unknown): GatewayConfig {
       maxTotalAttempts: intOr(r['maxTotalAttempts'], 6),
       absorb429Max: intOr(r['absorb429Max'], 2, 0),
     },
+    // ---- C10 缓存遥测时序参数（telemetry-notes §5.4）----
+    cacheTelemetry: (() => {
+      const c = isObj(raw['cacheTelemetry']) ? raw['cacheTelemetry'] : {}
+      const dr = c['dropRatio']
+      return {
+        bucketMs: intOr(c['bucketMs'], 10_000),
+        bucketCount: intOr(c['bucketCount'], 30),
+        dropRatio: typeof dr === 'number' && Number.isFinite(dr) && dr > 0 && dr < 1 ? dr : 0.5,
+        minSamples: intOr(c['minSamples'], 8, 0),
+      }
+    })(),
+    // ---- §29.4-14 请求指纹去重窗口（默认 on；首版仅非流式）----
+    dedup: (() => {
+      const d = isObj(raw['dedup']) ? raw['dedup'] : {}
+      const wm = d['windowMs']
+      return {
+        enabled: d['enabled'] !== false,
+        windowMs: typeof wm === 'number' && Number.isFinite(wm) && wm >= 0 ? Math.floor(wm) : 2_000,
+      }
+    })(),
+    // ---- §29.4-13 容量探测（默认 off——boot 期外部副作用交运维显式开启）----
+    capacityProbe: (() => {
+      const c = isObj(raw['capacityProbe']) ? raw['capacityProbe'] : {}
+      const out: GatewayConfig['capacityProbe'] = {
+        enabled: c['enabled'] === true,
+        requests: intOr(c['requests'], 2),
+        timeoutMs: intOr(c['timeoutMs'], 5_000),
+        intervalMs: intOr(c['intervalMs'], 200, 0),
+      }
+      if (typeof c['model'] === 'string' && c['model'] !== '') out.model = c['model']
+      if (typeof c['chatPath'] === 'string' && c['chatPath'] !== '') out.chatPath = c['chatPath']
+      return out
+    })(),
   }
   const adminToken = raw['adminToken']
   if (typeof adminToken === 'string' && adminToken !== '') cfg.adminToken = adminToken
@@ -285,13 +332,14 @@ const delayUnref = (ms: number) => new Promise<void>((r) => {
  * 0.2.1 前误传 upstream alias 作前缀——同 upstream 全部匿名请求塌缩为同一身份，
  * per-identity DRR 公平与回声提级全部失真。
  */
-function parseBodyMessages(body: Buffer): { messages: unknown; prefix: string } {
+function parseBodyMessages(body: Buffer): { messages: unknown; prefix: string; stream: boolean } {
   try {
     const parsed: unknown = JSON.parse(body.toString('utf8'))
-    const messages = (parsed as { messages?: unknown } | null)?.messages ?? null
-    return { messages, prefix: JSON.stringify(messages ?? '').slice(0, 512) }
+    const rec = parsed as { messages?: unknown; stream?: unknown } | null
+    const messages = rec?.messages ?? null
+    return { messages, prefix: JSON.stringify(messages ?? '').slice(0, 512), stream: rec?.stream === true }
   } catch {
-    return { messages: null, prefix: '' }
+    return { messages: null, prefix: '', stream: false }
   }
 }
 
@@ -474,6 +522,11 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
   const statsMod = await import('./stats.js')
   const poolMod = await import('./pool.js')
   const keysMod = await import('./keys.js')
+  const ledgerMod = await import('./gateway/identity-ledger.js')
+  const cacheMod = await import('./gateway/cache-telemetry.js')
+  const shadowMod = await import('./gateway/shadow-telemetry.js')
+  const dedupMod = await import('./gateway/dedup.js')
+  const probeMod = await import('./gateway/capacity-probe.js')
 
   // §14 per-upstream RPM 覆盖：仅在 upstream 显式给出 rpm/rpmBurst 时逐池解析
   //（未列出的 upstream 回退全局 rpm/rpmBurst，§14）
@@ -489,6 +542,14 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
       )
     }
   }
+  // ---- 遥测消费者构造（B3/C10；先于 scheduler——statsSnapshot 组装需要引用）----
+  const identityLedger = new ledgerMod.IdentityLedger()
+  const cacheTelemetry = new cacheMod.CacheTelemetry({
+    bucketMs: cfg.cacheTelemetry.bucketMs,
+    bucketCount: cfg.cacheTelemetry.bucketCount,
+    dropRatio: cfg.cacheTelemetry.dropRatio,
+    minSamples: cfg.cacheTelemetry.minSamples,
+  })
   const scheduler = new schedulerMod.LlmScheduler(Object.keys(cfg.upstreams), cfg.gateway.concurrency, {
     mode: cfg.gateway.mode,
     admissionTimeoutMs: cfg.gateway.admissionTimeoutMs,
@@ -497,6 +558,8 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
     rpmBurst: cfg.rpmBurst,
     circuit: cfg.circuit,
     aimd: cfg.aimd,
+    identityLedger,
+    cacheTelemetry,
     ...(Object.keys(perUpstreamRpm).length > 0 ? { perUpstreamRpm } : {}),
   })
   const audit = new statsMod.AuditLog(cfg.logDir)
@@ -505,6 +568,25 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
   // 恒为负，自健康数据全成噪声（0.2.1 校对发现）。intervalMs 与外部拍频一致。
   const health = new statsMod.SelfHealth({ autoStart: false, intervalMs: AUDIT_TIMER_MS })
   const healthTimer = setInterval(() => { try { health.tick() } catch { /* 忽略 */ } }, AUDIT_TIMER_MS)
+
+  // ---- 遥测接线（telemetry-notes §2.3 拓扑 + §6.2 直连）----
+  identityLedger.attach(scheduler.events)
+  cacheTelemetry.attach(scheduler.events)
+  // A2 影子遥测：仅 shadow 态挂载（enforce 恒 null 零开销，§9.2）；loop tax 引用
+  // SelfHealth 的 P95（§29.3-C9 直通，不重造采样）。
+  const shadowTelemetry = cfg.gateway.mode === 'shadow'
+    ? new shadowMod.ShadowTelemetry({ shadow: true, loopLagSource: () => health.snapshot().p95 })
+    : null
+  shadowTelemetry?.attach(scheduler.events)
+  // §6.2：审计直连挪到构造期——消除「首个管理面请求前无审计行」窗口。
+  audit.followEvents(scheduler.events)
+  // §29.4-14 去重窗口（非流式在途合并）；dedup 事件经 scheduler.events 出（指纹合并遥测）。
+  const dedup = cfg.dedup.enabled
+    ? new dedupMod.DedupWindow({ windowMs: cfg.dedup.windowMs, events: scheduler.events })
+    : null
+  let dedupMerged = 0
+  /** §29.4-13 容量探测结果（/scheduler/stats 顶层 probes 视图）。 */
+  const probeResults = new Map<string, import('./gateway/capacity-probe.js').ProbeResult>()
 
   // ---- §29.4-15 多 key 故障轮转（KeyPool）+ 有效并发 ≤ 可用 key 数（sem 上限）----
   // key 值经 keyEntriesOf 在网关启动时一次性解析（env 变化需重启；§14.2 语义）。
@@ -638,6 +720,7 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
     closed = true
     clearInterval(healthTimer)
     try { health.dispose() } catch { /* autoStart=false 时无内部定时器，防御性 */ }
+    try { shadowTelemetry?.dispose() } catch { /* 忽略 */ }
     await drain()
     await audit.dispose().catch(() => { /* 尽力而为 */ })
     await poolMgr.dispose().catch(() => { /* 绑定表 flush 尽力而为 */ })
@@ -678,12 +761,20 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
     if (pathname === '/scheduler/stats') {
       // 只读遥测端点：无鉴权（与 JS 版 gateway.js 行为一致；agentos-sim probe/assert 直接拉取）。
       // 写操作（/drain）才要求 loopback + Bearer（§12.3-7）。
+      const snap = scheduler.statsSnapshot()
       writeJson(res, 200, {
-        scheduler: scheduler.statsSnapshot(),
+        scheduler: snap,
         self: health.snapshot(),
         inFlight,
         affinity: poolEntries.length > 0 ? poolMgr.affinityView() : undefined,
         keys: keysView(),
+        dedupHits: dedupMerged,
+        // §5.1 顶层段（与 snap 内同源；消费方按 telemetry-notes 顶层字段直读）
+        identities: snap.identities,
+        identityModes: snap.identityModes,
+        usage: snap.usage,
+        cache: snap.cache,
+        probes: Object.fromEntries(probeResults),
       })
       return
     }
@@ -732,6 +823,8 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
 
     const body = await readRawBody(req)
     const parsed = parseBodyMessages(body)
+    /** 请求 id（usage/admission/status429 事件关联键；审计行形状不变）。 */
+    const requestId = randomUUID()
 
     // ---- P2.5 池路由（§5.8.3）：resolve 先于身份合成；迁移事件落审计 ----
     let effectiveAlias = alias
@@ -822,12 +915,13 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
       borrowedPool = null
       try { poolMgr.releaseBorrow(pool) } catch { /* 额度记账尽力而为 */ }
     }
-    const drop = (outcome: 'ok' | 'timeout-kill' | 'upstream-5xx' | 'gate2-broken' | 'rate-limited' = 'ok') => {
+    const drop = (outcome: 'ok' | 'timeout-kill' | 'upstream-5xx' | 'gate2-broken' | 'rate-limited' = 'ok', extra?: Omit<ReleaseMeta, 'id' | 'identity'>) => {
       if (!slotHeld) return
       slotHeld = false
       inFlight--
       returnBorrow() // §5.8.2/§5.8.3：借用离场即还（与槽位释放独立，先还额度再放槽）
-      try { scheduler.release(effectiveAlias, outcome) } catch { /* 忽略 */ }
+      // id/identity 恒携带（left 事件与 admitted 对账平衡的必要条件，§3 inFlight）。
+      try { scheduler.release(effectiveAlias, outcome, { id: requestId, identity, ...(extra ?? {}) }) } catch { /* 忽略 */ }
     }
     /** 契约错误码 → §5.7 反馈分类（429 不经此路；PRIMITIVE_BROKEN 视 Gate2 断裂）。 */
     const outcomeOfCode = (code: string): 'ok' | 'timeout-kill' | 'upstream-5xx' | 'gate2-broken' | 'rate-limited' =>
@@ -869,6 +963,38 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
       priority = decision.priorityAfter
       escalated = true
       return true
+    }
+
+    // ---- §29.4-14 去重窗口（首版仅非流式；只合并在途，不缓存结果）----
+    // 指纹 = 路由后成员 id + 请求体字节摘要（池分支 resolve 先于去重，§5.8.3）。
+    // leader 走正常管线，终态回放响应体给 follower；leader 未结算（错误帧/
+    // watchdog/429 透传/drain）→ follower 最多等 admissionTimeoutMs 后自转发
+    // （fail-open，绝不悬挂；指纹由窗口自身惰性过期清理）。
+    let dedupLeader: { settle(result?: unknown): void; fail(err?: unknown): void } | null = null
+    if (dedup !== null && !parsed.stream) {
+      const fp = createHash('sha256').update(effectiveAlias).update('\u0000').update(body).digest('hex')
+      const verdict = dedup.admit(fp, parsed.stream)
+      if (verdict.leader) {
+        dedupLeader = verdict
+      } else {
+        dedupMerged++
+        const shared = await Promise.race([
+          verdict.result.then((v) => ({ kind: 'shared' as const, v })),
+          delayUnref(cfg.gateway.admissionTimeoutMs).then(() => ({ kind: 'slow-leader' as const })),
+        ]).catch(() => ({ kind: 'slow-leader' as const }))
+        if (shared.kind === 'shared' && isObj(shared.v) && typeof (shared.v as { status?: unknown }).status === 'number') {
+          const sv = shared.v as { status: number; headers: Record<string, string>; body: Buffer }
+          if (!clientGone) {
+            const oh: Record<string, string> = { ...sv.headers }
+            if (!Object.keys(oh).some((k) => k.toLowerCase() === 'content-type')) oh['content-type'] = 'application/json'
+            res.writeHead(sv.status, oh)
+            res.end(sv.body)
+          }
+          audit.write({ event: 'REQUEST', outcome: 'dedup-follower', upstream: effectiveAlias, identity, status: sv.status })
+          return
+        }
+        audit.write({ event: 'DEDUP_FALLBACK', upstream: effectiveAlias, identity })
+      }
     }
 
     // 429 吸收循环（§5.12/§5.13）：吸收 ≤absorb429Max 次，超出透传。
@@ -1008,6 +1134,11 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
             : parseRetryAfterMs(r.headers)
           if (attempts429 < cfg.retry.absorb429Max) {
             attempts429++
+            scheduler.events.emit('status429', {
+              id: requestId, upstream: effectiveAlias, action: 'absorbed',
+              domain: 'unclassified', attempt: attempts429, retryAfterMs,
+              identityKey: identity, identityMode: identityModeOf(identity),
+            })
             try {
               scheduler.absorb429(effectiveAlias, retryAfterMs, {
                 headers: r.headers,
@@ -1018,6 +1149,11 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
             audit.write({ event: '429_ABSORB', upstream: effectiveAlias, attempt: attempts429, retryAfterMs: retryAfterMs ?? null })
             continue // 吸收：退回队首重排队
           }
+          scheduler.events.emit('status429', {
+            id: requestId, upstream: effectiveAlias, action: 'passthrough',
+            attempt: attempts429, retryAfterMs,
+            identityKey: identity, identityMode: identityModeOf(identity),
+          })
           drop('rate-limited')
           const headers: Record<string, string> = { 'content-type': 'application/json' }
           if (retryAfterMs !== null) headers['retry-after'] = String(Math.max(1, Math.ceil(retryAfterMs / 1000)))
@@ -1038,7 +1174,18 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
         scheduler.reportLatency(effectiveAlias, fwdDetail.isSse === true
           ? { ttftMs: fwdDetail.tap?.ttfbMs ?? null, streaming: true }
           : { ttftMs: typeof fwdDetail.serviceMs === 'number' ? fwdDetail.serviceMs : null, streaming: false })
-        drop(r.status >= 500 ? 'upstream-5xx' : r.status >= 400 ? 'rate-limited' : 'ok')
+        // usage meta（telemetry-notes §2.2）：usage 事件 = 每 ok 请求恰一条；
+        // ttftMs 与 reportLatency 同源（tap.ttfbMs ?? serviceMs）。
+        drop(r.status >= 500 ? 'upstream-5xx' : r.status >= 400 ? 'rate-limited' : 'ok', {
+          stream: fwdDetail.isSse === true,
+          usage: fwdDetail.canonical ?? null,
+          usagePresent: fwdDetail.usagePresent === true,
+          vendor: fwdDetail.vendor ?? 'unknown',
+          ttftMs: fwdDetail.isSse === true
+            ? (fwdDetail.tap?.ttfbMs ?? null)
+            : (typeof fwdDetail.serviceMs === 'number' ? fwdDetail.serviceMs : null),
+          simCache: fwdDetail.simCache ?? null,
+        })
         if (clientGone) { audit.write({ event: 'REQUEST', outcome: 'client-gone', upstream: effectiveAlias }); return }
         const outHeaders: Record<string, string> = { ...r.headers }
         if (!Object.keys(outHeaders).some((k) => k.toLowerCase() === 'content-type')) {
@@ -1046,6 +1193,12 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
         }
         res.writeHead(r.status, outHeaders)
         res.end(r.body)
+        // §29.4-14：leader 终态回放（2xx/3xx/4xx 确定性响应；429 透传/watchdog/
+        // 错误帧路径不经过此处，follower 走 fail-open 自转发）。
+        if (dedupLeader !== null) {
+          dedupLeader.settle({ status: r.status, headers: r.headers, body: r.body })
+          dedupLeader = null
+        }
         audit.write({ event: 'REQUEST', outcome: 'ok', upstream: effectiveAlias, status: r.status, identity, bytes: r.body.length })
         return
       } catch (e) {
@@ -1130,9 +1283,39 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
   const actualPort = typeof address === 'object' && address !== null ? address.port : cfg.port
   audit.write({ event: 'listening', port: actualPort, mode: cfg.gateway.mode })
 
+  // ---- §29.4-13 容量探测（默认 off；boot 期外部副作用交运维显式开启）----
+  // fire-and-forget：绝不阻塞就绪、绝不 throw（探测失败回退经验初值，§29.4-13）。
+  // 本批只落 probes 视图 + PROBE 审计行，不回写 AIMD 初始 sem（应用策略随 E15 校准）。
+  if (cfg.capacityProbe.enabled) {
+    void (async () => {
+      for (const [alias, u] of Object.entries(cfg.upstreams)) {
+        const key = apiKeyOf(u) ?? ''
+        const result = await probeMod.probeCapacity({
+          baseUrl: u.baseUrl,
+          requests: cfg.capacityProbe.requests,
+          timeoutMs: cfg.capacityProbe.timeoutMs,
+          intervalMs: cfg.capacityProbe.intervalMs,
+          ...(key !== '' ? { apiKey: key } : {}),
+          ...(cfg.capacityProbe.model !== undefined ? { model: cfg.capacityProbe.model } : {}),
+          ...(cfg.capacityProbe.chatPath !== undefined ? { chatPath: cfg.capacityProbe.chatPath } : {}),
+        })
+        probeResults.set(alias, result)
+        audit.write({
+          event: 'PROBE', upstream: alias, ok: result.ok,
+          rttP50Ms: medianOf(result.rttMs),
+          ttftP50Ms: result.ttftMs !== null ? medianOf(result.ttftMs) : null,
+          suggestedSem: result.suggestedSem,
+          error: result.error ?? null,
+        })
+        if (cfg.capacityProbe.intervalMs > 0) await delay(cfg.capacityProbe.intervalMs)
+      }
+    })().catch(() => { /* 探测绝不反噬启动 */ })
+  }
+
   return {
     port: actualPort,
     mode: 'primary',
     close: disposeAll,
+    telemetry: { events: scheduler.events },
   }
 }

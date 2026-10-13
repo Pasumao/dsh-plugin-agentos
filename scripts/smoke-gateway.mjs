@@ -124,7 +124,10 @@ try {
     const mock = await makeMock({})
     const { gw } = await makeGateway(mock)
     cleanup.push(() => mock.server.close(), () => gw.close())
-    const rs = await Promise.all(Array.from({ length: 6 }, () => postChat(gw.port)))
+    // 0.6.0 起去重窗口默认 on（§29.4-14）：同指纹非流式在途请求会被合并——
+    // 场景 A 验证的是排队准入（fanout 6 × capacity 2），请求体逐条唯一化。
+    const rs = await Promise.all(Array.from({ length: 6 }, (_, i) =>
+      postChat(gw.port, JSON.stringify({ model: 'mock-chat', stream: false, messages: [{ role: 'user', content: `hi-${i}` }] }))))
     check('A1 全部 200', rs.every((r) => r.status === 200), `statuses=${rs.map((r) => r.status).join(',')}`)
     const bodies = await Promise.all(rs.map((r) => r.json()))
     check('A2 响应体完整', bodies.every((b) => b?.choices?.[0]?.message?.content === 'ok'))

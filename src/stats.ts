@@ -16,6 +16,7 @@
  */
 import { appendFile, mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
+import type { GatewayEvents } from './gateway/events.js';
 
 /** 审计计数（/scheduler/self 快速查看；dropped/writeErrors 可见即纪律）。 */
 export interface AuditStats {
@@ -49,6 +50,8 @@ export class AuditLog {
   private readonly buf: string[] = [];
   private readonly maxBuffered: number;
   private readonly recentMax: number;
+  /** followEvents 幂等登记（同一事件流只跟一次）。 */
+  private readonly followed = new Set<GatewayEvents>();
   private flushing = false;
   private dirEnsured = false;
   private timer: NodeJS.Timeout | undefined;
@@ -115,6 +118,48 @@ export class AuditLog {
       this.timer = undefined;
     }
     await this.flush();
+  }
+
+  /**
+   * 跟随网关事件流落审计行（telemetry-notes §2.3 订阅拓扑 + §5.3/§8 行种表）：
+   * usage→USAGE、circuit→CIRCUIT、cache(alert)→CACHE_DROP_ALERT、
+   * cache_migrate→CACHE_MIGRATE、cache_churn→CACHE_CHURN。字段只含哈希身份键/
+   * upstream id/数字（§14.2 隐私纪律）。createGateway 构造期挂载（§6.2：消除
+   * 「首个管理面请求前无审计行」窗口）。幂等：同一事件流重复 follow 只登记一次。
+   */
+  followEvents(events: GatewayEvents): void {
+    if (this.followed.has(events)) return;
+    this.followed.add(events);
+    events.on('usage', (u) => {
+      this.write({
+        event: 'USAGE', id: u.id, upstream: u.upstream,
+        identityKey: u.identityKey, identityMode: u.identityMode, stream: u.stream,
+        vendor: u.vendor, usagePresent: u.usagePresent,
+        input: u.usage?.input ?? null, output: u.usage?.output ?? null,
+        cacheRead: u.usage?.cacheRead ?? null, cacheWrite: u.usage?.cacheWrite ?? null,
+        total: u.usage?.total ?? null, ttftMs: u.ttftMs, simCache: u.simCache,
+      });
+    });
+    events.on('circuit', (c) => {
+      this.write({ event: 'CIRCUIT', upstream: c.upstream, from: c.from, to: c.to, why: c.why });
+    });
+    events.on('cache', (c) => {
+      if (c.kind === 'alert') {
+        this.write({
+          event: 'CACHE_DROP_ALERT', upstream: c.upstream, dropRatio: c.dropRatio,
+          baselineRate: c.baselineRate, recentRate: c.recentRate, samples: c.samples, detail: c.detail,
+        });
+      }
+    });
+    events.on('cache_migrate', (m) => {
+      this.write({ event: 'CACHE_MIGRATE', pool: m.pool, key8: m.key8, from: m.from, to: m.to, why: m.why });
+    });
+    events.on('cache_churn', (c) => {
+      this.write({
+        event: 'CACHE_CHURN', pool: c.pool, windowCount: c.windowCount,
+        threshold: c.threshold, windowMs: c.windowMs, count: c.count, detail: c.detail,
+      });
+    });
   }
 }
 

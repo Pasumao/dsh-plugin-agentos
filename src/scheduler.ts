@@ -29,6 +29,7 @@ import { GatewayError } from './errors.js';
 import { CircuitBreaker } from './circuit.js';
 import { TokenBucket } from './tokenbucket.js';
 import { AimdController } from './aimd.js';
+import { GatewayEvents } from './gateway/events.js';
 import type {
   Classify429Input,
   RatePenalty,
@@ -37,12 +38,20 @@ import type {
 } from './aimd.js';
 import type { CircuitSnapshot } from './circuit.js';
 import type { TokenBucketSnapshot } from './tokenbucket.js';
+import type { CacheSnapshot } from './gateway/cache-telemetry.js';
+import type { IdentitiesSnapshot } from './gateway/identity-ledger.js';
+import type {
+  IdentityMode,
+} from './gateway/events.js';
 import type {
   LatencyReport,
   Priority,
+  ReleaseMeta,
   ReleaseOutcome,
   SchedulerStats,
   SchedulableRequest,
+  UpstreamUsageTotals,
+  UsageRecentEntry,
 } from './types.js';
 
 export const PRIORITIES: readonly Priority[] = ['high', 'normal', 'batch'];
@@ -50,6 +59,22 @@ export const PRIORITIES: readonly Priority[] = ['high', 'normal', 'batch'];
 /** §5.3 工程卫生：推断值一律 sha256 摘要前 16 hex 再入键（防桶爆炸/防原文泄漏）。 */
 function sha16(s: string): string {
   return createHash('sha256').update(s, 'utf8').digest('hex').slice(0, 16);
+}
+
+/** 事件载荷的档位枚举（identityOf 键前缀恢复，telemetry-notes §2.2）。 */
+function modeOfKey(identity: string): IdentityMode {
+  if (identity.startsWith('ext:')) return 'ext';
+  if (identity.startsWith('hdr:')) return 'hdr';
+  if (identity.startsWith('pfx:')) return 'pfx';
+  return 'rt';
+}
+
+/** 熔断三态迁移归因（why：迁移方向推断；遥测用，审计以 CIRCUIT 行为准）。 */
+function circuitWhy(from: string, to: string): string {
+  if (from === 'closed' && to === 'open') return 'failure-rate';
+  if (from === 'open' && to === 'half-open') return 'open-timeout';
+  if (from === 'half-open' && to === 'closed') return 'probe-ok';
+  return 'probe-fail';
 }
 
 function getHeader(headers: Record<string, string | string[] | undefined>, name: string): string {
@@ -92,6 +117,7 @@ function promote(prio: Priority): Priority {
 /** 队列元素（内部）。fingerprint 即 identity 键（契约无独立指纹字段）。 */
 interface QItem {
   identity: string;
+  id?: string;
   prio: Priority;
   prioExplicit: boolean; // ext:* 显式档不做回声提级
   arrivedAt: number; // 首次到达；重入队不重置（T1 从首次到达起算，§5.2）
@@ -264,6 +290,13 @@ export interface SchedulerOptions {
   aimd?: { successStreak: number; latencyTargetMs: number | null; settlementMs: number };
   /** §14 per-upstream RPM 覆盖（id → 覆盖值；未列出的 upstream 回退 rpm/rpmBurst）。 */
   perUpstreamRpm?: Record<string, { rpm: number | null; rpmBurst: number | null }>;
+  /**
+   * B3 身份台账（statsSnapshot 挂载 identities 段；实例由 gateway 注入并自行
+   * attach 到 events。结构化注入：本模块不 import 实现类，测试可注入 fake）。
+   */
+  identityLedger?: { snapshot(queuedProvider?: (identityKey: string) => number): IdentitiesSnapshot };
+  /** C10 缓存遥测（statsSnapshot 挂载 cache 段；attach 由 gateway 负责）。 */
+  cacheTelemetry?: { snapshot(): CacheSnapshot };
 }
 
 /**
@@ -274,7 +307,15 @@ export interface SchedulerOptions {
  */
 export class LlmScheduler {
   private readonly opts: SchedulerOptions;
+  /** 进程内事件流（八事件，telemetry-notes §2.2；消费者由 gateway attach）。 */
+  readonly events = new GatewayEvents();
   private readonly units = new Map<string, Unit>();
+  /** §5.1 usage 段记账：per-upstream 累计（release meta 驱动，ok 请求恰一条）。 */
+  private readonly usageTotals = new Map<string, UpstreamUsageTotals>();
+  /** §5.1 usage.recent（≤32，新→旧）。 */
+  private readonly usageRecent: UsageRecentEntry[] = [];
+  /** 熔断三态迁移 diff 缓存（onTick；初值登记不 emit）。 */
+  private readonly circuitPrev = new Map<string, string>();
   /**
    * 每 upstream 外部 sem 上限（§29.4-15 多 key：有效并发 ≤ 可用 key 数）。
    * provider 返回 null/非有限数 = 该 upstream 无上限；仅 enforce 态由调用方
@@ -361,6 +402,10 @@ export class LlmScheduler {
       unit.stats.rejected++;
       // 大 Retry-After（> dsh maxDelayMs 默认 10s）→ dsh 放弃重试、错误直达模型（§5.12）。
       const wait = Math.ceil(unit.estimateWaitMs(this.opts.admissionTimeoutMs, this.defaultServiceMs));
+      this.events.emit('admission', {
+        id: req.id ?? '', upstream, action: 'backpressure',
+        identityKey: req.identity, identityMode: modeOfKey(req.identity), code: 'BACKPRESSURE',
+      });
       throw new GatewayError('BACKPRESSURE', 'queue full', {
         retryAfterMs: Math.max(this.backpressureRetryAfterMs, wait),
         context: { queueLen: unit.queueLen(), queueMax: this.queueMax, waitEstimateMs: wait },
@@ -369,6 +414,7 @@ export class LlmScheduler {
     const prioExplicit = req.identity.startsWith('ext:');
     const item: QItem = {
       identity: req.identity,
+      ...(req.id !== undefined ? { id: req.id } : {}),
       prio: req.priority,
       prioExplicit,
       arrivedAt: req.enqueueTs, // 重入不重置（T1 从首次到达起算）
@@ -392,10 +438,19 @@ export class LlmScheduler {
     });
     unit.pushItem(item);
     this.pump(unit);
+    this.events.emit('admission', {
+      id: req.id ?? '', upstream, action: 'queued',
+      identityKey: req.identity, identityMode: modeOfKey(req.identity),
+    });
     await gate;
     // resolve 只在 dispatched 路径发生；error/aborted 走 reject。
     unit.lastDispatchAt = Date.now();
     this.inFlight++;
+    this.events.emit('admission', {
+      id: req.id ?? '', upstream, action: 'admitted',
+      identityKey: req.identity, identityMode: modeOfKey(req.identity),
+      queuedMs: Date.now() - item.arrivedAt,
+    });
   }
 
   /**
@@ -406,12 +461,50 @@ export class LlmScheduler {
    *   rate-limited（429 吸收/准入超时名额归还等）→ 纯记账，两通道都不喂
    *   （负载与健康是两条通道，429 归 absorb429 走归因路径）。
    */
-  release(upstream: string, outcome: ReleaseOutcome = 'ok'): void {
+  release(upstream: string, outcome: ReleaseOutcome = 'ok', meta?: ReleaseMeta): void {
     const unit = this.unitOf(upstream);
     if (!unit) return;
     unit.busy--;
     unit.completed++;
     this.inFlight--;
+    // ---- 遥测事件（telemetry-notes §2.2）：left 恒发；ok 且 meta.identity 在场
+    // 时恰发一条 usage 事件 + §5.1 usage 段累计（每 ok 请求恰一条）。
+    this.events.emit('admission', {
+      id: meta?.id ?? '', upstream, action: 'left',
+      identityKey: meta?.identity ?? '',
+      identityMode: meta?.identity !== undefined ? modeOfKey(meta.identity) : 'rt',
+      outcome,
+    });
+    if (outcome === 'ok' && meta?.identity !== undefined) {
+      const u = meta.usage ?? null;
+      const present = meta.usagePresent === true && u !== null;
+      this.events.emit('usage', {
+        id: meta.id ?? '', upstream,
+        identityKey: meta.identity, identityMode: modeOfKey(meta.identity),
+        stream: meta.stream === true, usage: present ? u : null, usagePresent: present,
+        vendor: meta.vendor ?? 'unknown', ttftMs: meta.ttftMs ?? null, simCache: meta.simCache ?? null,
+      });
+      const tot = this.usageTotals.get(upstream)
+        ?? { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: 0, requests: 0, usageAbsent: 0 };
+      tot.requests++;
+      if (!present) tot.usageAbsent++;
+      if (u !== null) {
+        tot.inputTokens += u.input ?? 0;
+        tot.outputTokens += u.output ?? 0;
+        tot.cacheReadTokens += u.cacheRead ?? 0;
+        tot.cacheWriteTokens += u.cacheWrite ?? 0;
+        tot.totalTokens += u.total ?? ((u.input ?? 0) + (u.cacheRead ?? 0) + (u.output ?? 0));
+      }
+      this.usageTotals.set(upstream, tot);
+      this.usageRecent.unshift({
+        t: Date.now(), id: meta.id ?? '', upstream,
+        identityKey: meta.identity, identityMode: modeOfKey(meta.identity),
+        vendor: meta.vendor ?? 'unknown',
+        input: u?.input ?? null, output: u?.output ?? null, cacheRead: u?.cacheRead ?? null,
+        usagePresent: present,
+      });
+      if (this.usageRecent.length > 32) this.usageRecent.pop();
+    }
     switch (outcome) {
       case 'ok':
         unit.serviceMs.push(unit.lastDispatchAt !== null ? Date.now() - unit.lastDispatchAt : 0);
@@ -544,6 +637,15 @@ export class LlmScheduler {
       // + §5.5 通道二积压增速喂食（双条件门控的 backlog 半边）。
       unit.bucket?.tick();
       unit.aimd.recordBacklog(unit.queueLen());
+      // 熔断三态迁移 diff（telemetry-notes §2.2 circuit 事件；初值登记不 emit）。
+      const cs = unit.circuit.snapshot().state;
+      const prev = this.circuitPrev.get(unit.id);
+      if (prev !== cs) {
+        this.circuitPrev.set(unit.id, cs);
+        if (prev !== undefined) {
+          this.events.emit('circuit', { upstream: unit.id, from: prev, to: cs, why: circuitWhy(prev, cs) });
+        }
+      }
       // watchdog：自适应 deadline 与 deadlineMs 硬顶（T1，从到达起算；§5.2/§18）。
       for (const prio of PRIORITIES) {
         const qMap = unit.queues[prio];
@@ -592,6 +694,10 @@ export class LlmScheduler {
     if (!removed) return;
     if (code === 'QUEUE_TIMEOUT') unit.stats.queueTimeout++;
     else unit.stats.admissionTimeout++;
+    this.events.emit('admission', {
+      id: item.id ?? '', upstream: unit.id, action: 'timeout',
+      identityKey: item.identity, identityMode: modeOfKey(item.identity), code,
+    });
     // 指纹回声窗口：记指纹，dsh 重发匹配时提级（§5.12；只改优先级、不豁免尝试计数）。
     this.echo.set(item.identity, Date.now() + this.echoWindowMs);
     if (this.echo.size > 1024) {
@@ -633,6 +739,7 @@ export class LlmScheduler {
    */
   statsSnapshot(): SchedulerStats {
     const upstreams: SchedulerStats['upstreams'] = {};
+    const cacheSnap = this.opts.cacheTelemetry?.snapshot() ?? null;
     for (const [id, u] of this.units) {
       const circuit: CircuitSnapshot = u.circuit.snapshot();
       const bucket: TokenBucketSnapshot | null = u.bucket?.snapshot() ?? null;
@@ -668,12 +775,35 @@ export class LlmScheduler {
         medianMs: d.lastSettlement?.medianMs ?? null,
         attributions: d.attributions.length,
       };
+      const ut = this.usageTotals.get(id);
+      if (ut !== undefined) view.usage = ut;
+      const cu = cacheSnap?.upstreams[id];
+      if (cu !== undefined) view.cache = cu;
       upstreams[id] = view;
     }
     void this.queuedSamples; // P50/P95 明细由 stats 模块（C9）消费，见 AuditLog/SelfHealth
     void this.startedAt;
-    void this.identityModeCounts;
-    return { upstreams };
+    // ---- §5.1 顶层段（只增不减：identities/identityModes/usage/cache）----
+    const out: SchedulerStats = { upstreams };
+    out.identityModes = { ...this.identityModeCounts };
+    out.usage = { upstreams: Object.fromEntries(this.usageTotals), recent: [...this.usageRecent] };
+    if (this.opts.identityLedger !== undefined) {
+      out.identities = this.opts.identityLedger.snapshot((key) => this.queuedCountOf(key));
+    }
+    if (cacheSnap !== null) out.cache = cacheSnap;
+    return out;
+  }
+
+  /** per-identity 排队实时值（identityLedger.snapshot 的 queuedProvider seam，§3 公平可见性）。 */
+  private queuedCountOf(key: string): number {
+    let n = 0;
+    for (const unit of this.units.values()) {
+      for (const prio of PRIORITIES) {
+        const arr = unit.queues[prio].get(key);
+        if (arr !== undefined) n += arr.length;
+      }
+    }
+    return n;
   }
 }
 

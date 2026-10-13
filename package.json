@@ -1,6 +1,6 @@
 {
   "name": "dsh-plugin-agentos",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Agent OS scheduling gateway for DeepSeek Harness (pure TypeScript, zero runtime dependencies). DeepSeek Harness (dsh) 插件：host 侧 LLM 调度网关（并发/队列/重试/优雅停机），可作插件挂载或独立进程运行。",
   "type": "module",
   "main": "dist/index.js",
