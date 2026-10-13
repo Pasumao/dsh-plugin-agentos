@@ -68,6 +68,13 @@ export interface Status429EventPayload {
   domain?: string
   attempt: number
   retryAfterMs: number | null
+  /**
+   * 可选扩展字段（P2b 遥测批次新增，原契约无此字段——B3 台账 per-identity 的
+   * absorbed429/passthrough429 归属所需；缺席 = 无法归属身份，台账跳过记账）。
+   */
+  identityKey?: string
+  /** 可选扩展字段（同上；缺省时台账按键前缀推导档位）。 */
+  identityMode?: IdentityMode
 }
 
 /** circuit 事件载荷（熔断三态迁移，trace 尾 why）。 */
