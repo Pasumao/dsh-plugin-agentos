@@ -1,64 +1,83 @@
 /**
- * index.ts — dsh-plugin-agentos 插件壳（dsh 宿主接入层，TODO(host) 已落地）
+ * index.ts — dsh-plugin-agentos 插件壳 v2：buildSys 总接线（设计书 §13.1/§13.2）。
  *
- * 职责（设计书 §13.1/§13.2）：
- *  1. Config：宿主传入 config 经 normalizeConfig 浅合并默认值 + §5.12 不变量
- *     机检（违规配置加载即失败——「配置错误要响亮」）；
- *  2. webServer 可选探测（`ctx.get('webServer')`）：有则注册
- *     `/agentos/status` 诊断路由（§12.3-7 语义由网关自身保证：宿主
- *     webServer 只绑回环，写操作另有 Bearer），无则只留网关自身端点；
- *  3. 生命周期走 cordis effect：网关启动失败不炸插件（§12.4 fail-open 运维级
- *     形态，降级为 status 红灯 + stderr），dispose 逆序注销路由并 drain 停机；
- *  4. standalone：startGateway 自带单例探活（§5.9），发现独立常驻进程即转
- *     client 模式（不重复监听）——插件壳无需感知两种形态。
+ * v0.7.0 起在 P1 网关壳之上总装全部子系统（每件独立 try/catch fail-open，§12.4
+ * ——任一子系统失败降级为 status 红灯 + stderr，绝不炸宿主）：
+ *   1. 网关内核（v1 原样）——startGateway + /agentos/status 诊断路由；
+ *   2. 数据内核三桥（§29.4 P8 壳层桥接）——gw.telemetry.events 八事件 →
+ *      AgentosBus 'gateway' 频道全量镜像；admission admitted → DeliveryLedger.
+ *      commit / usage → deliver / left broken → break（§29.4-4 对账三事实）；
+ *      usage canonical → BudgetManager.record（§17 权重记账，taskId=身份键；
+ *      准入侧 check 闸门随 E15 enforce 校准接线）；红灯判据（§29.4-18）：
+ *      admission timeout/backpressure 且 sess: 身份 → RedLightBoard.mark；
+ *   3. mem 池注册表（§9.4）——按会话 cwd 惰性建池（root=<cwd>/.agent-mem），
+ *      配额取 §14.1 mem 归一键；scratchJobsDir 供 console jobsDirOf（seam）；
+ *   4. 工具注册（§9.2/§8.1 壳后半）——ctx.tools.register 原始 definition 形状，
+ *      mem＿＊ 九件即刻注册；console＿＊ 随 console 子系统（feat/p4-console 合并）；
+ *   5. steer 回投（§8.3）——console 完成回调 → agents.get(sessionId).steer
+ *      （v4 source 'plugin:dsh-plugin-agentos'），会话已归档自动降级；
+ *   6. workspace 生命周期（§8.2 F12/§9.3-3）——session-activity 上报在途 job
+ *      （互锁，返回形状 E13 真机核验）；session-stop → console 收尾 + mem
+ *      gcSession 整空间清扫（「归档即释放」实现点）；
+ *   7. 任务管理器（§10）——TaskPublisher 六源聚合 + 1s tick（无订阅者 5s 降频）
+ *      + /agentos/tasks{,/stream,/action} 三路由（Bearer=cfg.adminToken）；
+ *      动作面：kill-subagent 借 agents 句柄 cancel（best-effort）；中断/暂停准入
+ *      的 §6 pendingSignal 语义随 E13 真机核验接线（现为明确 reason 的 ok:false）；
+ *   8. C7 哨兵（§29.3）——五项核对（防抖/去重/恢复），告警走 stderr + 总线
+ *      'sentinel' 频道（dsh-notify 通道随 P3 接管之日接线）；
+ *   9. AGENTS 纪律段（§30-P3）——enforce 才经 ctx.systemPrompt.section 注入；
+ *  10. /agentos/status 扩展：subsystems 视图（各子系统存活/水位/订阅数）。
  *
- * 零依赖纪律：对 cordis 宿主只做结构化类型声明（HostContext/WebRoute），
- * 不 import @deepseek-ai/cordis——内核与壳保持零运行时依赖。
+ * 可选依赖纪律（2026-10-11 实炸教训）：cordis 4 ctx 是代理——未进 inject 的
+ * 服务属性访问直接抛 without-inject。本壳 inject 保持为空，一切服务经
+ * ctx.get(name) 探测（无提供方得 undefined，子系统跳过）；事件用 ctx.on
+ *（cordis 事件 API 不属于服务，dsh-notify 同款先例）。
  */
 import { request as httpRequest } from 'node:http'
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import { join } from 'node:path'
 import { defaultConfig, HEALTH_PATH, normalizeConfig, PLUGIN_ID, startGateway, VERSION } from './gateway.js'
 import type { GatewayConfig, StartedGateway } from './types.js'
+import { AgentosBus } from './events.js'
+import { BudgetManager } from './budget.js'
+import { DeliveryLedger } from './reconcile.js'
+import { MemPool } from './mem/pool.js'
+import { RedLightBoard } from './taskmgr/redlight.js'
+import { TaskPublisher } from './taskmgr/publisher.js'
+import { createTasksRoutes } from './taskmgr/route.js'
+import { TASKS_PATH, TASKS_STREAM_PATH, TASKS_ACTION_PATH } from './taskmgr/types.js'
+import type { TaskActionRequest, TaskActionResult, TaskSources, TaskSessionSeed } from './taskmgr/types.js'
+import { Sentinel } from './sentinel.js'
+import { buildDisciplineSection } from './discipline.js'
+import { createMemTools } from './tools/mem-tools.js'
+import { steerCompletion, createArchiveWiring } from './tools/lifecycle.js'
+import type { SteerPayload } from './tools/lifecycle.js'
+import type { RawToolDef } from './tools/types.js'
 
 export { defaultConfig, HEALTH_PATH, normalizeConfig, PLUGIN_ID, startGateway, VERSION } from './gateway.js'
 export type { GatewayConfig, StartedGateway } from './types.js'
 
 export const name = PLUGIN_ID
-/**
- * webServer 为**可选**依赖，inject 置空（硬 `inject=['webServer']` 在没有该
- * 服务的宿主上会让 apply 永远不被执行——插件静默失效）。
- *
- * ⚠️ cordis 4 的 ctx 是代理：**任何**未进 inject 的属性访问——哪怕只为探测
- * 存在性（`ctx.webServer !== undefined`）——都直接抛
- * `cannot get property "webServer" without inject`（2026-10-11 Desktop
- * 0.2.0-rc.2 实炸，crash log dist/index.js:71）。可选依赖的官方姿势是
- * 知识库 develop/framework/service.md「必需依赖与可选依赖」+ cordis-tutorial
- * /03-services.md：不进 inject，使用点 `ctx.get(name)` 探测，无提供方时得
- * undefined，插件照常加载。desktop 宿主诊断兜底走网关自身 127.0.0.1:8391 端点。
- */
+/** 可选依赖一律 ctx.get 探测（inject 置空——见文件头「实炸教训」）。 */
 export const inject: readonly string[] = []
 
-/** 允许 `c landscap dsh.webServer` 注入的最小结构面（cordis WebRoute 等价）。 */
+/** 允许宿主注入的最小结构面（cordis WebRoute 等价）。 */
 export interface WebRoute {
   kind: 'exact' | 'prefix'
   path: string
   handler: (req: IncomingMessage, res: ServerResponse) => void | Promise<void>
 }
 
-/** `ctx.webServer` 消费面（register 返 disposer，重复 (kind,path) 抛错）。 */
 export interface WebServerService {
   register(route: WebRoute): () => void
 }
 
-/** cordis Context 消费面：effect（自动清理副作用）+ `get` 可选服务探测。 */
+/** cordis Context 消费面：effect + get（可选服务探测）+ on（事件订阅）。 */
 export interface HostContext {
   effect(callback: () => void | Promise<void> | (() => unknown) | Promise<() => unknown>): unknown
-  /**
-   * 按名读服务而不要求 inject：无提供方时得 undefined（cordis 4
-   * `ctx.get(name, strict?)`）。直接属性访问会抛 without-inject 错，
-   * 可选依赖只能经此探测（知识库 develop/framework/service.md）。
-   */
   get(name: string): unknown
+  /** cordis 事件订阅（返回退荐函数；事件不属于服务，无需 inject——dsh-notify 先例）。 */
+  on(event: string, listener: (payload: unknown) => unknown): unknown
 }
 
 /** 诊断端点路径（宿主 webServer 侧；不在 dsh 认证墙内，自行限定只读）。 */
@@ -66,31 +85,67 @@ export const STATUS_PATH = '/agentos/status'
 
 const stderr = (line: string): void => { process.stderr.write(`[agentos] ${line}\n`) }
 
-/** 拉网关自健康（127.0.0.1:port/__agentos/health），失败归一为 null。 */
-function fetchHealth(port: number): Promise<Record<string, unknown> | null> {
+/** 拉网关 JSON 端点（GET，可选 Bearer），失败归一 null。 */
+function fetchJson(port: number, path: string, token?: string, timeoutMs = 1500): Promise<Record<string, unknown> | null> {
   return new Promise((resolve) => {
-    const req = httpRequest({ hostname: '127.0.0.1', port, path: HEALTH_PATH, method: 'GET', timeout: 1000 }, (res) => {
-      const chunks: Buffer[] = []
-      res.on('data', (c: Buffer) => chunks.push(c))
-      res.on('end', () => {
-        try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>) }
-        catch { resolve(null) }
-      })
-    })
+    const req = httpRequest(
+      {
+        hostname: '127.0.0.1',
+        port,
+        path,
+        method: 'GET',
+        timeout: timeoutMs,
+        headers: typeof token === 'string' && token !== '' ? { authorization: `Bearer ${token}` } : {},
+      },
+      (res) => {
+        const chunks: Buffer[] = []
+        res.on('data', (c: Buffer) => chunks.push(c))
+        res.on('end', () => {
+          try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>) }
+          catch { resolve(null) }
+        })
+      },
+    )
     req.on('timeout', () => { req.destroy(); resolve(null) })
     req.on('error', () => resolve(null))
     req.end()
   })
 }
 
+// ---------- 宿主服务结构面（全部可选；ctx.get 探测） ----------
+
+interface ToolsService {
+  register(def: RawToolDef): unknown
+}
+interface SystemPromptService {
+  section(s: { name: string; order: number; text: string }): unknown
+}
+/** dsh agents 注册表消费面（steer 回投/结束子代理；方法级防御）。 */
+interface AgentsService {
+  get(id: string): { steer(message: unknown): unknown; cancel?(cause?: unknown, opts?: unknown): unknown } | undefined
+  list?(): Array<Record<string, unknown>>
+}
+/** dsh sessionQuery 消费面（§10.1 会话行；字段级防御）。 */
+interface SessionQueryService {
+  listSessions(): Promise<Array<Record<string, unknown>>>
+}
+
+/** 从杂形会话/agent 记录里抠会话 id（E13 前字段名防御）。 */
+function sessionIdLike(o: unknown): string | null {
+  if (o === null || typeof o !== 'object') return null
+  const r = o as Record<string, unknown>
+  const direct = r.sessionId ?? (r.header as Record<string, unknown> | undefined)?.id ?? r.id
+  return typeof direct === 'string' && direct !== '' ? direct : null
+}
+
 /**
- * apply — cordis 插件入口。返回 void；一切清理注册进 ctx.effect
- * （cordis 卸载/热替换时自动逆序执行，含 drain：停收新 → 等在途 → close）。
+ * apply — cordis 插件入口。一切子系统 fail-open；清理统一注册进单一
+ * ctx.effect（内部按依赖序手工逆排：事件退订 → 哨兵/tick → 路由 → 网关 drain）。
  */
 export function apply(ctx: HostContext, config: unknown): void {
   const cfg: GatewayConfig = normalizeConfig(config)
 
-  // ---- 网关内核启动（失败降级不炸宿主，§12.4）----
+  // ============ 1) 网关内核（v1 原样） ============
   let gw: StartedGateway | null = null
   const started: Promise<StartedGateway | null> = startGateway(cfg)
     .then((g) => {
@@ -103,7 +158,357 @@ export function apply(ctx: HostContext, config: unknown): void {
       return null
     })
 
-  // ---- /agentos/status 诊断路由（只读；仅当宿主提供 webServer 服务时注册）----
+  // ============ 2) 数据内核（bus/budget/ledger——构造恒成功，桥接随网关） ============
+  const bus = new AgentosBus()
+  const ledger = new DeliveryLedger(
+    cfg.logDir !== undefined ? { path: join(cfg.logDir, 'delivery.ndjson') } : {},
+  )
+  try { ledger.loadExisting() } catch { /* 损坏台账按内核语义空账，壳层不因恢复失败炸宿主 */ }
+  const budget = new BudgetManager({
+    onPause: (s) => {
+      stderr(`budget pause: ${JSON.stringify(s)}`)
+      bus.publish('budget', 'pause', s as unknown)
+    },
+  })
+
+  // mem 池注册表（§9.4：按 cwd 惰性建池；两内核互不 import，此处桥接）
+  const memPools = new Map<string, MemPool>()
+  const memPoolFor = (cwd: string): MemPool | null => {
+    try {
+      const key = cwd
+      const found = memPools.get(key)
+      if (found !== undefined) return found
+      const pool = new MemPool({
+        root: join(cwd, '.agent-mem'),
+        workingSetMB: cfg.mem.sessionWorkingSetMB,
+        poolLimitMB: cfg.mem.poolLimitMB,
+        scratchTtlH: cfg.mem.scratchTTLh,
+      })
+      memPools.set(key, pool)
+      return pool
+    } catch (e: unknown) {
+      stderr(`mem pool create failed for cwd: ${String((e as Error)?.message ?? e)} (§12.4 fail-open)`)
+      return null
+    }
+  }
+  const memGcSession = (sessionId: string): void => {
+    for (const pool of memPools.values()) {
+      try { pool.gcSession(sessionId) } catch { /* 单池失败不连坐 */ }
+    }
+    bus.publish('mem', 'gc-session', { sessionId })
+  }
+
+  // 红灯板（§29.4-18 判据在桥接处；板与 publisher 共享）
+  const redBoard = new RedLightBoard()
+
+  // ============ 3) 宿主服务探测（全部可选） ============
+  const toolsSvc = ctx.get('tools') as ToolsService | undefined
+  const agentsSvc = ctx.get('agents') as AgentsService | undefined
+  const spSvc = ctx.get('systemPrompt') as SystemPromptService | undefined
+  const sessionQuerySvc = ctx.get('sessionQuery') as SessionQueryService | undefined
+
+  // ============ 4) steer 回投（§8.3；console 完成回调的出口） ============
+  const agentsFace = {
+    get: (id: string) => {
+      try { return agentsSvc?.get(id) } catch { return undefined }
+    },
+  }
+  const onConsoleNotify = (payload: unknown): void => {
+    try {
+      const p = payload as SteerPayload
+      const out = steerCompletion(p, agentsFace)
+      bus.publish('console', 'job-complete', { id: p.job?.id, delivered: out.delivered, reason: out.reason })
+      if (!out.delivered) stderr(`console job ${p.job?.id} result kept on disk (session gone): ${p.job?.logPath ?? ''}`)
+    } catch (e: unknown) {
+      stderr(`steer completion failed: ${String((e as Error)?.message ?? e)}`)
+    }
+  }
+
+  // console 子系统 seam（P4 合并后接线：ConsoleHost + ShellLedger + console＿＊ 工具 + F12 drain）。
+  // 本壳已备好接缝：jobsDirOf → memPoolFor(cwd)?.scratchJobsDir(sid)、onNotify → onConsoleNotify、
+  // sessionActivityProbe/beginArchiveDrain → workspace 生命周期（下方 wiring 已双轨兼容 null）。
+
+  // ============ 5) workspace 生命周期（F12 互锁 + §9.3-3 归档 GC） ============
+  const archiveWiring = createArchiveWiring({
+    consoleHost: null, // P4 合并后接 ConsoleHost 实例
+    memGcSession,
+  })
+  const sessionOfPayload = (payload: unknown): string | null => {
+    if (payload !== null && typeof payload === 'object') {
+      const r = payload as Record<string, unknown>
+      const sid = sessionIdLike(r) ?? sessionIdLike(r.session)
+      if (sid !== null) return sid
+    }
+    return null
+  }
+  let offActivity: unknown = null
+  let offStop: unknown = null
+  try {
+    offActivity = ctx.on('workspace/session-activity', (payload: unknown) => {
+      const sid = sessionOfPayload(payload)
+      if (sid === null) return undefined
+      const probe = archiveWiring.onSessionActivity(sid)
+      if (probe.blocked) {
+        // F12：在途 job 请求归档方等待。返回形状（waterfall 决策契约）E13 真机核验；
+        // 上报本身无副作用，形状不符时归档照常进行（降级为可观测）。
+        return { kind: 'agentos-in-flight-jobs', items: probe.jobs }
+      }
+      return undefined
+    })
+    offStop = ctx.on('workspace/session-stop', (payload: unknown) => {
+      const sid = sessionOfPayload(payload)
+      if (sid !== null) archiveWiring.onSessionStop(sid)
+    })
+  } catch (e: unknown) {
+    stderr(`workspace lifecycle wiring failed: ${String((e as Error)?.message ?? e)} (§12.4 fail-open)`)
+  }
+
+  // ============ 6) 工具注册（§9.2 mem＿＊ 九件；console＿＊ 随 P4） ============
+  if (toolsSvc !== undefined && typeof toolsSvc.register === 'function') {
+    try {
+      const memTools = createMemTools({ memPoolFor: (cwd) => memPoolFor(cwd) })
+      for (const def of memTools) toolsSvc.register(def)
+    } catch (e: unknown) {
+      stderr(`mem tools registration failed: ${String((e as Error)?.message ?? e)} (§12.4 fail-open)`)
+    }
+  } else {
+    stderr('no tools service — mem＿＊ tools not mounted (desktop host?)')
+  }
+
+  // ============ 7) 任务管理器（§10：六源 + tick + 三路由） ============
+  const taskmgrOffs: Array<() => void> = []
+  try {
+    const sources: TaskSources = {
+      async sessions(): Promise<TaskSessionSeed[]> {
+        const rows: TaskSessionSeed[] = []
+        const live = new Map<string, 'running' | 'idle'>()
+        try {
+          const list = agentsSvc?.list?.() ?? []
+          for (const a of list) {
+            const sid = sessionIdLike(a.session ?? a)
+            if (sid === null) continue
+            live.set(sid, a.status === 'running' ? 'running' : 'idle')
+          }
+        } catch { /* agents 不可用 → ghost 推导 */ }
+        try {
+          const records = (await sessionQuerySvc?.listSessions()) ?? []
+          const childrenOf = new Map<string, number>()
+          for (const rec of records) {
+            const header = rec.header as Record<string, unknown> | undefined
+            const parent = typeof header?.parentSession === 'string' ? header.parentSession
+              : typeof rec.parentSessionId === 'string' ? rec.parentSessionId : null
+            const self = sessionIdLike(rec)
+            if (parent !== null && self !== null && parent !== self) {
+              childrenOf.set(parent, (childrenOf.get(parent) ?? 0) + 1)
+            }
+          }
+          for (const rec of records) {
+            const sid = sessionIdLike(rec)
+            if (sid === null) continue
+            const header = rec.header as Record<string, unknown> | undefined
+            const parent = typeof header?.parentSession === 'string' ? header.parentSession
+              : typeof rec.parentSessionId === 'string' ? rec.parentSessionId : null
+            const st = live.get(sid)
+            rows.push({
+              sessionId: sid,
+              name: typeof header?.title === 'string' && header.title !== '' ? header.title : `#${sid.slice(0, 8)}`,
+              status: st ?? 'ghost',
+              parentSessionId: parent,
+              children: childrenOf.get(sid) ?? 0,
+              lastTokens: null, // E15 影子期从身份/usage 账本补（TaskTokensSeed 源）
+            })
+          }
+        } catch { /* sessionQuery 不可用 → 仅活 agent 行 */ }
+        for (const [sid, status] of live) {
+          if (!rows.some((r) => r.sessionId === sid)) {
+            rows.push({ sessionId: sid, name: `#${sid.slice(0, 8)}`, status, parentSessionId: null, children: 0, lastTokens: null })
+          }
+        }
+        return rows
+      },
+      async schedulerStats() {
+        if (gw === null) return null
+        return (await fetchJson(gw.port, '/scheduler/stats', cfg.adminToken)) as never
+      },
+      consoleJobs() { return [] }, // P4 合并后接 ConsoleHost job 表（queued/running）
+      memStat() {
+        if (memPools.size === 0) return null
+        const sessions: Record<string, { bytes: number }> = {}
+        let poolLimitBytes = 0
+        for (const pool of memPools.values()) {
+          try {
+            const s = pool.stat()
+            for (const [sid, v] of Object.entries(s.sessions)) {
+              const prev = sessions[sid]?.bytes ?? 0
+              sessions[sid] = { bytes: prev + v.bytes }
+            }
+            poolLimitBytes += s.poolLimitBytes
+          } catch { /* 单池失败不连坐 */ }
+        }
+        return { sessions, poolLimitBytes: poolLimitBytes > 0 ? poolLimitBytes : cfg.mem.poolLimitMB * 1_048_576 }
+      },
+      recentTokens() { return [] }, // E15 校准后接身份/usage 账本
+    }
+    const publisher = new TaskPublisher({ sources, reds: redBoard })
+    const taskActions = {
+      async execute(req: TaskActionRequest): Promise<TaskActionResult> {
+        if (req.action === 'kill-subagent') {
+          const child = typeof req.childSessionId === 'string' && req.childSessionId !== ''
+            ? req.childSessionId
+            : (req.key.startsWith('sess:') ? req.key.slice(5) : null)
+          if (child === null) return { ok: false, action: req.action, key: req.key, reason: 'missing-child-session' }
+          try {
+            const handle = agentsFace.get(child)
+            if (handle !== undefined && typeof handle.cancel === 'function') {
+              handle.cancel('agentos-taskmgr:kill-subagent')
+              return { ok: true, action: req.action, key: req.key }
+            }
+            return { ok: false, action: req.action, key: req.key, reason: 'agent-not-live' }
+          } catch (e: unknown) {
+            return { ok: false, action: req.action, key: req.key, reason: String((e as Error)?.message ?? e) }
+          }
+        }
+        // 中断/暂停准入：§6 pendingSignal 语义与 nice+10 的接线随 E13 真机核验
+        // （丢失批次同口径）；此处显式 ok:false 让面板呈灰而非误报成功。
+        return { ok: false, action: req.action, key: req.key, reason: 'pending-E13' }
+      },
+    }
+    const taskRoutes = createTasksRoutes(
+      publisher,
+      taskActions,
+      // exactOptionalPropertyTypes：token 仅在配置时落键
+      cfg.adminToken !== undefined ? { token: cfg.adminToken } : {},
+    )
+    const ws = ctx.get('webServer') as WebServerService | undefined
+    if (ws !== undefined && typeof ws.register === 'function') {
+      for (const r of taskRoutes.routes) {
+        try { taskmgrOffs.push(ws.register(r)) } catch (e: unknown) {
+          stderr(`taskmgr route register failed (${String(r.path)}): ${String((e as Error)?.message ?? e)}`)
+        }
+      }
+      stderr(`taskmgr routes mounted: ${TASKS_PATH} ${TASKS_STREAM_PATH} ${TASKS_ACTION_PATH}`)
+    }
+    // 1s tick（无订阅者 5s 降频，§10.2）；unref 不阻停机
+    let tickCount = 0
+    const tick = setInterval(() => {
+      tickCount += 1
+      if (publisher.subscriberCount() > 0 || tickCount % 5 === 0) {
+        void publisher.refresh().catch(() => { /* 六源抖动吸收，下一 tick 重试 */ })
+      }
+    }, 1_000)
+    tick.unref?.()
+  } catch (e: unknown) {
+    stderr(`taskmgr subsystem failed: ${String((e as Error)?.message ?? e)} (§12.4 fail-open)`)
+  }
+
+  // ============ 8) C7 哨兵（§29.3：只告警不自愈） ============
+  const sentinelAlerts: Sentinel.Alert[] = []
+  let sentinel: Sentinel | null = null
+  try {
+    sentinel = new Sentinel({
+      checks: {
+        gatewayHealth: async () => {
+          const g = gw
+          if (g === null) return { ok: false, detail: 'gateway not started (degraded)' }
+          const h = await fetchJson(g.port, HEALTH_PATH)
+          return h !== null ? { ok: true, detail: `health ok (mode=${String(h['mode'] ?? 'unknown')})` } : { ok: false, detail: `health unreachable on :${g.port}` }
+        },
+        instanceCount: async () => {
+          // §5.9 单例由网关启动路径探活强制；此处周期复核 health 可达（双实例
+          // 场景双方 health 都绿 → 由 stderr 启动警告 + doctor 复核兜底）。
+          return { ok: true, detail: 'single-instance enforced at start (§5.9); health-reachability checked by gateway-health item' }
+        },
+        takeoverMap: async () => ({ ok: true, detail: 'not-taken-over（P3 接管前 provider 直连，无清单可核）' }),
+        loopLag: async () => {
+          const g = gw
+          if (g === null) return { ok: true, detail: 'gateway absent' }
+          const s = await fetchJson(g.port, '/scheduler/self', cfg.adminToken)
+          const lag = (s?.['loop'] as Record<string, unknown> | undefined)?.['p95'] ?? s?.['loopLagP95']
+          if (typeof lag !== 'number') return { ok: true, detail: 'loop lag unknown (self endpoint shape pending)' }
+          return lag <= 250
+            ? { ok: true, detail: `loop p95 ${lag.toFixed(1)}ms` }
+            : { ok: false, detail: `loop p95 ${lag.toFixed(1)}ms > 250ms（E8 阈内建议 standalone）` }
+        },
+        rssFd: async () => {
+          const rss = process.memoryUsage().rss
+          const handles = (process as unknown as { _getActiveHandles?: () => unknown[] })._getActiveHandles?.()?.length ?? 0
+          const mb = Math.round(rss / 1_048_576)
+          return mb <= 1_536
+            ? { ok: true, detail: `rss ${mb}MB, handles ${handles}` }
+            : { ok: false, detail: `rss ${mb}MB > 1.5GB 预算（§29.3-C9）` }
+        },
+      },
+      intervalMs: 60_000,
+      alert: (entry) => {
+        sentinelAlerts.push(entry)
+        if (sentinelAlerts.length > 256) sentinelAlerts.shift()
+        stderr(`sentinel ${entry.kind}: ${entry.item} — ${entry.detail}`)
+        bus.publish('sentinel', entry.kind, entry as unknown)
+      },
+    })
+    void started.then((g) => {
+      if (g === null || sentinel === null) return
+      void sentinel.checkOnce().catch(() => { /* 首轮失败留给周期 */ })
+      sentinel.start()
+    })
+  } catch (e: unknown) {
+    stderr(`sentinel init failed: ${String((e as Error)?.message ?? e)} (§12.4 fail-open)`)
+  }
+
+  // ============ 9) AGENTS 纪律段（§30-P3：enforce 才注入） ============
+  try {
+    const section = buildDisciplineSection({
+      mode: cfg.gateway.mode,
+      upstreamNames: Object.keys(cfg.upstreams),
+    })
+    if (section !== null && spSvc !== undefined && typeof spSvc.section === 'function') {
+      spSvc.section(section)
+      stderr(`discipline section injected (mode=${cfg.gateway.mode})`)
+    }
+  } catch (e: unknown) {
+    stderr(`discipline section failed: ${String((e as Error)?.message ?? e)} (§12.4 fail-open)`)
+  }
+
+  // ============ 10) 网关事件三桥（P8 壳层桥接；primary 态才有 telemetry） ============
+  let offAdmission: (() => void) | null = null
+  let offUsage: (() => void) | null = null
+  let offRest: Array<() => void> = []
+  void started.then((g) => {
+    const ev = g?.telemetry?.events
+    if (!ev) return
+    try {
+      offAdmission = ev.on('admission', (p) => {
+        bus.publish('gateway', 'admission', p as unknown)
+        if (p.action === 'admitted') {
+          try { ledger.commit(p.id, p.upstream) } catch { /* 对账面失败不阻断转发 */ }
+        }
+        if ((p.action === 'timeout' || p.action === 'backpressure') && p.identityKey.startsWith('sess:')) {
+          redBoard.mark(p.identityKey, p.action === 'backpressure' ? 'backpressure' : 'queue-timeout', typeof p.code === 'string' ? p.code : undefined)
+          bus.publish('taskmgr', 'red', { key: p.identityKey, reason: p.action })
+        }
+      })
+      offUsage = ev.on('usage', (p) => {
+        bus.publish('gateway', 'usage', p as unknown)
+        if (p.usage !== null) {
+          try { budget.record(p.identityKey, p.usage) } catch { /* 预算记账失败不阻断 */ }
+        }
+        try { ledger.deliver(p.id) } catch { /* 同上 */ }
+      })
+      offRest = [
+        ev.on('status429', (p) => { bus.publish('gateway', 'status429', p as unknown) }),
+        ev.on('circuit', (p) => { bus.publish('gateway', 'circuit', p as unknown) }),
+        ev.on('dedup', (p) => { bus.publish('gateway', 'dedup', p as unknown) }),
+        ev.on('cache', (p) => { bus.publish('gateway', 'cache', p as unknown) }),
+        ev.on('cache_migrate', (p) => { bus.publish('gateway', 'cache_migrate', p as unknown) }),
+        ev.on('cache_churn', (p) => { bus.publish('gateway', 'cache_churn', p as unknown) }),
+      ]
+      stderr('gateway telemetry bridges mounted (bus/budget/ledger/redlight)')
+    } catch (e: unknown) {
+      stderr(`telemetry bridge failed: ${String((e as Error)?.message ?? e)} (§12.4 fail-open)`)
+    }
+  })
+
+  // ============ 11) /agentos/status（v1 原样 + subsystems 视图） ============
   const ws = ctx.get('webServer') as WebServerService | undefined
   if (!ws) {
     stderr('no webServer service (desktop host) — /agentos/status not mounted; diagnostics at gateway endpoints instead')
@@ -123,22 +528,51 @@ export function apply(ctx: HostContext, config: unknown): void {
         writeJson(503, { ok: false, plugin: name, version: VERSION, degraded: true, reason: 'gateway failed to start (§12.4 fail-open): provider 可直连上游' })
         return
       }
-      const health = g.mode === 'primary' ? await fetchHealth(g.port) : await fetchHealth(g.port)
+      const health = g.mode === 'primary' ? await fetchJson(g.port, HEALTH_PATH) : await fetchJson(g.port, HEALTH_PATH)
       if (!health) {
         writeJson(502, { ok: false, plugin: name, version: VERSION, mode: g.mode, port: g.port, reason: 'gateway health probe failed' })
         return
       }
-      writeJson(200, { ok: true, plugin: name, version: VERSION, shellMode: g.mode, gateway: health })
+      writeJson(200, {
+        ok: true,
+        plugin: name,
+        version: VERSION,
+        shellMode: g.mode,
+        gateway: health,
+        subsystems: {
+          bus: bus.snapshot(),
+          budget: { mounted: true },
+          ledger: { mounted: true, ...(cfg.logDir !== undefined ? { path: join(cfg.logDir, 'delivery.ndjson') } : {}) },
+          memPools: memPools.size,
+          taskmgr: { mounted: taskmgrOffs.length > 0, reds: redBoard.list().length },
+          sentinel: { mounted: sentinel !== null, active: sentinel?.activeItems() ?? [], alerts: sentinelAlerts.length },
+          discipline: cfg.gateway.mode,
+        },
+      })
     },
   })
   : null
 
-  // ---- effect 生命周期：注销路由 → drain 停机（§13.2，逆序由 cordis 保证）----
+  // ============ 12) effect 生命周期（依赖序手工逆排） ============
   ctx.effect(() => {
     return async () => {
+      for (const off of [offActivity, offStop]) {
+        if (typeof off === 'function') { try { off() } catch { /* 已被宿主先行卸载 */ } }
+      }
+      if (typeof sentinel !== 'undefined' && sentinel !== null) { try { sentinel.stop() } catch { /* 尽力而为 */ } }
+      for (const off of offRest) { try { off() } catch { /* 忽略 */ } }
+      if (offAdmission) { try { offAdmission() } catch { /* 忽略 */ } }
+      if (offUsage) { try { offUsage() } catch { /* 忽略 */ } }
+      for (const off of taskmgrOffs) { try { off() } catch { /* 忽略 */ } }
       if (unregister) { try { unregister() } catch { /* 已被宿主先行卸载 */ } }
       const g = gw ?? await started.catch(() => null)
       if (g) await g.close().catch(() => { /* 尽力而为 */ })
+      try { bus.dispose() } catch { /* 忽略 */ }
     }
   })
+}
+
+/** Sentinel 告警类型重导出（本文件 alert 回调引用用）。 */
+declare namespace Sentinel {
+  export type Alert = import('./sentinel.js').SentinelAlert
 }

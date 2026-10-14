@@ -129,7 +129,9 @@ test('read maxBytes / write base64 / persist destPath 透传', async () => {
   await tool(tools, 'release_share').execute({ shareId: 'sh1' }, exec());
   assert.deepEqual(calls[0], ['read', 's1', 'p', { maxBytes: 64 }]);
   assert.deepEqual(calls[1].slice(0, 3), ['write', 's1', 'p']);
-  assert.deepEqual(calls[1][4], { base64: true });
+  // base64 由工具适配器解码为 Buffer 后入池（池内核只收 string | Buffer）。
+  assert.ok(Buffer.isBuffer(calls[1][3]), 'write base64 → Buffer');
+  assert.equal(calls[1][3].toString('utf8'), 'hi');
   assert.deepEqual(calls[2], ['persist', 's1', 'p', 'out/result.txt']);
   assert.deepEqual(calls[3], ['releaseShare', 'sh1']);
 });

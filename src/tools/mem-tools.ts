@@ -27,7 +27,8 @@ import { sessionIdOf, cwdOf } from './types.js';
 export interface MemPoolToolFace {
   alloc(sessionId: string, name: string, bytes: number): unknown;
   read(sessionId: string, name: string, opts?: { maxBytes?: number }): unknown;
-  write(sessionId: string, name: string, data: string | Buffer, opts?: { base64?: boolean }): unknown;
+  /** opts 对齐 MemWriteOpts（maxBytes 写入上限保护）；base64 解码归工具适配器。 */
+  write(sessionId: string, name: string, data: string | Buffer, opts?: { maxBytes?: number }): unknown;
   free(sessionId: string, name: string): unknown;
   persist(sessionId: string, name: string, destPath: string): unknown;
   share(sessionId: string, name: string): unknown;
@@ -109,7 +110,11 @@ export function createMemTools(deps: MemToolsDeps): RawToolDef[] {
     def('mem_write', '写入 .agent-mem 页（text 或 base64）。',
       { name: { type: 'string' }, content: { type: 'string', description: '文本内容' }, base64: { type: 'boolean', description: 'true = content 为 base64' } },
       ['name', 'content'],
-      (pool, args, exec) => withSession(exec, (sid) => okResult(args.base64 === true ? pool.write(sid, String(args.name), String(args.content), { base64: true }) : pool.write(sid, String(args.name), String(args.content))))),
+      (pool, args, exec) => withSession(exec, (sid) => {
+        // base64 解码归工具适配器（池内核只收 string | Buffer）。
+        const data = args.base64 === true ? Buffer.from(String(args.content), 'base64') : String(args.content);
+        return okResult(pool.write(sid, String(args.name), data));
+      })),
     def('mem_free', '释放 .agent-mem 页（引用计数 -1，到 0 真删）。',
       { name: { type: 'string' } }, ['name'],
       (pool, args, exec) => withSession(exec, (sid) => okResult(pool.free(sid, String(args.name))))),
