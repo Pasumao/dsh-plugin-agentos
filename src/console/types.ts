@@ -157,6 +157,8 @@ export interface ConsoleHostOptions {
   spawn?: ConsoleSpawn;
   /** 平台判定 seam（缺省 process.platform === 'win32'）。 */
   isWindows?: boolean;
+  /** C8 台账注入（加法式扩展 2026-10-14，形状见 ConsoleLedgerLike；缺省 = 无台账裸跑）。 */
+  ledger?: ConsoleLedgerLike;
 }
 
 /** 进程最小面（child_process.ChildProcess 的结构化子集，可 fake）。 */
@@ -193,4 +195,23 @@ export interface ConsoleErrorBody {
     queued: number;
     maxJobs: number;
   };
+}
+
+// ---------- 加法式扩展（2026-10-14 P4 重建批次；仅补接口，既有条款零改动） ----------
+
+/** C8 台账最小面（§8.2 F9 孤儿收割配套）。
+ *
+ *  加法原因：F9 条款要求「构造时接收 ledger」，但冻结契约原文漏列该注入字段。
+ *  host 只依赖此结构形状（不直接 import ledger 模块，内核内单向依赖保持
+ *  host → types only）；console/ledger.ts 的 ShellLedger 结构兼容本面。
+ */
+export interface ConsoleLedgerLike {
+  /** 常驻壳 spawn 成功即登记（pid 台账 + 当前 bootId 戳）。 */
+  register(entry: { pid: number; sessionId: string; consoleName: string; startedAt: number }): void;
+  /** 壳退出/被杀/回收时注销。 */
+  unregister(pid: number): void;
+  /** 跨 boot 孤儿收割（boot() 时调用；返回值形状由实现自定，host 不消费）。 */
+  reclaimOrphans(): unknown;
+  /** dispose 排水：台账清空（杀全部壳后调用）。 */
+  clear(): void;
 }
