@@ -10,8 +10,17 @@
  *   语义          防抖（连续 N 次异常才告警）/ 去重（同项活跃告警不重复发）/
  *                 恢复（异常→正常边界发 resolved，恰一次）
  *
- * 本文件为契约+骨架（2026-10-13 勘误横幅：P5/P7 壳件批次丢失，本批重建），
- * Agent C 填实实现与 tests/p5 单测；check 面全注入保证零网络单测。
+ * 实现注记（2026-10-13 重建批次）：
+ *   - 定时器：链式 setTimeout 自续（非 setInterval——stop 即断链）；注入面为
+ *     SentinelOptions.setTimeoutFn / clearTimeoutFn（可选；缺省全局真定时器，
+ *     stop() 清理）。单测注 fake 定时器即可零真实等待。
+ *   - checkOnce 独立于定时路径（定时回调内部也走它）：doctor（§31.1）手动驱动
+ *     复用同一状态机——防抖/去重/恢复在手动路径同样生效。
+ *   - 恢复语义跨 stop 成立：活跃告警保留在状态里，stop 后 checkOnce 探到正常
+ *     仍发 resolved 恰一次。
+ *   - 单项 check 抛错 = 该项异常（detail 带错误消息），绝不炸整轮核对；
+ *     alert 回调抛错被吞（告警通道故障不影响核对循环）。
+ *
  * 零依赖纪律：仅 node: 内置类型。
  */
 
@@ -38,6 +47,10 @@ export interface SentinelChecks {
   rssFd(): Promise<{ ok: boolean; detail: string }>;
 }
 
+/** 注入定时器形状（与全局 setTimeout/clearTimeout 同构）。 */
+export type SentinelSetTimeout = (callback: () => void, ms: number) => unknown;
+export type SentinelClearTimeout = (handle: unknown) => void;
+
 /** 哨兵选项（注入时钟/间隔/防抖窗——单测确定性）。 */
 export interface SentinelOptions {
   checks: SentinelChecks;
@@ -48,6 +61,10 @@ export interface SentinelOptions {
   /** 告警回调（壳层桥接 stderr/总线/dsh-notify）。 */
   alert?: (entry: SentinelAlert) => void;
   now?: () => number;
+  /** 注入定时器（缺省全局 setTimeout；stop() 清理）。 */
+  setTimeoutFn?: SentinelSetTimeout;
+  /** 注入清定时器（缺省全局 clearTimeout）。 */
+  clearTimeoutFn?: SentinelClearTimeout;
 }
 
 /** 告警/恢复事件（恢复 kind='resolved'，恰一次）。 */
@@ -58,27 +75,140 @@ export interface SentinelAlert {
   t: number;
 }
 
+/** 五项核对清单（键 ↔ 注入面方法的固定对应）。 */
+const CHECK_ITEMS: readonly { item: string; pick: (checks: SentinelChecks) => () => Promise<{ ok: boolean; detail: string }> }[] = [
+  { item: 'gateway-health', pick: (c) => c.gatewayHealth },
+  { item: 'instance-count', pick: (c) => c.instanceCount },
+  { item: 'takeover-map', pick: (c) => c.takeoverMap },
+  { item: 'loop-lag', pick: (c) => c.loopLag },
+  { item: 'rss-fd', pick: (c) => c.rssFd },
+];
+
+/** 单项状态机：连续异常计数 + 活跃告警（去重闩）。 */
+interface SentinelItemState {
+  streak: number;
+  active: SentinelAlert | null;
+}
+
 /**
  * Sentinel — 定时核对 + 防抖/去重/恢复状态机。
  * start() 幂等；stop() 后 checkOnce 仍可手动驱动（doctor 视图复用 §31.1）。
  */
 export class Sentinel {
-  /** 骨架期：Agent C 按上述契约填实（防抖/去重/恢复状态机）。 */
-  constructor(_options: SentinelOptions) {
-    void _options;
+  #options: SentinelOptions;
+  #running = false;
+  #timer: unknown = null;
+  #states = new Map<string, SentinelItemState>();
+
+  constructor(options: SentinelOptions) {
+    this.#options = options;
   }
-  /** 启动定时核对（幂等；已启动返回 false）。 */
+
+  /** 启动定时核对（幂等；已启动返回 false）。首核在 intervalMs 之后（即时核对走 checkOnce）。 */
   start(): boolean {
-    return false;
+    if (this.#running) return false;
+    this.#running = true;
+    this.#schedule();
+    return true;
   }
+
   /** 停止（幂等；定时器清空，活跃告警保留——恢复语义跨 stop 仍成立）。 */
-  stop(): void {}
+  stop(): void {
+    this.#running = false;
+    if (this.#timer !== null) {
+      this.#clearTimeoutFn()(this.#timer);
+      this.#timer = null;
+    }
+  }
+
   /** 手动执行一轮核对（返回五项结果；定时路径内部也走这里）。 */
   async checkOnce(): Promise<SentinelCheckResult[]> {
-    return [];
+    const checks = this.#options.checks;
+    const now = this.#now();
+    const debounceN = Math.max(1, Math.floor(this.#options.debounceN ?? 2));
+    const results = await Promise.all(
+      CHECK_ITEMS.map(async ({ item, pick }): Promise<SentinelCheckResult> => {
+        let ok = false;
+        let detail: string;
+        try {
+          const r = await pick(checks)();
+          ok = Boolean(r?.ok);
+          detail = String(r?.detail ?? '');
+        } catch (err) {
+          detail = `check-error: ${err instanceof Error ? err.message : String(err)}`;
+        }
+        return { item, ok, detail };
+      }),
+    );
+    for (const r of results) {
+      const state = this.#states.get(r.item) ?? { streak: 0, active: null };
+      if (r.ok) {
+        state.streak = 0;
+        if (state.active) {
+          // 恢复边界：resolved 恰一次，闩即撤（再异常重新走防抖）
+          state.active = null;
+          this.#states.set(r.item, state);
+          this.#emit({ kind: 'resolved', item: r.item, detail: r.detail, t: now });
+        } else {
+          this.#states.set(r.item, state);
+        }
+      } else {
+        state.streak += 1;
+        if (!state.active && state.streak >= debounceN) {
+          state.active = { kind: 'alert', item: r.item, detail: r.detail, t: now };
+          this.#states.set(r.item, state);
+          this.#emit(state.active); // 去重：活跃期间不重复发
+        } else {
+          this.#states.set(r.item, state);
+        }
+      }
+    }
+    return results;
   }
+
   /** 当前活跃告警项键集（面板/doctor 消费）。 */
   activeItems(): readonly string[] {
-    return [];
+    const items: string[] = [];
+    for (const [key, state] of this.#states) {
+      if (state.active) items.push(key);
+    }
+    return items;
+  }
+
+  // ---------- 内部 ----------
+
+  #schedule(): void {
+    if (!this.#running) return;
+    this.#timer = this.#setTimeoutFn()(() => {
+      this.#timer = null;
+      if (!this.#running) return;
+      void this.checkOnce().catch(() => {});
+      this.#schedule();
+    }, this.#intervalMs());
+  }
+
+  #emit(entry: SentinelAlert): void {
+    try {
+      this.#options.alert?.(entry);
+    } catch {
+      // 告警通道故障不反噬核对循环（§29.3 哨兵自身必须永远活着）
+    }
+  }
+
+  #now(): number {
+    return this.#options.now ? this.#options.now() : Date.now();
+  }
+
+  #intervalMs(): number {
+    const v = this.#options.intervalMs;
+    return typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : 60_000;
+  }
+
+  #setTimeoutFn(): SentinelSetTimeout {
+    return this.#options.setTimeoutFn ?? ((cb: () => void, ms: number) => setTimeout(cb, ms));
+  }
+
+  #clearTimeoutFn(): SentinelClearTimeout {
+    return this.#options.clearTimeoutFn ?? ((handle: unknown) => clearTimeout(handle as ReturnType<typeof setTimeout>));
   }
 }
