@@ -5,7 +5,11 @@
  * 零依赖惯例（KB §2.1 + WORKSPACE\plugins\README.md）：工具用**原始 JSON Schema
  * definition** 形状注册（ctx.tools.register 原生通道）——自动享受权限闸门
  *（tools/pre-execute，windows-guard 同闸）、context-trim 门控、工具展示层；
- * 不 import @deepseek-ai/*。
+ * 不 import ＠deepseek-ai/*。
+ *
+ * 工具执行结果纪律：**返回结构化结果、绝不 throw 给宿主**——错误以
+ * `{ ok: false, error: { code, message, ... } }` 返回（镜像网关错误 JSON 族），
+ * 模型可读可行动（分批/改参数），工具轮次不炸。
  *
  * 本文件只定结构化注入面；实现分 tools/mem-tools.ts / tools/console-tools.ts /
  * tools/lifecycle.ts 三件（架构师批次交付，tests/p5b 以 stub 注入锁定）。
@@ -53,23 +57,14 @@ export function buildSteerMessage(text: string): {
   };
 }
 
-/** 工具面装配依赖（壳层 buildSys 组装；全部可空——对应服务缺席时工具不注册）。 */
-export interface ToolWiringDeps {
-  /** ConsoleHost 已启动时注册 console_run/console_status。 */
-  consoleHost?: {
-    run(spec: unknown, onComplete?: unknown): Promise<unknown> | unknown;
-    status(jobId: string, since?: number): unknown;
-  };
-  /** MemPool 注册表（按会话 cwd 惰性建池——壳层注入 factory，非池实例本身）。 */
-  memPoolFor(cwd: string): {
-    alloc(name: string, bytes: number): unknown;
-    read(name: string, opts?: unknown): unknown;
-    write(name: string, data: unknown, opts?: unknown): unknown;
-    free(name: string): unknown;
-    persist(name: string, destPath: string): unknown;
-    share(name: string): unknown;
-    releaseShare(shareId: string): unknown;
-    gc(sessionId?: string): unknown;
-    stat(): unknown;
-  } | null;
+/** 工具执行期间解析会话 id；无会话上下文返回 null（工具据此报 MEM_NO_SESSION）。 */
+export function sessionIdOf(exec: ToolExecFace): string | null {
+  const id = exec.agent?.session?.id;
+  return typeof id === 'string' && id !== '' ? id : null;
+}
+
+/** 工具执行期间解析会话 cwd（本地惯例：exec.agent.session.header.cwd，兜底 process.cwd()）。 */
+export function cwdOf(exec: ToolExecFace): string {
+  const cwd = exec.agent?.session?.header?.cwd;
+  return typeof cwd === 'string' && cwd !== '' ? cwd : process.cwd();
 }
