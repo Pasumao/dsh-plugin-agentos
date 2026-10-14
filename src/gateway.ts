@@ -34,7 +34,7 @@ import type {
   UpstreamConfig,
 } from './types.js'
 
-export const VERSION = '0.6.0'
+export const VERSION = '0.7.0'
 // 常量单一事实来源 = routes.ts（避免各模块自持副本漂移——0.2.1 前 routes.ts
 // 的 PLUGIN_ID 曾停留旧插件名 'dsh-plugin-agentos'）。再导出维持 gateway 模块
 // 对外面（shell index.ts / CLI / selfcheck·smoke 从 gateway.js 取）。

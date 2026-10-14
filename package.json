@@ -1,11 +1,13 @@
 {
   "name": "dsh-plugin-agentos",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "Agent OS scheduling gateway for DeepSeek Harness (pure TypeScript, zero runtime dependencies). DeepSeek Harness (dsh) 插件：host 侧 LLM 调度网关（并发/队列/重试/优雅停机），可作插件挂载或独立进程运行。",
   "type": "module",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
-  "bin": { "agentos-gateway": "dist/gateway/index.js" },
+  "bin": {
+    "agentos-gateway": "dist/gateway/index.js"
+  },
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "selfcheck": "node scripts/selfcheck.mjs",
@@ -13,14 +15,29 @@
     "shellcheck": "node scripts/shell-check.mjs",
     "test:node": "node --test \"tests/**/*.test.mjs\""
   },
-  "files": ["dist", "scripts", "cordis.patch.yml", "README.md", "docs"],
+  "files": [
+    "dist",
+    "scripts",
+    "cordis.patch.yml",
+    "README.md",
+    "docs"
+  ],
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"
     }
   },
-  "engines": { "node": ">=18" },
-  "keywords": ["dsh", "dsh-plugin", "deepseek-harness", "agentos", "gateway", "scheduler"],
+  "engines": {
+    "node": ">=18"
+  },
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "agentos",
+    "gateway",
+    "scheduler"
+  ],
   "license": "MIT",
   "peerDependencies": {
     "@deepseek-ai/cordis": "^4.0.4"

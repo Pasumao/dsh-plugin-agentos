@@ -1213,14 +1213,17 @@ node assert.mjs --exp E2-a --mock http://127.0.0.1:9001 --report <绝对路径>/
 
 > 设计书盘点项 + 验证方案十个新模块（A1/A2/B3–B6/C7–C10）合并为一张总表。标 ✅ 的已建成。
 
-> **⚠️ 2026-10-13 勘误（改名事故次生损失）**：本表与 §30 中标记「2026-10-10/11 已落地」
-> 的以下条目，其代码已随 2026-10-11 目录改名（.git 丢失、仅工作树迁移）**一并丢失**，
-> 当前仓库（v0.5.0，153 套件）实际不存在，自 v0.6.0 起按原规格重建：A2 shadow-telemetry、
-> B3 identity-ledger、B4 usage-adapter、C10 cache-telemetry（含迁移计数）、网关事件流、
-> §29.4-1 事件总线 / §29.4-2 预算 / §29.4-4 usage 对账、§29.4-13 容量探测、§29.4-14 去重
-> 窗口、§29.4-18 红灯板、C7 哨兵、C8 台账收割内核、P4 console、P5 taskmgr+面板、
-> P6 mem、sentinel/discipline/tools 壳件。**重建完成前以仓库实际文件为准**；字段契约
-> 幸存于 `docs/telemetry-notes.md` / `docs/p2b-notes.md` / `docs/p2-spec.md` 与本文章节本体。
+> **⚠️ 2026-10-13 勘误（改名事故次生损失）→ ✅ 2026-10-14 重建收官**：本表与 §30 中标记
+> 「2026-10-10/11 已落地」的以下条目，其代码曾随 2026-10-11 目录改名（.git 丢失、仅工作树
+> 迁移）一并丢失：A2 shadow-telemetry、B3 identity-ledger、B4 usage-adapter、C10
+> cache-telemetry（含迁移计数）、网关事件流、§29.4-1 事件总线 / §29.4-2 预算 / §29.4-4
+> usage 对账、§29.4-13 容量探测、§29.4-14 去重窗口、§29.4-18 红灯板、C7 哨兵、C8 台账
+> 收割内核、P4 console、P5 taskmgr+面板、P6 mem、sentinel/discipline/tools 壳件。
+> **两批重建全部进树**：v0.6.0（遥测层 + P8 数据内核）+ v0.7.0（P4/P6/P5 内核 + 壳后半 +
+> buildSys 总接线；selfcheck 15 + smoke 29 + shellcheck 17 + node:test 467 全绿，批次映射
+> 见 设计说明.md「v0.7.0 重建批次映射」）。本表与 §30 的「已落地」表述自 v0.7.0 起重新
+> 与仓库一致；字段契约幸存文档（docs/telemetry-notes.md 等）保留作历史依据。
+> 真机门（E11–E14/M3/E15/P3）不受重建影响，照旧等用户。
 
 ### 29.1 验证支撑类
 

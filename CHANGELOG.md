@@ -1,5 +1,50 @@
 # Changelog
 
+## 0.7.0（P4/P6/P5 内核 + 壳后半总装批次：改名事故丢失件的第二批（收官批）重建）
+
+> 背景接续 0.6.0：本批把勘误横幅所列的**全部剩余丢失件**一次重建完毕——P4 console、
+> P6 mem、P5 taskmgr+客户端面板、C7 哨兵、AGENTS 纪律段、tools 壳后半、P8 壳层桥接。
+> 三并行子智能体（git worktree 隔离：feat/p4-console / feat/p6-mem / feat/p5-taskmgr）
+> + 架构师契约桩预提交与 buildSys 总接线。**回归 selfcheck 15 + smoke 29 + shellcheck 17
+> + node:test 467 全绿**（0.6.0 基线 298 → +169：p4 36 / p6 38 / p5 67 / p5b 28）。
+> 至此 §29/§30 勘误横幅所列丢失清单全部进树，「以仓库实际文件为准」与文档描述重新一致。
+
+- **P4 console（Agent A，36 用例/228 断言）**：`src/console/`——host（§8.1 三模式/
+  持久壳池 pwsh→powershell 候选回退/两段超时 taskkill→grace→/F/独立池
+  CONSOLE_POOL_BUSY/F11 23h 保留/F12 归档互锁 probe+drain/会话级联 kill）+ text
+  （UTF-8 流式解码/CP936 乱码启发式/tailLines）+ ledger（C8 shells.json 原子写/
+  bootId 陈旧判定/reclaimOrphans 跨 boot 收割）。**实弹收获**：PS Base64 提交
+  三层闭合少一括号即 MissingEndParenthesisInExpression 静默挂死（真进程测试当场
+  抓获）；纯 cmdlet 不设 `$LASTEXITCODE`，哨兵回退 `$?` 两态。真机 E13-⑤/⑥ 待验。
+- **P6 mem（Agent B，38 用例/238 断言）**：`src/mem/pool.ts` MemPool——§9.1 布局
+  （swap/checkpoints P9 不建）+ §9.2 全 syscall 面（alloc/read/write/free/persist/
+  share/retain/release/readShare/gc/gcSession/reclaimOrphans/stat/scratchJobsDir，
+  全结构化返回）+ §9.3 P6 分期（配额 MEM_OOM 恰等额放行/write 增量 charge/生命周期
+  GC/孤儿台账∪磁盘双对照/水位>90% 简化驱逐）+ E12-⑥ 逃逸三路白名单 + EBUSY 补偿
+  删除队列 + pool.json temp+rename。加法式扩展：MEM_IO 码/addRef/diag。
+- **P5 taskmgr + C7 + 纪律段 + 客户端面板（Agent C，67 用例/320 断言位）**：
+  `src/taskmgr/`（redlight 单灯 10min TTL 惰性过期/aggregate 六源聚合 F5 三档/delta
+  零流量差量/publisher 零定时器 tick 面/route 三路由——SSE 订阅先缓冲后全量按
+  (ts,seq) 新鲜度补放、Bearer+`?token=` 双通道）+ `src/sentinel.ts` 填实（五项核对
+  防抖/去重/恢复跨 stop）+ `src/discipline.ts` 填实（shadow 恒 null 锁死）+
+  `lib/client.js` 免构建 ModuleLoader 面板（keyed slot key='agentos-taskmgr'/
+  priority=424242 唯一值——同 key 同 priority 撞车=白屏教训；SSE 消费/F5 按钮规则/
+  防御式 apply）。
+- **架构师接线**：契约桩五件预提交（console/mem/taskmgr types + sentinel/discipline
+  骨架）→ `normalizeConfig` 补 §14.1 mem/console 归一键（丢失批次指出的真机阻断
+  隐患，selfcheck 键集机检同步）→ tools 壳后半三件（mem＿＊九工具/console＿＊两工具/
+  steer 回投+归档互锁 wiring，tests/p5b 28 用例）→ 遗留小项（pool persist
+  tmp+rename 原子写统一、affinityView 暴露 borrowed/borrowLimit）→ `index.ts` 壳 v2
+  buildSys 总接线：网关事件三桥（八事件→AgentosBus gateway 频道；admission→ledger
+  commit/usage→deliver+budget.record/left broken→break）、红灯判据（§29.4-18 sess:
+  身份置红）、mem 池注册表（cwd 惰性建池+sessionId→cwd 学习表桥 jobsDirOf→
+  scratchJobsDir）、任务管理器三路由+1s tick（无订阅者 5s 降频）、kill-subagent
+  best-effort（中断/暂停准入 pending-E13 显式灰）、C7 哨兵 60s 挂载、纪律段 enforce
+  注入、/agentos/status subsystems 视图。
+- **真机门不变**：E11（P1.5 错误映射）/E12（mem）/E13（console+面板）/E14（共挂）
+  等用户重启 desktop（挂载刷新三件套：删 profile 副本→pnpm install→自检）；
+  M3/M8-live、E15 影子、P3（E16）照旧按序。
+
 ## 0.6.0（遥测层 + P8 数据内核重建批次：改名事故丢失件的第一批重建）
 
 > 背景：2026-10-11 目录改名（dsh-plugin-agentos-ts → dsh-plugin-agentos）经 git-archive
