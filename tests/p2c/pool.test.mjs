@@ -466,7 +466,7 @@ test('stats：affinityView 定版形状（cacheMigrate 恒为数字）', () => {
   const fresh = m.affinityView();
   assert.equal(typeof fresh.cacheMigrate, 'number'); // E6 探测读它，恒为数字
   assert.equal(fresh.cacheMigrate, 0);
-  assert.deepEqual(Object.keys(fresh.pools.sim), ['mode', 'bindings', 'hotClasses', 'members']);
+  assert.deepEqual(Object.keys(fresh.pools.sim), ['mode', 'bindings', 'hotClasses', 'members', 'borrowed', 'borrowLimit']); // v0.7.0 补 borrow 计数
   assert.equal(fresh.pools.sim.mode, 'session-chain');
   assert.equal(fresh.pools.sim.bindings, 0);
   assert.deepEqual([...fresh.pools.sim.hotClasses], []);
@@ -474,6 +474,8 @@ test('stats：affinityView 定版形状（cacheMigrate 恒为数字）', () => {
   const r = m.resolvePoolForRequest({ 'x-deepseek-harness-session-id': 'sv' }, [{ role: 'user', content: 'v' }]);
   const v2 = m.affinityView();
   assert.equal(v2.pools.sim.bindings, 1);
+  assert.equal(v2.pools.sim.borrowed, 0); // 未借用
+  assert.equal(v2.pools.sim.borrowLimit, 2); // max(1, floor(0.25 × Σ成员 sem=4+4))
   const placedOn = r.memberId;
   assert.equal(v2.pools.sim.members[placedOn].bound, 1);
   assert.equal(v2.pools.sim.members[placedOn].windowShare, 1); // 唯一放置 → 窗口占比 1

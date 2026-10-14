@@ -59,7 +59,7 @@
  * 零运行时依赖：仅 node:crypto / node:fs/promises（node: 内置）。
  */
 import { createHash } from 'node:crypto';
-import { readFile as fsReadFile, writeFile as fsWriteFile } from 'node:fs/promises';
+import { readFile as fsReadFile, rename as fsRename, writeFile as fsWriteFile } from 'node:fs/promises';
 
 // ---------- 本地类型（types.ts 属冻结区，按约定在本模块内定义，架构师合并时统一收编） ----------
 
@@ -110,6 +110,11 @@ export interface PoolOptions {
 export interface PoolPersistIo {
   readFile(path: string): Promise<string>;
   writeFile(path: string, data: string): Promise<void>;
+  /**
+   * 原子改名（v0.7.0 起 tmp+rename 统一与 budget/console 台账同款）；可选——
+   * 旧 fake io 只实现两件套时自动退回直写（行为兼容，测试不破）。
+   */
+  rename?(from: string, to: string): Promise<void>;
 }
 
 /**
@@ -215,12 +220,16 @@ export interface StealVerdict {
   readonly borrowed: number;
 }
 
-/** 单池亲和视图（§5.8.3 stats 定版形状）。 */
+/** 单池亲和视图（§5.8.3 stats 定版形状；v0.7.0 补 borrow 计数——work-steal 额度可观测）。 */
 export interface PoolAffinityView {
   readonly mode: PoolAffinityMode;
   readonly bindings: number;
   readonly hotClasses: readonly string[];
   readonly members: Record<string, { readonly bound: number; readonly windowShare: number }>;
+  /** 当前活跃借用数（borrows Map；非 big 池恒 0）。 */
+  readonly borrowed: number;
+  /** 借用上限 max(1, floor(workStealMaxShare × Σbig 成员 sem))。 */
+  readonly borrowLimit: number;
 }
 
 /** /scheduler/stats 顶层 affinity 键（cacheMigrate 恒为数字，E6 探测读它）。 */
@@ -306,6 +315,9 @@ const defaultPersistIo: PoolPersistIo = {
   readFile: (path) => fsReadFile(path, 'utf8'),
   writeFile: async (path, data) => {
     await fsWriteFile(path, data, 'utf8');
+  },
+  rename: async (from, to) => {
+    await fsRename(from, to);
   },
 };
 
@@ -896,7 +908,14 @@ export class PoolManager {
       const hotClasses: string[] = [];
       for (const [c, h] of pool.hot) if (h) hotClasses.push(c);
       hotClasses.sort();
-      pools[pid] = { mode: pool.affinity, bindings: pool.bindings.size, hotClasses, members };
+      pools[pid] = {
+        mode: pool.affinity,
+        bindings: pool.bindings.size,
+        hotClasses,
+        members,
+        borrowed: this.borrows.get(pid) ?? 0,
+        borrowLimit: this.borrowLimitFor(pool),
+      };
     }
     return { cacheMigrate: this.cacheMigrateTotal, pools };
   }
@@ -985,10 +1004,25 @@ export class PoolManager {
     if (p === null || p.path === undefined) return;
     const io = p.io ?? defaultPersistIo;
     try {
-      await io.writeFile(p.path, this.serializePersist());
+      await this.atomicWrite(io, p.path, this.serializePersist());
     } catch (e) {
       this.warn(`pool: persist write failed (bindings kept in memory): ${errText(e)}`);
     }
+  }
+
+  /**
+   * v0.7.0 起 tmp+rename 原子写（与 budget 台账/console shells.json 同款——防
+   * 半截文件被下次 boot 读成损坏空表）；注入 io 未提供 rename 时退回直写（旧
+   * fake io 兼容，行为不破）。
+   */
+  private async atomicWrite(io: PoolPersistIo, path: string, data: string): Promise<void> {
+    if (typeof io.rename === 'function') {
+      const tmp = `${path}.tmp`;
+      await io.writeFile(tmp, data);
+      await io.rename(tmp, path);
+      return;
+    }
+    await io.writeFile(path, data);
   }
 
   /**
@@ -1006,7 +1040,7 @@ export class PoolManager {
       const json = this.serializePoolRows(pool, false);
       if (this.lastWrittenPerPool.get(pid) === json) continue; // 未脏不写
       try {
-        await io.writeFile(path, json);
+        await this.atomicWrite(io, path, json);
         this.lastWrittenPerPool.set(pid, json);
       } catch (e) {
         this.warn(`pool[${pid}]: persist write failed (bindings kept in memory): ${errText(e)}`);
