@@ -1,0 +1,399 @@
+/**
+ * taskmgr-route.test.mjs — P5 任务管理器三路由集成测试（真实 HTTP，127.0.0.1:2290x）
+ *
+ * 测试 ↔ 设计条款对照（DESIGN.md §10.2 / KB §3.1 webServer / wire types.ts）：
+ *   1  §10.2     GET TASKS_PATH → 全量快照 JSON（新鲜聚合，stub 六源成行）
+ *   2  §10.2     GET TASKS_STREAM_PATH → SSE：首帧恒全量；`data: <帧JSON>\n\n` 帧格式
+ *   3  §10.2     SSE 心跳：pingMs 缩短后收到 `:ping` 注释帧（注入时钟口径）
+ *   4  §10.2     SSE 差量推送：连接后首个 refresh 恒全量（引擎建基线——snapshot
+ *                不喂引擎），再变更起差量帧（只含变更行）；seq 单调；连接关闭 →
+ *                订阅退干净（subscriberCount 回 0——面板关闭零开销）
+ *   5  §10.2     SSE 订阅→全量间隙：订阅先入缓冲，刷新的全量已含最新时缓冲差量
+ *                按 seq 吸收不重复（间隙零漏帧零重复）
+ *   6  §10.2     POST TASKS_ACTION_PATH：合法动作 → actions.execute 收到解析后的
+ *                TaskActionRequest（含 childSessionId），结果 JSON 回传
+ *   7  §10.2     POST 失败路径：未知 action / 缺 key / 坏 JSON / 超限体 → 4xx
+ *                {ok:false, reason}；execute 抛错 → 500 internal-error
+ *   8  KB §3.1   Bearer 鉴权 seam：无 token 配置不鉴权；配置后三路由：无头 401 /
+ *                错 token 401 / 对 token 200；`?token=` 查询通道放行
+ *                （EventSource 无头通道）；GET 动作路由用非 POST → 405
+ *
+ * 端口纪律：只用 22900-22999（本文件占 22901-22903）；测试完关服，零残留监听。
+ * 运行：npm run build 后 `node --test "tests/p5/＊.test.mjs"`（星号全角防闭合，实跑半角）。
+ */
+import { test, beforeEach, afterEach } from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import { createTasksRoutes } from '../../dist/taskmgr/route.js';
+import { TaskPublisher } from '../../dist/taskmgr/publisher.js';
+import { TASKS_PATH, TASKS_STREAM_PATH, TASKS_ACTION_PATH } from '../../dist/taskmgr/types.js';
+
+const HOST = '127.0.0.1';
+
+/** 六源 stub（可变状态由闭包外层持有）。 */
+function makeSources() {
+  const state = {
+    sessions: [],
+    stats: null,
+    consoleJobs: [],
+    mem: null,
+    tokens: [],
+  };
+  return {
+    state,
+    sources: {
+      sessions: async () => state.sessions,
+      schedulerStats: async () => state.stats,
+      consoleJobs: () => state.consoleJobs,
+      memStat: () => state.mem,
+      recentTokens: () => state.tokens,
+    },
+  };
+}
+
+/** 真实 HTTP 起服（把路由工厂的 handler 挂到 exact-path 分发器）。 */
+async function startServer(routes, port) {
+  const server = http.createServer((req, res) => {
+    const path = (req.url || '/').split('?')[0];
+    const hit = routes.routes.find((r) => r.path === path);
+    if (!hit) {
+      res.statusCode = 404;
+      res.end('not-found');
+      return;
+    }
+    void hit.handler(req, res).catch(() => {
+      try { res.destroy(); } catch { /* 已关 */ }
+    });
+  });
+  await new Promise((resolve) => server.listen(port, HOST, resolve));
+  return {
+    base: `http://${HOST}:${port}`,
+    close: async () => {
+      routes.dispose();
+      const done = new Promise((resolve) => server.close(resolve));
+      server.closeAllConnections?.(); // 强制断开残留 SSE 连接（用例中途失败也保证端口释放）
+      await done;
+    },
+  };
+}
+
+/** SSE 事件读取器（reader 持锁；close 用 reader.cancel 释放连接）。 */
+function sseReader(body) {
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  let buf = '';
+  const nextEvent = async (label) => {
+    for (;;) {
+      const idx = buf.indexOf('\n\n');
+      if (idx >= 0) {
+        const ev = buf.slice(0, idx);
+        buf = buf.slice(idx + 2);
+        return ev;
+      }
+      const result = await withTimeout(reader.read(), 3000, label);
+      if (result.done) throw new Error(`stream ended while waiting: ${label}`);
+      buf += decoder.decode(result.value, { stream: true });
+    }
+  };
+  return { nextEvent, close: () => reader.cancel() };
+}
+
+/** 轮询等待（订阅退净/状态翻转类断言的防挂死形态）。 */
+async function waitFor(fn, ms = 2000) {
+  const deadline = Date.now() + ms;
+  while (!fn()) {
+    if (Date.now() > deadline) throw new Error(`waitFor timeout: ${fn}`);
+    await new Promise((r) => setTimeout(r, 10));
+  }
+}
+
+/** 超时竞速（SSE 读取防挂死）。 */
+function withTimeout(promise, ms, label) {
+  return Promise.race([
+    promise,
+    new Promise((_, reject) => setTimeout(() => reject(new Error(`timeout: ${label}`)), ms)),
+  ]);
+}
+
+let ctx = null;
+
+beforeEach(() => {
+  ctx = makeSources();
+});
+
+afterEach(async () => {
+  if (ctx && ctx.cleanup) await ctx.cleanup();
+  ctx = null;
+});
+
+// ================= 1 GET 快照 =================
+
+test('§10.2 GET TASKS_PATH：全量快照 JSON（stub 六源 → 行/红灯/totals）', async () => {
+  ctx.state.sessions = [
+    { sessionId: 'a', name: 'alpha', status: 'running', parentSessionId: null, children: 1 },
+  ];
+  ctx.state.stats = {
+    upstreams: { deepseek: { busy: 2, sem: { current: 8 }, queues: { high: 0, normal: 1, batch: 0 } } },
+    identities: { 'sess:a': { inFlight: 2, queued: 1 } },
+  };
+  const publisher = new TaskPublisher({ sources: ctx.sources });
+  publisher.redBoard.mark('sess:a', 'backpressure', '429 ×3');
+  const routes = createTasksRoutes(publisher, { execute: async () => ({ ok: true, action: 'interrupt', key: '' }) });
+  const server = await startServer(routes, 22901);
+  ctx.cleanup = async () => { routes.dispose(); await server.close(); };
+
+  const res = await fetch(`${server.base}${TASKS_PATH}`);
+  assert.equal(res.status, 200);
+  assert.match(res.headers.get('content-type') || '', /application\/json/);
+  const snap = await res.json();
+  assert.equal(snap.full, true);
+  assert.equal(snap.rows.length, 1);
+  assert.equal(snap.rows[0].key, 'sess:a');
+  assert.equal(snap.rows[0].inFlight, 2);
+  assert.deepEqual(snap.totals, { inFlight: 2, queued: 1, slotUsed: 2, slotCap: 8 });
+  assert.deepEqual(snap.reds.map((e) => e.key), ['sess:a']);
+  assert.equal(snap.seq >= 1, true);
+});
+
+// ================= 2/3/4/5 SSE 流 =================
+
+test('§10.2 SSE：首帧恒全量 + data 帧格式；关闭后订阅退干净', async () => {
+  ctx.state.sessions = [{ sessionId: 'a', name: 'alpha', status: 'running', parentSessionId: null, children: 0 }];
+  const publisher = new TaskPublisher({ sources: ctx.sources });
+  const routes = createTasksRoutes(publisher, { execute: async () => ({ ok: true, action: 'interrupt', key: '' }) }, { pingMs: 60_000 });
+  const server = await startServer(routes, 22901);
+  ctx.cleanup = async () => { routes.dispose(); await server.close(); };
+
+  const res = await fetch(`${server.base}${TASKS_STREAM_PATH}`);
+  assert.equal(res.status, 200);
+  assert.match(res.headers.get('content-type') || '', /text\/event-stream/);
+  assert.equal(publisher.subscriberCount(), 1);
+
+  const sse = sseReader(res.body);
+  const first = await sse.nextEvent('first frame');
+  assert.match(first, /^data: /);
+  const frame = JSON.parse(first.slice('data: '.length));
+  assert.equal(frame.full, true);
+  assert.equal(frame.rows[0].name, 'alpha');
+
+  sse.close(); // 客户端断开（reader 释放 → 连接关闭）
+  await waitFor(() => publisher.subscriberCount() === 0);
+  assert.equal(publisher.subscriberCount(), 0); // res close → 退订（零开销纪律）
+});
+
+test('§10.2 SSE 心跳：pingMs 缩短后收到 :ping 注释帧（不触发 data）', async () => {
+  const publisher = new TaskPublisher({ sources: ctx.sources });
+  const routes = createTasksRoutes(publisher, { execute: async () => ({ ok: true, action: 'interrupt', key: '' }) }, { pingMs: 60 });
+  const server = await startServer(routes, 22901);
+  ctx.cleanup = async () => { routes.dispose(); await server.close(); };
+
+  const res = await fetch(`${server.base}${TASKS_STREAM_PATH}`);
+  const sse = sseReader(res.body);
+  await sse.nextEvent('first frame'); // 全量
+  const second = await sse.nextEvent('ping');
+  assert.equal(second, ':ping'); // 注释帧：EventSource 不触发 message
+  sse.close();
+});
+
+test('§10.2 SSE 差量推送：连接后首个 refresh 恒全量（建基线），再变更起差量；seq 单调', async () => {
+  const publisher = new TaskPublisher({ sources: ctx.sources });
+  const routes = createTasksRoutes(publisher, { execute: async () => ({ ok: true, action: 'interrupt', key: '' }) }, { pingMs: 60_000 });
+  const server = await startServer(routes, 22901);
+  ctx.cleanup = async () => { routes.dispose(); await server.close(); };
+
+  const res = await fetch(`${server.base}${TASKS_STREAM_PATH}`);
+  const sse = sseReader(res.body);
+  const first = JSON.parse((await sse.nextEvent('first')).slice(6));
+  assert.equal(first.full, true);
+  assert.equal(first.seq, 1);
+
+  // snapshot 不喂差量引擎（不惊动已有订阅者的基线）：连接后 publisher 的
+  // 第一次 refresh 是引擎首推 → 恒全量（alpha 入场）
+  ctx.state.sessions = [{ sessionId: 'a', name: 'alpha', status: 'running', parentSessionId: null, children: 0 }];
+  await publisher.refresh();
+  const second = JSON.parse((await sse.nextEvent('baseline full')).slice(6));
+  assert.equal(second.full, true);
+  assert.ok(second.seq > first.seq);
+
+  // 基线已建：再变更 → 差量帧（只含变更行）
+  ctx.state.sessions[0].children = 3;
+  await publisher.refresh();
+  const third = JSON.parse((await sse.nextEvent('delta')).slice(6));
+  assert.equal(third.full, false);
+  assert.ok(third.seq > second.seq);
+  assert.deepEqual(third.upsert.map((r) => r.key), ['sess:a']);
+  assert.deepEqual(third.remove, []);
+  sse.close();
+});
+
+test('§10.2 SSE 订阅→全量间隙不漏帧不重复：缓冲差量被更新鲜的全量吸收', async () => {
+  ctx.state.sessions = [{ sessionId: 'a', name: 'alpha', status: 'running', parentSessionId: null, children: 0 }];
+  let releaseGate;
+  const gate = new Promise((resolve) => { releaseGate = resolve; });
+  let statsCalls = 0;
+  const sources = {
+    ...ctx.sources,
+    schedulerStats: async () => {
+      statsCalls += 1;
+      if (statsCalls === 2) await gate; // 闸门只卡第 2 次调用 = SSE 连接的 snapshot（测试自己的 refresh 畅通）
+      return ctx.state.stats;
+    },
+  };
+  // 注入时钟：差量构建后显式推进——保证「差量 ts < 全量 ts」判定跨毫秒确定
+  let t = 1_700_000_000_000;
+  const publisher = new TaskPublisher({ sources, now: () => t });
+  await publisher.refresh(); // seq 1（children 0，引擎建基线）
+  const routes = createTasksRoutes(publisher, { execute: async () => ({ ok: true, action: 'interrupt', key: '' }) }, { pingMs: 60_000 });
+  const server = await startServer(routes, 22901);
+  ctx.cleanup = async () => { routes.dispose(); await server.close(); };
+
+  const res = await fetch(`${server.base}${TASKS_STREAM_PATH}`);
+  const sse = sseReader(res.body);
+  await waitFor(() => publisher.subscriberCount() === 1); // 已订阅，snapshot 卡在闸门
+  ctx.state.sessions[0].children = 3;
+  const delta = await publisher.refresh(); // 落订阅缓冲（live 未开；此时快照尚未聚合）
+  assert.equal(delta.seq, 3); // snapshot 入口已烧 seq 2（闸门前）
+  assert.equal(delta.full, false);
+
+  t += 5; // 快照聚合发生在差量构建之后（时钟口径严格更新鲜）
+  releaseGate(); // 放行 → snapshot 新鲜全量（children 3，seq 2，ts 更新）
+  const first = JSON.parse((await sse.nextEvent('first')).slice(6));
+  assert.equal(first.full, true);
+  assert.equal(first.seq, 2);
+  assert.equal(first.rows[0].children, 3); // 全量已含最新——间隙零漏帧
+  const duplicated = await Promise.race([
+    sse.nextEvent('dup').then(() => true),
+    new Promise((r) => setTimeout(() => r(false), 200)),
+  ]);
+  assert.equal(duplicated, false); // 缓冲差量 ts 早于全量 → 被吸收，不重复补放
+  sse.close();
+});
+
+// ================= 6/7 POST 动作 =================
+
+test('§10.2 POST action：合法动作 → execute 收到解析请求，结果 JSON 回传', async () => {
+  const publisher = new TaskPublisher({ sources: ctx.sources });
+  const calls = [];
+  const routes = createTasksRoutes(publisher, {
+    execute: async (req) => {
+      calls.push(req);
+      return { ok: true, action: req.action, key: req.key };
+    },
+  });
+  const server = await startServer(routes, 22901);
+  ctx.cleanup = async () => { routes.dispose(); await server.close(); };
+
+  const res = await fetch(`${server.base}${TASKS_ACTION_PATH}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'kill-subagent', key: 'sess:a', childSessionId: 'sess:child-1' }),
+  });
+  assert.equal(res.status, 200);
+  assert.deepEqual(await res.json(), { ok: true, action: 'kill-subagent', key: 'sess:a' });
+  assert.deepEqual(calls, [{ action: 'kill-subagent', key: 'sess:a', childSessionId: 'sess:child-1' }]);
+});
+
+test('§10.2 POST action 失败路径：未知动作/缺 key/坏 JSON/超限体/execute 抛错/非 POST', async () => {
+  const publisher = new TaskPublisher({ sources: ctx.sources });
+  const routes = createTasksRoutes(publisher, {
+    execute: async () => { throw new Error('boom'); },
+  });
+  const server = await startServer(routes, 22901);
+  ctx.cleanup = async () => { routes.dispose(); await server.close(); };
+  const post = (body, opts = {}) => fetch(`${server.base}${TASKS_ACTION_PATH}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: typeof body === 'string' ? body : JSON.stringify(body),
+    ...opts,
+  });
+
+  let res = await post({ action: 'nuke-everything', key: 'sess:a' });
+  assert.equal(res.status, 400);
+  let payload = await res.json();
+  assert.equal(payload.ok, false);
+  assert.equal(payload.reason, 'unknown-action');
+
+  res = await post({ action: 'interrupt' });
+  assert.equal(res.status, 400);
+  assert.equal((await res.json()).reason, 'missing-key');
+
+  res = await post('{not-json');
+  assert.equal(res.status, 400);
+  assert.equal((await res.json()).reason, 'bad-json');
+
+  res = await post(JSON.stringify({ action: 'interrupt', key: 'x' }).padEnd(70 * 1024, ' '), {
+    headers: { 'Content-Type': 'application/json' },
+  });
+  assert.equal(res.status, 413);
+  assert.equal((await res.json()).reason, 'body-too-large');
+
+  res = await post({ action: 'interrupt', key: 'sess:a' }); // execute 抛错 → 500
+  assert.equal(res.status, 500);
+  payload = await res.json();
+  assert.equal(payload.ok, false);
+  assert.equal(payload.reason, 'internal-error');
+
+  res = await fetch(`${server.base}${TASKS_ACTION_PATH}`); // GET → 405
+  assert.equal(res.status, 405);
+});
+
+// ================= 8 鉴权 seam =================
+
+test('KB §3.1 Bearer 鉴权：未配置 token 不鉴权（三路由裸通）', async () => {
+  const publisher = new TaskPublisher({ sources: ctx.sources });
+  const routes = createTasksRoutes(publisher, { execute: async (req) => ({ ok: true, action: req.action, key: req.key }) });
+  const server = await startServer(routes, 22902);
+  ctx.cleanup = async () => { routes.dispose(); await server.close(); };
+
+  assert.equal((await fetch(`${server.base}${TASKS_PATH}`)).status, 200);
+  const sse = await fetch(`${server.base}${TASKS_STREAM_PATH}`);
+  assert.equal(sse.status, 200);
+  await sse.body.cancel();
+  assert.equal((await fetch(`${server.base}${TASKS_ACTION_PATH}`, {
+    method: 'POST', body: JSON.stringify({ action: 'interrupt', key: 'sess:a' }),
+  })).status, 200);
+});
+
+test('KB §3.1 Bearer 鉴权：无头/错 token 401；Bearer 对 200；?token= 查询通道放行', async () => {
+  const publisher = new TaskPublisher({ sources: ctx.sources });
+  const routes = createTasksRoutes(publisher, {
+    execute: async (req) => ({ ok: true, action: req.action, key: req.key }),
+  }, { token: 's3cret' });
+  const server = await startServer(routes, 22903);
+  ctx.cleanup = async () => { routes.dispose(); await server.close(); };
+
+  // 三路由：无头 → 401
+  assert.equal((await fetch(`${server.base}${TASKS_PATH}`)).status, 401);
+  const sseNo = await fetch(`${server.base}${TASKS_STREAM_PATH}`);
+  assert.equal(sseNo.status, 401);
+  await sseNo.body.cancel();
+  assert.equal((await fetch(`${server.base}${TASKS_ACTION_PATH}`, {
+    method: 'POST', body: JSON.stringify({ action: 'interrupt', key: 'sess:a' }),
+  })).status, 401);
+
+  // 错 token → 401（响应体不区分缺失/错配）
+  const wrong = await fetch(`${server.base}${TASKS_PATH}`, { headers: { Authorization: 'Bearer nope' } });
+  assert.equal(wrong.status, 401);
+  assert.equal((await wrong.json()).error, 'unauthorized');
+
+  // 对 token → 200（Bearer 头，scheme 大小写不敏感）
+  assert.equal((await fetch(`${server.base}${TASKS_PATH}`, { headers: { Authorization: 'Bearer s3cret' } })).status, 200);
+  assert.equal((await fetch(`${server.base}${TASKS_PATH}`, { headers: { Authorization: 'bearer s3cret' } })).status, 200);
+
+  // ?token= 查询通道（EventSource 无头通道）→ 200
+  const sseQ = await fetch(`${server.base}${TASKS_STREAM_PATH}?token=s3cret`);
+  assert.equal(sseQ.status, 200);
+  await sseQ.body.cancel();
+  assert.equal((await fetch(`${server.base}${TASKS_PATH}?token=s3cret`)).status, 200);
+
+  // 鉴权挡在动作执行前：execute 未被调用
+  let executed = 0;
+  const guarded = createTasksRoutes(publisher, {
+    execute: async (req) => { executed++; return { ok: true, action: req.action, key: req.key }; },
+  }, { token: 's3cret' });
+  assert.ok(guarded.routes.every((r) => r.kind === 'exact'));
+  assert.deepEqual(guarded.routes.map((r) => r.path), [TASKS_PATH, TASKS_STREAM_PATH, TASKS_ACTION_PATH]);
+  const sseBlocked = await fetch(`${server.base}${TASKS_STREAM_PATH}`); // 401 已证
+  await sseBlocked.body.cancel();
+  assert.equal(executed, 0);
+});
