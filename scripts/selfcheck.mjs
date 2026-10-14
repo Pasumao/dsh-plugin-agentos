@@ -69,8 +69,11 @@ section('shadow/enforce 双态 + 脏输入')
   assert.equal(dirty.port, 8391)
   assert.equal(dirty.gateway.mode, 'enforce')
   // P2 起 §14 配置面扩展：pools/routing/rpm/rpmBurst/circuit/aimd 常驻归一（§14.1）；
-  // 0.6.0 起 cacheTelemetry/dedup/capacityProbe 常驻归一（telemetry-notes §5.4/§29.4-13/14）
-  assert.deepEqual(Object.keys(dirty).sort(), ['aimd', 'cacheTelemetry', 'capacityProbe', 'circuit', 'dedup', 'gateway', 'pools', 'port', 'retry', 'routing', 'rpm', 'rpmBurst', 'upstreams'], '未知字段不透传')
+  // 0.6.0 起 cacheTelemetry/dedup/capacityProbe 常驻归一（telemetry-notes §5.4/§29.4-13/14）；
+  // 0.7.0 起 mem/console 常驻归一（§14.1 P4/P6——壳层建池/建 ConsoleHost 的选项源）
+  assert.deepEqual(Object.keys(dirty).sort(), ['aimd', 'cacheTelemetry', 'capacityProbe', 'circuit', 'console', 'dedup', 'gateway', 'mem', 'pools', 'port', 'retry', 'routing', 'rpm', 'rpmBurst', 'upstreams'], '未知字段不透传')
+  assert.deepEqual(dirty.mem, { poolLimitMB: 4096, sessionWorkingSetMB: 512, scratchTTLh: 24 }, '§14.1 mem 默认')
+  assert.deepEqual(dirty.console, { maxJobs: 6, resultRetentionH: 23, archiveBlockMaxMs: 600000 }, '§14.1 console 默认（F11=23h 严格 < scratch TTL 24h）')
   ok('非数值/异形输入落到默认值，形状不漂移')
   const up = normalizeConfig({ upstreams: { main: { baseUrl: 'https://api.example.com', apiKeyEnv: 'K', defaultPriority: 'batch', class: 'big', junk: 1 } } })
   assert.equal(up.upstreams.main.baseUrl, 'https://api.example.com')
