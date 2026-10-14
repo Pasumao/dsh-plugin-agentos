@@ -1,0 +1,203 @@
+/**
+ * taskmgr/aggregate.ts — 六源聚合（设计书 §10.1 数据源 → §10.2 TaskSnapshot）。
+ *
+ * 条款 ↔ 契约对照（DESIGN §10.1/§10.2/F5）：
+ *   六源注入面    sessions / schedulerStats / consoleJobs / memStat / recentTokens
+ *                 （types.ts TaskSources；壳层从 dsh ctx + 网关 stats 组装，本层零 dsh）。
+ *   三档行生成    session 档 = sessions 种子逐行（F5 头档，中断按钮客户端按
+ *                 identityClass 决定渲染——wire 不吞按钮）；prefix / route 档 =
+ *                 schedulerStats.identities 键生成（pfx:/route: 前缀键，status=
+ *                 'running'，中断按钮隐藏而非点了报错）。
+ *   在途/排队     identities 有该行键 → 用 identities 值；否则该行 0。
+ *                 totals 兜底：identities 缺席时按 upstreams busy/queues 合计
+ *                 回填（网关旧形状不炸）；slot {used,cap} = Σbusy / Σsem.current。
+ *   console 并入  console job 计入归属会话行的 inFlight（本地资源不占 LLM slot、
+ *                 不进 slot 条，但任务管理器必须可见——§10.1 数据源表；queued 态
+ *                 也并入在途列：可见性优先，行不丢）。
+ *   mem 回填      memStat.sessions[sessionId].bytes → session 行 mem 列；其他档 0。
+ *   最近 token    recentTokens 按 identityKey（行键同形）优先，sessions 种子的
+ *                 lastTokens 兜底。
+ *   红灯          调用方传入未过期 RedEntry[]（RedLightBoard.list 产出），原样
+ *                 挂 snapshot.reds——红灯与行是两个数组，join 由客户端按行键做。
+ *   确定性排序    session 档在前（按 name，再 key 决胜），prefix / route 档排后
+ *                 （各自按 name）；seq/ts 由调用方给（seq 单调由 publisher 管）。
+ *
+ * 纯聚合无副作用：sources 全部异步/同步读取后一次性合帧，不做任何缓存。
+ * 零依赖纪律：仅 node: 内置类型；不 import 内核其他模块。
+ */
+import type {
+  RedEntry,
+  SchedulerStatsSeed,
+  TaskRow,
+  TaskSnapshot,
+  TaskSources,
+  TaskIdentityClass,
+} from './types.js';
+
+/** 聚合选项（帧序号 + 注入时钟——seq 单调由 publisher 保证）。 */
+export interface AggregateOptions {
+  /** 本帧 seq（publisher 分配）。 */
+  seq: number;
+  /** 注入时钟（快照 ts；缺省 Date.now）。 */
+  now?: () => number;
+}
+
+/** 空 totals（网关未起 / 无源时的全零视图）。 */
+function emptyTotals(): TaskSnapshot['totals'] {
+  return { inFlight: 0, queued: 0, slotUsed: 0, slotCap: 0 };
+}
+
+/** identities 键 → 身份档映射（pfx: → prefix、route: → route，其余非 sess 键忽略）。 */
+function identityClassOf(key: string): TaskIdentityClass | null {
+  if (key.startsWith('pfx:')) return 'prefix';
+  if (key.startsWith('route:')) return 'route';
+  return null; // sess: 键归 session 档行消费，不在此生成行
+}
+
+/** 稳定排序比较：name 升序，key 决胜（确定性——同 name 不抖动）。 */
+function byNameThenKey(a: TaskRow, b: TaskRow): number {
+  if (a.name !== b.name) return a.name < b.name ? -1 : 1;
+  if (a.key !== b.key) return a.key < b.key ? -1 : 1;
+  return 0;
+}
+
+/**
+ * 六源聚合：TaskSources + 未过期红灯 → 全量 TaskSnapshot（一帧）。
+ * sources.schedulerStats() 返回 null = 网关未起：slot/在途/排队按 0 处理不报错
+ * （§10.1「网关未起不炸」口径），session/console/mem 各源照常成行。
+ */
+export async function aggregateSnapshot(
+  sources: TaskSources,
+  reds: readonly RedEntry[],
+  opts: AggregateOptions,
+): Promise<TaskSnapshot> {
+  const now = opts.now ?? Date.now;
+  const [sessions, stats] = await Promise.all([
+    sources.sessions().catch(() => []),
+    sources.schedulerStats().catch(() => null),
+  ]);
+  const consoleJobs = sources.consoleJobs();
+  const mem = sources.memStat();
+  const tokens = sources.recentTokens();
+
+  // ---- 池级合计（slot 条与 totals 兜底的唯一来源；stats=null 全零） ----
+  let slotUsed = 0;
+  let slotCap = 0;
+  let upstreamQueued = 0;
+  const upstreams = stats?.upstreams ?? {};
+  for (const id of Object.keys(upstreams)) {
+    const u = upstreams[id];
+    if (!u) continue;
+    slotUsed += u.busy;
+    slotCap += u.sem?.current ?? 0;
+    upstreamQueued += (u.queues?.high ?? 0) + (u.queues?.normal ?? 0) + (u.queues?.batch ?? 0);
+  }
+  const identities = stats?.identities ?? null;
+  const identityOf = (key: string): { inFlight: number; queued: number } | null =>
+    identities ? identities[key] ?? null : null;
+
+  // ---- token 视图（identityKey → 最近 usage 合计；行键与网关身份键同形） ----
+  const tokenMap = new Map<string, number>();
+  for (const t of tokens) {
+    if (typeof t?.identityKey === 'string') tokenMap.set(t.identityKey, t.tokens);
+  }
+
+  const rows: TaskRow[] = [];
+
+  // ---- session 档行（F5 头档：sessions 种子逐行，种子即 session 档） ----
+  for (const seed of sessions) {
+    if (!seed || typeof seed.sessionId !== 'string') continue;
+    const key = `sess:${seed.sessionId}`;
+    const ident = identityOf(key);
+    const memBytes = mem?.sessions?.[seed.sessionId]?.bytes ?? 0;
+    const token = tokenMap.get(key) ?? (typeof seed.lastTokens === 'number' ? seed.lastTokens : null);
+    rows.push({
+      key,
+      identityClass: 'session',
+      sessionId: seed.sessionId,
+      name: String(seed.name ?? seed.sessionId),
+      status: seed.status,
+      parentSessionId: seed.parentSessionId ?? null,
+      children: seed.children ?? 0,
+      inFlight: ident?.inFlight ?? 0,
+      queued: ident?.queued ?? 0,
+      slot: { used: slotUsed, cap: slotCap },
+      mem: { bytes: memBytes, limitBytes: mem ? mem.poolLimitBytes : 0 },
+      lastTokens: token,
+      // 种子无 live 标志（wire 行要填）：ghost 状态即「已结束未归档」→ live=false
+      live: seed.status !== 'ghost',
+    });
+  }
+
+  // ---- console 并入（本地资源不占 slot：只加在途列，slot 条不动） ----
+  const rowBySession = new Map<string, TaskRow>();
+  for (const r of rows) {
+    if (r.sessionId !== null) rowBySession.set(r.sessionId, r);
+  }
+  for (const job of consoleJobs) {
+    if (!job || typeof job.sessionId !== 'string') continue;
+    const row = rowBySession.get(job.sessionId);
+    if (!row) continue; // console 种子只并入既有会话行，不造行
+    row.inFlight += 1;
+  }
+
+  // ---- prefix / route 档行（identities 键生成；无 identities 则无该档行） ----
+  const extraRows: TaskRow[] = [];
+  if (identities) {
+    for (const key of Object.keys(identities)) {
+      const klass = identityClassOf(key);
+      if (klass === null) continue;
+      const ident = identities[key];
+      if (!ident) continue;
+      extraRows.push({
+        key,
+        identityClass: klass,
+        sessionId: null,
+        name: key.slice(klass === 'prefix' ? 'pfx:'.length : 'route:'.length) || key,
+        status: 'running',
+        parentSessionId: null,
+        children: 0,
+        inFlight: ident.inFlight ?? 0,
+        queued: ident.queued ?? 0,
+        slot: { used: slotUsed, cap: slotCap },
+        mem: { bytes: 0, limitBytes: 0 },
+        lastTokens: tokenMap.get(key) ?? null,
+        live: true,
+      });
+    }
+  }
+
+  // ---- 确定性排序：session 档在前按 name，prefix / route 档排后各自按 name ----
+  const tierOf = (r: TaskRow): number => (r.identityClass === 'session' ? 0 : r.identityClass === 'prefix' ? 1 : 2);
+  rows.sort((a, b) => tierOf(a) - tierOf(b) || byNameThenKey(a, b));
+  extraRows.sort((a, b) => tierOf(a) - tierOf(b) || byNameThenKey(a, b));
+
+  // ---- totals：在途/排队有 identities 按行合计，否则 upstreams busy/queues 兜底 ----
+  let totals = emptyTotals();
+  if (stats) {
+    if (identities) {
+      let inFlight = 0;
+      let queued = 0;
+      for (const r of rows) {
+        inFlight += r.inFlight;
+        queued += r.queued;
+      }
+      for (const r of extraRows) {
+        inFlight += r.inFlight;
+        queued += r.queued;
+      }
+      totals = { inFlight, queued, slotUsed, slotCap };
+    } else {
+      totals = { inFlight: slotUsed, queued: upstreamQueued, slotUsed, slotCap };
+    }
+  }
+
+  return {
+    seq: opts.seq,
+    ts: now(),
+    full: true,
+    rows: [...rows, ...extraRows],
+    reds: reds.map((e) => ({ ...e })),
+    totals,
+  };
+}
