@@ -41,6 +41,8 @@ export interface MemPoolToolFace {
 /** 工具工厂依赖（壳层 buildSys 组装；pool 缺席 = mem 未启用）。 */
 export interface MemToolsDeps {
   memPoolFor(cwd: string): MemPoolToolFace | null;
+  /** 会话↔cwd 学习钩子（壳层维护 sessionId→cwd 表，供 console jobsDirOf 桥接）。 */
+  onSessionSeen?(sessionId: string, cwd: string): void;
 }
 
 /** 统一成功/失败结果形状。 */
@@ -85,6 +87,8 @@ export function createMemTools(deps: MemToolsDeps): RawToolDef[] {
       const pool = poolOf(exec);
       if (pool === null) return noPool;
       try {
+        const sid = sessionIdOf(exec);
+        if (sid !== null) deps.onSessionSeen?.(sid, cwdOf(exec));
         return run(pool, args, exec);
       } catch (e: unknown) {
         // 池内核以 throw 报 MemErrorBody 同形错误体时归一为结构化结果（绝不炸宿主）。

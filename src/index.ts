@@ -36,20 +36,24 @@
 import { request as httpRequest } from 'node:http'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { join } from 'node:path'
+import { tmpdir } from 'node:os'
 import { defaultConfig, HEALTH_PATH, normalizeConfig, PLUGIN_ID, startGateway, VERSION } from './gateway.js'
 import type { GatewayConfig, StartedGateway } from './types.js'
 import { AgentosBus } from './events.js'
 import { BudgetManager } from './budget.js'
 import { DeliveryLedger } from './reconcile.js'
 import { MemPool } from './mem/pool.js'
+import { ConsoleHost } from './console/host.js'
+import { ShellLedger } from './console/ledger.js'
 import { RedLightBoard } from './taskmgr/redlight.js'
 import { TaskPublisher } from './taskmgr/publisher.js'
 import { createTasksRoutes } from './taskmgr/route.js'
 import { TASKS_PATH, TASKS_STREAM_PATH, TASKS_ACTION_PATH } from './taskmgr/types.js'
-import type { TaskActionRequest, TaskActionResult, TaskSources, TaskSessionSeed } from './taskmgr/types.js'
+import type { TaskActionRequest, TaskActionResult, TaskSources, TaskSessionSeed, TaskConsoleSeed } from './taskmgr/types.js'
 import { Sentinel } from './sentinel.js'
 import { buildDisciplineSection } from './discipline.js'
 import { createMemTools } from './tools/mem-tools.js'
+import { createConsoleTools } from './tools/console-tools.js'
 import { steerCompletion, createArchiveWiring } from './tools/lifecycle.js'
 import type { SteerPayload } from './tools/lifecycle.js'
 import type { RawToolDef } from './tools/types.js'
@@ -216,6 +220,7 @@ export function apply(ctx: HostContext, config: unknown): void {
   const onConsoleNotify = (payload: unknown): void => {
     try {
       const p = payload as SteerPayload
+      consoleJobIndex.delete(p.job?.id ?? '')
       const out = steerCompletion(p, agentsFace)
       bus.publish('console', 'job-complete', { id: p.job?.id, delivered: out.delivered, reason: out.reason })
       if (!out.delivered) stderr(`console job ${p.job?.id} result kept on disk (session gone): ${p.job?.logPath ?? ''}`)
@@ -224,13 +229,66 @@ export function apply(ctx: HostContext, config: unknown): void {
     }
   }
 
-  // console 子系统 seam（P4 合并后接线：ConsoleHost + ShellLedger + console＿＊ 工具 + F12 drain）。
-  // 本壳已备好接缝：jobsDirOf → memPoolFor(cwd)?.scratchJobsDir(sid)、onNotify → onConsoleNotify、
-  // sessionActivityProbe/beginArchiveDrain → workspace 生命周期（下方 wiring 已双轨兼容 null）。
+  // ============ 4b) console 子系统（§8：P4 内核 + C8 台账 + F12/F9） ============
+  // sessionId→cwd 学习表：console 日志落 mem scratch（§9.4 咬合）需会话 cwd；
+  // 两个工具族的 execute 都会回报（onSessionSeen），首用后 jobsDirOf 即可桥接；
+  // 未学习到的会话回退 fallbackRoot（host 契约：null → fallback）。
+  const sessionCwd = new Map<string, string>()
+  const onSessionSeen = (sessionId: string, cwd: string): void => { sessionCwd.set(sessionId, cwd) }
+  let consoleHost: ConsoleHost | null = null
+  let consoleLedger: ShellLedger | null = null
+  try {
+    consoleLedger = new ShellLedger(cfg.logDir !== undefined ? { path: join(cfg.logDir, 'shells.json') } : {})
+    consoleHost = new ConsoleHost({
+      jobsDirOf: (sessionId) => {
+        const cwd = sessionCwd.get(sessionId)
+        if (cwd === undefined) return null
+        return memPoolFor(cwd)?.scratchJobsDir(sessionId) ?? null
+      },
+      fallbackRoot: cfg.logDir !== undefined ? join(cfg.logDir, 'console-jobs') : join(tmpdir(), 'agentos-console-jobs'),
+      maxJobs: cfg.console.maxJobs,
+      resultRetentionH: cfg.console.resultRetentionH,
+      archiveBlockMaxMs: cfg.console.archiveBlockMaxMs,
+      ledger: consoleLedger,
+    })
+    consoleHost.boot() // C8/F9：收割上个 boot 的孤儿壳（§8.2）
+    stderr(`console subsystem ready (maxJobs=${cfg.console.maxJobs}, retention=${cfg.console.resultRetentionH}h)`)
+  } catch (e: unknown) {
+    consoleHost = null
+    consoleLedger = null
+    stderr(`console subsystem init failed: ${String((e as Error)?.message ?? e)} (§12.4 fail-open)`)
+  }
 
-  // ============ 5) workspace 生命周期（F12 互锁 + §9.3-3 归档 GC） ============
+  /** console job 索引（§10.1 console 列数据源：queued/running 都计在途）。 */
+  const consoleJobIndex = new Map<string, string>()
+  /** 包一层 run/status 维护在途索引（sync 完成即除名；async 终态经 status/onNotify 除名）。 */
+  const trackedConsoleHost = consoleHost === null ? null : {
+    run: async (spec: {
+      sessionId: string;
+      command: string;
+      mode?: 'sync' | 'async' | 'async-notify';
+      consoleName?: string;
+      timeoutMs?: number;
+      tailLines?: number;
+    }, onComplete?: (payload: unknown) => void) => {
+      const res = await consoleHost!.run(spec, onComplete as never)
+      if (res.accepted === true) consoleJobIndex.set(res.jobId, spec.sessionId)
+      return res
+    },
+    status: (jobId: string, since?: number) => {
+      const r = consoleHost!.status(jobId, since)
+      if (r.done) consoleJobIndex.delete(jobId)
+      return r
+    },
+  }
+
+  // ============ 5) workspace 生命周期（F12 互锁 + §9.3-3 归档 GC + disposed 级联） ============
   const archiveWiring = createArchiveWiring({
-    consoleHost: null, // P4 合并后接 ConsoleHost 实例
+    consoleHost: consoleHost === null ? null : {
+      sessionActivityProbe: (sessionId) => consoleHost!.sessionActivityProbe(sessionId),
+      beginArchiveDrain: (sessionId) => { consoleHost!.beginArchiveDrain(sessionId) },
+      killSession: (sessionId) => { consoleHost!.killSession(sessionId) },
+    },
     memGcSession,
   })
   const sessionOfPayload = (payload: unknown): string | null => {
@@ -243,6 +301,7 @@ export function apply(ctx: HostContext, config: unknown): void {
   }
   let offActivity: unknown = null
   let offStop: unknown = null
+  let offDisposed: unknown = null
   try {
     offActivity = ctx.on('workspace/session-activity', (payload: unknown) => {
       const sid = sessionOfPayload(payload)
@@ -259,6 +318,16 @@ export function apply(ctx: HostContext, config: unknown): void {
       const sid = sessionOfPayload(payload)
       if (sid !== null) archiveWiring.onSessionStop(sid)
     })
+    // §8.2 生命周期：会话销毁（非归档路径）→ 托管 shell 级联 kill（防僵尸）
+    offDisposed = ctx.on('session/disposed', (payload: unknown) => {
+      const sid = sessionOfPayload(payload)
+      if (sid !== null) {
+        try { consoleHost?.killSession(sid) } catch { /* 尽力而为 */ }
+        for (const [jobId, owner] of consoleJobIndex) {
+          if (owner === sid) consoleJobIndex.delete(jobId)
+        }
+      }
+    })
   } catch (e: unknown) {
     stderr(`workspace lifecycle wiring failed: ${String((e as Error)?.message ?? e)} (§12.4 fail-open)`)
   }
@@ -266,13 +335,21 @@ export function apply(ctx: HostContext, config: unknown): void {
   // ============ 6) 工具注册（§9.2 mem＿＊ 九件；console＿＊ 随 P4） ============
   if (toolsSvc !== undefined && typeof toolsSvc.register === 'function') {
     try {
-      const memTools = createMemTools({ memPoolFor: (cwd) => memPoolFor(cwd) })
+      const memTools = createMemTools({ memPoolFor: (cwd) => memPoolFor(cwd), onSessionSeen })
       for (const def of memTools) toolsSvc.register(def)
+      if (trackedConsoleHost !== null) {
+        const consoleTools = createConsoleTools({
+          consoleHost: trackedConsoleHost,
+          onNotify: onConsoleNotify,
+          onSessionSeen,
+        })
+        for (const def of consoleTools) toolsSvc.register(def)
+      }
     } catch (e: unknown) {
-      stderr(`mem tools registration failed: ${String((e as Error)?.message ?? e)} (§12.4 fail-open)`)
+      stderr(`tools registration failed: ${String((e as Error)?.message ?? e)} (§12.4 fail-open)`)
     }
   } else {
-    stderr('no tools service — mem＿＊ tools not mounted (desktop host?)')
+    stderr('no tools service — mem＿＊/console＿＊ tools not mounted (desktop host?)')
   }
 
   // ============ 7) 任务管理器（§10：六源 + tick + 三路由） ============
@@ -330,7 +407,13 @@ export function apply(ctx: HostContext, config: unknown): void {
         if (gw === null) return null
         return (await fetchJson(gw.port, '/scheduler/stats', cfg.adminToken)) as never
       },
-      consoleJobs() { return [] }, // P4 合并后接 ConsoleHost job 表（queued/running）
+      consoleJobs(): TaskConsoleSeed[] {
+        const rows: TaskConsoleSeed[] = []
+        for (const sessionId of consoleJobIndex.values()) {
+          rows.push({ sessionId, status: 'running' })
+        }
+        return rows
+      },
       memStat() {
         if (memPools.size === 0) return null
         const sessions: Record<string, { bytes: number }> = {}
@@ -544,6 +627,7 @@ export function apply(ctx: HostContext, config: unknown): void {
           budget: { mounted: true },
           ledger: { mounted: true, ...(cfg.logDir !== undefined ? { path: join(cfg.logDir, 'delivery.ndjson') } : {}) },
           memPools: memPools.size,
+          console: { mounted: consoleHost !== null, activeJobs: consoleJobIndex.size },
           taskmgr: { mounted: taskmgrOffs.length > 0, reds: redBoard.list().length },
           sentinel: { mounted: sentinel !== null, active: sentinel?.activeItems() ?? [], alerts: sentinelAlerts.length },
           discipline: cfg.gateway.mode,
@@ -556,7 +640,7 @@ export function apply(ctx: HostContext, config: unknown): void {
   // ============ 12) effect 生命周期（依赖序手工逆排） ============
   ctx.effect(() => {
     return async () => {
-      for (const off of [offActivity, offStop]) {
+      for (const off of [offActivity, offStop, offDisposed]) {
         if (typeof off === 'function') { try { off() } catch { /* 已被宿主先行卸载 */ } }
       }
       if (typeof sentinel !== 'undefined' && sentinel !== null) { try { sentinel.stop() } catch { /* 尽力而为 */ } }
@@ -564,6 +648,7 @@ export function apply(ctx: HostContext, config: unknown): void {
       if (offAdmission) { try { offAdmission() } catch { /* 忽略 */ } }
       if (offUsage) { try { offUsage() } catch { /* 忽略 */ } }
       for (const off of taskmgrOffs) { try { off() } catch { /* 忽略 */ } }
+      if (consoleHost !== null) { try { consoleHost.dispose() } catch { /* 尽力而为 */ } }
       if (unregister) { try { unregister() } catch { /* 已被宿主先行卸载 */ } }
       const g = gw ?? await started.catch(() => null)
       if (g) await g.close().catch(() => { /* 尽力而为 */ })

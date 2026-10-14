@@ -15,7 +15,7 @@
  * 零依赖：不 import 内核实现（ConsoleHost 由壳层注入）。
  */
 import type { RawToolDef, ToolExecFace } from './types.js';
-import { sessionIdOf } from './types.js';
+import { sessionIdOf, cwdOf } from './types.js';
 
 /** 壳层注入的 ConsoleHost 结构化最小面（与 src/console/host.ts 实现对齐）。 */
 export interface ConsoleHostToolFace {
@@ -39,6 +39,8 @@ export interface ConsoleToolsDeps {
   consoleHost: ConsoleHostToolFace | null;
   /** async-notify 完成回调出口（壳层接 steer 回投 + 降级落盘提示）。 */
   onNotify?(payload: unknown): void;
+  /** 会话↔cwd 学习钩子（壳层维护 sessionId→cwd 表，供 host jobsDirOf → mem scratch）。 */
+  onSessionSeen?(sessionId: string, cwd: string): void;
 }
 
 /** throw（如 CONSOLE_POOL_BUSY 错误体）→ 结构化结果。 */
@@ -78,6 +80,7 @@ export function createConsoleTools(deps: ConsoleToolsDeps): RawToolDef[] {
       if (sid === null) {
         return { ok: false, error: { code: 'CONSOLE_NO_SESSION', message: 'console_run 须在会话内调用（job 归属会话，会话销毁级联终止）' } };
       }
+      deps.onSessionSeen?.(sid, cwdOf(exec));
       try {
         const mode = args.mode === 'async' || args.mode === 'async-notify' ? args.mode : 'sync';
         // exactOptionalPropertyTypes：可选字段只在有值时落键，不显式传 undefined。
