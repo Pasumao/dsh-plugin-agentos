@@ -31,7 +31,8 @@ export interface MemPoolToolFace {
   free(sessionId: string, name: string): unknown;
   persist(sessionId: string, name: string, destPath: string): unknown;
   share(sessionId: string, name: string): unknown;
-  releaseShare(sessionId: string, shareId: string): unknown;
+  /** 共享段 id 全局唯一，释放按段寻址（不带 sessionId——对齐 src/mem/pool.ts 实装）。 */
+  releaseShare(shareId: string): unknown;
   gc(sessionId?: string): unknown;
   stat(): unknown;
 }
@@ -121,7 +122,7 @@ export function createMemTools(deps: MemToolsDeps): RawToolDef[] {
       (pool, args, exec) => withSession(exec, (sid) => okResult(pool.share(sid, String(args.name))))),
     def('release_share', '释放共享内存段（引用计数 -1，到 0 回收）。',
       { shareId: { type: 'string' } }, ['shareId'],
-      (pool, args, exec) => withSession(exec, (sid) => okResult(pool.releaseShare(sid, String(args.shareId))))),
+      (pool, args) => okResult(pool.releaseShare(String(args.shareId)))),
     def('mem_gc', '手动回收 TTL 过期 scratch 与零引用页（sessionId 缺省 = 全池）。',
       { sessionId: { type: 'string', description: '可选，只清该会话' } },
       [],

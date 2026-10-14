@@ -131,7 +131,7 @@ test('read maxBytes / write base64 / persist destPath 透传', async () => {
   assert.deepEqual(calls[1].slice(0, 3), ['write', 's1', 'p']);
   assert.deepEqual(calls[1][4], { base64: true });
   assert.deepEqual(calls[2], ['persist', 's1', 'p', 'out/result.txt']);
-  assert.deepEqual(calls[3], ['releaseShare', 's1', 'sh1']);
+  assert.deepEqual(calls[3], ['releaseShare', 'sh1']);
 });
 
 test('gc 带 sessionId 定向 / share 返回 shareId', async () => {
