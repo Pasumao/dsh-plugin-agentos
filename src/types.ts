@@ -284,6 +284,30 @@ export interface SchedulerStats {
   usage?: { upstreams: Record<string, UpstreamUsageTotals>; recent: UsageRecentEntry[] };
   /** C10 缓存遥测段（cacheTelemetry 注入后挂载） */
   cache?: CacheSnapshot;
+  /** §30-P2 恢复（v0.8.0）：per-identity 轮询核对段（identityDispatchSnapshot，常驻） */
+  identityDispatch?: IdentityDispatchSnapshot;
+}
+
+/** §30-P2 恢复（v0.8.0）：per-identity 轮询核对条目（E5 公平性验收数据源）。 */
+export interface IdentityDispatchEntry {
+  /** 当前排队数（瞬时，跨 unit 汇总）。 */
+  queued: number;
+  /** 累计放行数（进程生命周期；同优先级各键应趋均衡——DRR 核对判据）。 */
+  dispatched: number;
+}
+
+/**
+ * §30-P2 恢复（v0.8.0）：per-identity 轮询核对视图（scheduler.identityDispatchSnapshot）。
+ * 键 = `prio|mode|identityKey`（mode ∈ ext|hdr|pfx|rt 由键前缀恢复；B 档 pfx:* 的
+ * identityKey 即前缀类哈希——粒度是「类」不是「会话」，§5.3）。1024 键上限；
+ * truncated 为超限丢弃量（放行键按事件计、排队键按键计），仅作上限观测非精确键数。
+ */
+export interface IdentityDispatchSnapshot {
+  entries: Record<string, IdentityDispatchEntry>;
+  /** 收录条目数（≤1024）。 */
+  total: number;
+  /** 超 1024 上限的丢弃量（见上）。 */
+  truncated: number;
 }
 
 /** release 的结果信号（§5.7 反馈分类；缺省 'ok' 兼容旧调用）。 */
@@ -307,6 +331,12 @@ export declare class LlmScheduler {
     circuit?: { windowMs: number; failRatio: number; openMs: number };
     /** §5.5 AIMD 三通道（P2） */
     aimd?: { successStreak: number; latencyTargetMs: number | null; settlementMs: number };
+    /** §30-P2 恢复（v0.8.0）：deadline 对照开关，缺省 'fixed' = P1 现状（+1000ms 豁免） */
+    queueDeadlineMode?: 'fixed' | 'adaptive';
+    /** §30-P2 恢复（v0.8.0）：§18 starve 强推预留位，缺省 false */
+    reserveSlotForHigh?: boolean;
+    /** 时钟注入（缺省 Date.now；tests/sched/ 全确定单测 seam） */
+    now?: () => number;
   });
   /** 进程内事件流（八事件，telemetry-notes §2.2；消费者由 gateway attach）。 */
   readonly events: GatewayEvents;
@@ -322,6 +352,15 @@ export declare class LlmScheduler {
   /** §5.5 通道二采样（tap 的 ttfbMs；成功逻辑请求恰一条） */
   reportLatency(upstream: string, sample: LatencyReport): void;
   statsSnapshot(): SchedulerStats;
+  /** §30-P2 恢复（v0.8.0）：per-identity 轮询核对视图（statsSnapshot.identityDispatch 同源） */
+  identityDispatchSnapshot(): IdentityDispatchSnapshot;
+  /** §30-P2 恢复（v0.8.0）：热切开关现值（adminConfigSnapshot，只读视图） */
+  adminConfigSnapshot(): { queueDeadlineMode: 'fixed' | 'adaptive'; reserveSlotForHigh: boolean };
+  /**
+   * §29.4-16 / §30-P2 恢复（v0.8.0）：注册 admin 配置热切 applier（/scheduler/admin/config
+   * 键白名单 → 注册表；rpm / queueDeadlineMode / reserveSlotForHigh 三键，非法值 throw）。
+   */
+  registerAdminAppliers(map: Map<string, (v: unknown) => void>): void;
   dispose(): void;
 }
 

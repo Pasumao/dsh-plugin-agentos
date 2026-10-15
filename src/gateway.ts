@@ -581,14 +581,16 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
     rpmBurst: cfg.rpmBurst,
     circuit: cfg.circuit,
     aimd: cfg.aimd,
+    // §30-P2 恢复（v0.8.0）：对照开关与预留位随配置进核（缺省 fixed/false 零变化）
+    queueDeadlineMode: cfg.gateway.queueDeadlineMode,
+    reserveSlotForHigh: cfg.gateway.reserveSlotForHigh,
     identityLedger,
     cacheTelemetry,
     ...(Object.keys(perUpstreamRpm).length > 0 ? { perUpstreamRpm } : {}),
   })
   // §29.4-16/§30-P2 恢复 seam：调度核注册热更 applier（rpm/queueDeadlineMode/
-  // reserveSlotForHigh）。桩期 optional-call（方法未落地时静默跳过，行为中性）。
-  ;(scheduler as unknown as { registerAdminAppliers?: (m: Map<string, (v: unknown) => void>) => void })
-    .registerAdminAppliers?.(adminConfigAppliers)
+  // reserveSlotForHigh；非法值 applier 内 throw，路由逐条拒绝 207 收敛）。
+  scheduler.registerAdminAppliers(adminConfigAppliers)
   const audit = new statsMod.AuditLog(cfg.logDir)
   // SelfHealth 由本网关的 healthTimer 统一驱动（250ms 拍）：autoStart 必须
   // 关——否则内部 1s 定时器与外部 250ms tick 双重采样，lag=实际间隔−1000ms
