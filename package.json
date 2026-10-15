@@ -17,6 +17,7 @@
   },
   "files": [
     "dist",
+    "lib",
     "scripts",
     "cordis.patch.yml",
     "README.md",
