@@ -146,7 +146,7 @@ agentos-sim 测试床（§24）对上述问题模型做了机判复现（详见 
 | 内存 / msync | `.agent-mem/` 易失缓存区 / `mem_persist`（§9） |
 | 任务管理器 | 运行中会话总览面板（§10） |
 | 进程身份 (pid) | `identityOf(req)` 三档会话身份合成（§5.3） |
-| init 锁 / 单例 | 网关单例保证 + standalone 文件锁（§5.9） |
+| init 锁 / 单例 | 网关单例保证 + standalone 探活仲裁（§5.9） |
 
 ## 3. 总体架构：四层防线
 
@@ -422,7 +422,7 @@ RPM 型 429:   不动 sem，收紧令牌桶速率（对称小 AIMD，见下）
   - 应答方是本方案网关（health 端点 + 版本兼容）→ **转客户端模式**：不自建监听，复用既有网关，doctor 登记双归属；
   - 探活失败（死端口 / 异己进程）→ **告警并拒绝接管**，绝不 +1 换端口；
 - **TOCTOU（F4）**：双窗口并发冷启动时两插件同时 probe（都空）→ 同时 listen → 一胜一败。败者拿到 EADDRINUSE——这不等于"探活失败"，正确语义是**带重试地二次探活**（如 5×100ms，等胜者 health 起来）→ 识别为本方案网关则转客户端模式。E2-c 场景②专项验收；P1 已实测（双实例第二转 client 模式并留审计）；
-- standalone 模式沿用文件锁（`gateway.lock` + PID）；
+- standalone 模式沿用同一探活仲裁（health 探测 + EADDRINUSE 二次探活，与 §5.9 插件态同语义；实现无 lock 文件）；
 - doctor / sentinel 核对"网关实例数"，>1 即红灯。
 
 ### 5.10 未知端点默认直通
@@ -655,7 +655,7 @@ OS 类比：任务管理器/进程表。**阶段 P5——内核+壳接线完成�
 
 ## 11. 可观测性（调度器的 top/htop）
 
-- `GET /scheduler/stats`：busy、各队列长度、`sem.current`（AIMD 轨迹）、熔断状态、P50/P95 排队时长、驱逐/换出统计、**identityOf 当前档位**。**字段 schema 已随 P1 定版**（`statsSnapshot()`：`upstreams.<id>.busy/sem/queues/...`，Bearer 鉴权）——E2 断言按此收紧，不再需要"容错提取"。
+- `GET /scheduler/stats`：busy、各队列长度、`sem.current`（AIMD 轨迹）、熔断状态、P50/P95 排队时长、驱逐/换出统计、**identityOf 当前档位**。**字段 schema 已随 P1 定版**（`statsSnapshot()`：`upstreams.<id>.busy/sem/queues/...`；鉴权口径：只读遥测无鉴权（与 JS 版一致），写操作才 loopback+Bearer，见 gateway.ts 路由注释）——E2 断言按此收紧，不再需要"容错提取"。
 - `GET /scheduler/self`（模块 C9，P1 已实现）：loop lag 采样（setImmediate 链，P50/P95/P99）、RSS/fd、chunk 处理耗时 warn 计数；超标时产生"建议 standalone"事件。
 - ndjson 审计日志（每请求一行：排队时长/优先级/身份档/结果/容量变化/usage 旁路值；批量写 + 背压，不落 key）可回放画出：在途请求数曲线（应恒 ≤ sem.current）、排队时间分布、429 发生率（目标 ≈0）、缓存命中率。
 - 缓存遥测（模块 C10）：per-upstream/per-identity-class 命中率与 CACHE_MIGRATE 计数时序；命中率骤降 = 亲和坏了或上游缓存策略变了（sentinel 告警源）。
@@ -783,7 +783,7 @@ dsh-plugin-agentos/
 
 ### 13.4 独立进程开关（性能隔离手段，P1 已实现）
 
-插件内网关模块保持"零 dsh 依赖"设计（纯 Node HTTP + 调度逻辑，不 import cordis）——**内核逻辑与插件壳分离**（能在无 dsh 环境跑 = 测试床已实证的可测性）。配置 `gateway.standalone: false`：置 true 时插件不再自己监听端口，而是探活并接管一个独立常驻的 gateway 进程（`node lib/gateway/index.js --config …`，可用 Windows 计划任务/开机自启托管），与 dsh 生命周期彻底解耦。适用场景：频繁调试插件本体、对断流残余风险零容忍、**或 fan-out 高峰下事件循环税显著时（性能隔离出口）**。standalone 模式配文件锁（`gateway.lock` + PID）防双活；doctor 探活两种模式都覆盖。
+插件内网关模块保持"零 dsh 依赖"设计（纯 Node HTTP + 调度逻辑，不 import cordis）——**内核逻辑与插件壳分离**（能在无 dsh 环境跑 = 测试床已实证的可测性）。配置 `gateway.standalone: false`：置 true 时插件不再自己监听端口，而是探活并接管一个独立常驻的 gateway 进程（`node lib/gateway/index.js --config …`，可用 Windows 计划任务/开机自启托管），与 dsh 生命周期彻底解耦。适用场景：频繁调试插件本体、对断流残余风险零容忍、**或 fan-out 高峰下事件循环税显著时（性能隔离出口）**。standalone 模式防双活沿用同一探活仲裁（health 探测 + EADDRINUSE 二次探活，§5.9；实现无 lock 文件）；doctor 探活两种模式都覆盖。
 
 ## 14. 配置项全表
 
@@ -1273,7 +1273,7 @@ node assert.mjs --exp E2-a --mock http://127.0.0.1:9001 --report <绝对路径>/
 | 14 | 请求指纹去重窗口：2s 内字节级相同请求合并转发（**首版仅非流式**——流式 fan-out 双投递复杂度与收益不成比例） | — | ✅ **已实现（2026-10-10，`dedup.ts`，默认 on；只合并在途不缓存结果）** |
 | 15 | 多 key 故障轮转：同 upstream 多 apiKeyEnv，按 key 独立 AIMD；只做故障轮转不做负载轮转（轮转=主动接受冷缓存） | — | ✅ **已实现（2026-10-10，P2.5 批次：`keys.ts` KeyPool per-key 三态+AIMD、401/403 与 per-key 429 地板轮转、60s 复活冷却、KEY_FAILOVER/KEY_DISABLED/KEY_POOL_EXHAUSTED 审计、stats keys 视图；unit.sem=max(active keys)，单 key 逐位退化现状）** |
 | 16 | 配置热校验：改配置先 dry-run（可达性/key/端口），失败拒绝生效并回滚 | kconfig dependency check | ✅ P1 已实现（admin/config 键白名单校验）；P3 扩 dry-run |
-| 17 | 双活网关仲裁：standalone 文件锁（gateway.lock + PID），后者发现即退出告警 | init 锁 | ✅ P1 已实现（§13.4） |
+| 17 | 双活网关仲裁：standalone 探活仲裁（health 探测 + EADDRINUSE 二次探活，§5.9），后者发现即退出告警 | init 锁 | ✅ P1 已实现（§13.4） |
 | 18 | 会话级背压可见性（SIGXCPU）：限流事件推任务管理器红灯 | 信号 | ✅ **已落地（2026-10-11，`taskmgr/redlight.ts` RedLightBoard：admission backpressure/timeout 且 sess: 身份置红 10min TTL + 总线 `gateway.pending-signal` 事件；E13 面板侧目验随真 dsh）** |
 | 19 | 网关自身资源上限（内核不可 OOM）：排队项内存上限、ndjson 轮转、stats 环形缓冲有界 | — | ✅ P1 编码纪律（=C9） |
 
