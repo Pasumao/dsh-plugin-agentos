@@ -94,7 +94,7 @@ section('shadow/enforce 双态 + 脏输入')
   ok('upstream apiKey 内联归一（非空保留/空串丢弃，优先于 env）')
 }
 
-// ---------- 4) 身份三档（§5.3，依赖 scheduler.ts） ----------
+// ---------- 4) 身份三档 + §30-P2 调度核恢复件（§5.3/§5.2/§18/§29.4-16，依赖 scheduler.ts） ----------
 section('identityOf 三档')
 {
   const sched = await imp('../dist/scheduler.js')
@@ -109,7 +109,46 @@ section('identityOf 三档')
     assert.equal(a, a2, '同输入同身份（确定性）')
     assert.equal(typeof b, 'string')
     assert.notEqual(a, b, '有会话头 vs 无会话头不塌缩为同类')
-    ok('身份函数确定性 + 档位区分（契约形状）')
+
+    // ---- §30-P2 恢复（v0.8.0）机检（并入本项，保持 15 项结构）：经 normalizeConfig
+    // + 手动构造 scheduler，验证两键进核、三个热切 applier 注册后生效、非法值逐条拒绝。
+    const scfg = gateway.normalizeConfig({ gateway: { queueDeadlineMode: 'adaptive', reserveSlotForHigh: true } })
+    assert.equal(scfg.gateway.queueDeadlineMode, 'adaptive')
+    assert.equal(scfg.gateway.reserveSlotForHigh, true)
+    const s = new sched.LlmScheduler(['selfcheck-u'], scfg.gateway.concurrency, {
+      mode: 'enforce',
+      admissionTimeoutMs: scfg.gateway.admissionTimeoutMs,
+      deadlineMs: scfg.gateway.deadlineMs,
+      rpm: scfg.rpm,
+      queueDeadlineMode: scfg.gateway.queueDeadlineMode,
+      reserveSlotForHigh: scfg.gateway.reserveSlotForHigh,
+    })
+    try {
+      assert.equal(s.adminConfigSnapshot().queueDeadlineMode, 'adaptive', '配置初值进核')
+      assert.equal(s.adminConfigSnapshot().reserveSlotForHigh, true)
+      const appliers = new Map()
+      s.registerAdminAppliers(appliers)
+      assert.deepEqual([...appliers.keys()].sort(), ['queueDeadlineMode', 'reserveSlotForHigh', 'rpm'], '§29.4-16 键白名单三件')
+      appliers.get('queueDeadlineMode')('fixed')
+      assert.equal(s.adminConfigSnapshot().queueDeadlineMode, 'fixed', '热切回 fixed 生效')
+      appliers.get('queueDeadlineMode')('adaptive')
+      appliers.get('reserveSlotForHigh')(false)
+      assert.equal(s.adminConfigSnapshot().reserveSlotForHigh, false, '预留位热切生效')
+      appliers.get('rpm')(600)
+      assert.equal(s.statsSnapshot().upstreams['selfcheck-u'].bucket.rate, 10, 'rpm 热切直达桶（rate=rpm/60，与构造期同式）')
+      assert.throws(() => appliers.get('queueDeadlineMode')('bogus'), /fixed/)
+      assert.throws(() => appliers.get('rpm')(-1))
+      assert.throws(() => appliers.get('rpm')('600'))
+      assert.throws(() => appliers.get('reserveSlotForHigh')('yes'))
+      const disp = s.identityDispatchSnapshot()
+      assert.deepEqual(Object.keys(disp).sort(), ['entries', 'total', 'truncated'], 'identityDispatch 形状')
+      assert.equal(disp.total, 0)
+      assert.equal(disp.truncated, 0)
+      assert.notEqual(s.statsSnapshot().identityDispatch, undefined, 'statsSnapshot 顶层 identityDispatch 常驻')
+    } finally {
+      s.dispose()
+    }
+    ok('身份函数确定性 + 档位区分 + §30-P2 恢复件（两键进核/三 applier 热切/拒非法）')
   }
 }
 
