@@ -49,8 +49,9 @@ node scripts/e-gates/preflight.mjs [--profile-dir <dir>] [--mock-path <file>] [-
 - **P1a/P1b/P1c** desktop 挂载副本（`~/.dsh/profiles/desktop/node_modules/dsh-plugin-agentos/`）：
   version = 仓库 VERSION / `lib/client.js` 在位（E13 阻断件）/ `cordis.patch.yml` 与仓库一致
   （BOM 与换行归一后逐字节比）。
-- **P2** `GLM_API_KEY` 有/无（**值绝不回显**）。缺 = SKIP：真上游格会 503 UPSTREAM_FAILED，
-  mock 八格不受影响。
+- **P2** 上游 key 引用 `ZAI_CODING_CN_API_KEY`（env 或 `~/.dsh/.credentials.yaml` ref，
+  **值绝不回显**；2026-10-15 定案：挂载 patch 的 `apiKeyEnv` 即此 ref）。缺 = SKIP：
+  真上游格会 503 UPSTREAM_FAILED，mock 八格不受影响。
 - **P3** 8391 探活：无应答 → SKIP + 启动顺序提示（mock → 网关 → desktop）；
   在位但是别人家的服务 → FAIL（E 系探针会打错门）。
 - **P4** mock-upstream 在位（缺省 `WORKSPACE\agentos-sim\mock-upstream.mjs`）。
@@ -86,17 +87,18 @@ node scripts/e-gates/e11-cell.mjs --cell <1..8> [--gateway <dist/gateway/index.j
 | 4 | mock `--fail-rate 0.8` 熔断 | 503 CIRCUIT_OPEN，open 窗 mock ≈0 | 连发至 open + 窗内探针（前后 /__stats 差值） |
 | 5 | admin/drain 后探针 | 503 DRAIN，Retry-After ≥ 剩余排水 | 慢请求占在途 → POST /drain → 探针 |
 | 6 | mock capacity 429 + 吸收用尽 | 429 透传 + Retry-After，429_ABSORB ≤上限 | 3 并发打容量 1 |
-| 7 | mock `--fail-rate 1.0` | 502 GATE1_EXHAUSTED，总尝试 ≤6 | 单发（mock received 应 = 3） |
+| 7 | mock `--fail-rate 1.0` | 末个上游 5xx 原样透传（定版），总尝试 ≤6 | 单发（mock received 应 = 3） |
 | 8 | QUEUE_TIMEOUT 循环 + 重发链 | 503 循环，总尝试 ≤6（R2） | 装配器自演重发链硬顶 6 作对照 |
 
 ### 对执行单表格的解读取舍（实现者注）
 
-- **格 7**：执行单预期「502 GATE1_EXHAUSTED」。**2026-10-15 装配器真机预演发现**：
-  v0.7.0 的 Gate1 耗尽走「返回形态」——最后一个上游 5xx **原样透传**（无
-  `X-AgentOS-Error` 码头，审计 `outcome=ok status=500`），`GATE1_EXHAUSTED` 帧只在
-  抛出形态（传输层失败耗尽）出现。执行单「网关错误」列是契约目标，真机按
-  「意外格」协议记录 `(码, 实际行为)` 进附表、交映射决策（改映射不改 dsh）；
-  本格的通过判据以特别断言为准（mock 自报 received=3 + 端到端总尝试 ≤6）。
+- **格 7**：执行单原预期「502 GATE1_EXHAUSTED」。**2026-10-15 架构师定版**（DESIGN
+  §5.12「Gate1 耗尽的返回形态」定版注）：持续 5xx 打满 Gate1 = **返回形态**——
+  最后一个上游 5xx **原样透传**（无 `X-AgentOS-Error` 码头，审计
+  `outcome=ok status=500`），保留上游错误体供模型侧诊断；`502 GATE1_EXHAUSTED` 帧
+  只在**抛出形态**（传输层耗尽，无上游响应可透传）在场。契约表同步：`ERROR_CONTRACT`
+  与 `FRAME_STATUS` 统一 502、`FRAME_STATUS.PRIMITIVE_BROKEN` 500→502 对齐 §6.4。
+  通过判据不变：mock 自报 received=3 + 端到端总尝试 ≤6（与响应形态无关）。
 - **格 2**：v1 standalone 的排队等待者由请求级准入竞时（admissionTimeoutMs）先收
   QUEUE_TIMEOUT，调度器硬顶 ADMISSION_TIMEOUT 在 deadlineMs≈admissionTimeoutMs 时才
   有出场窗——故把 deadlineMs 收到 6.5s 逼近硬顶。真机若仍只见 QUEUE_TIMEOUT，

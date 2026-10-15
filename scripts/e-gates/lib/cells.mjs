@@ -185,22 +185,23 @@ export const E11_CELLS = [
     mockArgs: ['--fail-rate', '1.0'],
     gatewayOverrides: { retry: { gate1MaxAttempts: 3, maxTotalAttempts: 6, absorb429Max: 3 } },
     expected: {
-      http: 502,
-      code: 'GATE1_EXHAUSTED',
-      dshBehavior: 'dsh 重试后放弃/降级，不终结会话',
-      specialAssert: '总尝试 ≤6（mock 自报：Gate1 3 次 × dsh 2 次）',
+      http: 500,
+      code: null, // 定版（2026-10-15）：末个上游 5xx 原样透传，无 X-AgentOS-Error 码头
+      dshBehavior: 'dsh 按 5xx 自身 retryableCodes 重发或放弃，不终结会话',
+      specialAssert: '总尝试 ≤6（mock 自报：Gate1 3 次 × dsh ≤2 次）',
     },
-    // ⚠️ 2026-10-15 真机预演发现（装配器跑 dist 实测）：v0.7.0 的 Gate1 耗尽走
-    // 「返回形态」——最后一个上游 5xx 原样透传（无 X-AgentOS-Error 码头，审计
-    // outcome=ok status=500），GATE1_EXHAUSTED 帧只在抛出形态（传输层失败耗尽）
-    // 出现。执行单「网关错误」列是契约目标，照单记录意外格 → 改映射不改 dsh；
-    // 本格通过判据以特别断言（mock received=3 + 总尝试 ≤6）为准。
-    note: 'as-built 透传形态：客户端实际收到上游原始 5xx（非 502 码帧）——映射决策交架构师',
+    // ✅ 2026-10-15 架构师定版（DESIGN §5.12「Gate1 耗尽的返回形态」定版注）：
+    // 持续 5xx 打满 Gate1 = 「返回形态」——末个上游 5xx 原样透传（无 X-AgentOS-Error
+    // 码头，审计 outcome=ok status=500），保留上游错误体供模型侧诊断；§5.12 冻结表
+    // 本就无 Gate1 耗尽行，旧「502 GATE1_EXHAUSTED」预期是实现内部表衍生的幻影。
+    // 502 GATE1_EXHAUSTED 帧只在抛出形态（传输层耗尽，无上游响应可透传）在场。
+    // ≤6 判据看 mock 自报尝试数（§23 纪律 2），与响应形态无关。
+    note: '定版 2026-10-15：持续 5xx 耗尽=末个上游 5xx 原样透传（返回形态）；502 GATE1_EXHAUSTED 仅传输层耗尽（抛出形态）在场',
     manualSteps: [
-      'dsh 收到 502 GATE1_EXHAUSTED 后应重试一次再放弃/降级——会话必须存活（不终结）',
-      '对 mock /__stats：单条逻辑请求 received = 3（Gate1 三连）；dsh 侧 ×2 = 总尝试 ≤6',
+      'dsh 收到上游原始 5xx 后按其 retryableCodes 重发或放弃——会话必须存活（不终结）',
+      '对 mock /__stats：单条逻辑请求 received = 3（Gate1 三连）；dsh 侧 ≤2 派发 = 总尝试 ≤6',
     ],
-    traffic: { kind: 'single', note: '单请求打满 Gate1 三连失败 → 502' },
+    traffic: { kind: 'single', note: '单请求打满 Gate1 三连失败 → 末个上游 5xx 透传' },
   },
   {
     id: 8,
@@ -235,6 +236,6 @@ export function gatewayConfigFor(cell, baseArgs = {}) {
 /** 摘要一行（--list / worksheet 用）：格号、注入、预期码、mock 参数串。 */
 export function cellSummaryLine(cell) {
   const mock = cell.mockArgs.length > 0 ? `mock ${cell.mockArgs.join(' ')}` : 'mock 默认参数';
-  const code = cell.expected.code ?? '上游透传（仅 Retry-After）';
+  const code = cell.expected.code ?? '上游透传（无码头）';
   return `cell ${cell.id} [${cell.key}] ${cell.injection} → ${cell.expected.http} ${code} ｜ ${mock}`;
 }

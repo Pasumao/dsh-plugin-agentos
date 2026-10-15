@@ -102,7 +102,8 @@ export async function main(argv = process.argv.slice(2)) {
     console.log(`扫描 ${scanRoot} 下的 provider 配置候选（含 baseURL 形态字段的 .json，限深 6、跳过 node_modules/storages 等）……`);
     const candidates = await scanProviderCandidates(scanRoot);
     if (candidates.length === 0) {
-      console.log('  （无候选）—— dsh 的 provider 配置若不在 ~/.dsh 树内，直接 --provider <绝对路径> 指名');
+      console.log('  （无候选）—— 扫描只认「含 baseURL 的 .json」；dsh 的 profile patch（cordis.patch.yml，YAML）'
+        + '不在其列：手工路径见 docs/m3-m8-live-pack.md（本机实况 ~/.dsh/profiles/desktop/cordis.patch.yml），或 --provider <绝对路径> 指名 JSON');
       return 2;
     }
     console.log('候选（确认后带 --provider <路径或序号> 重跑）：');

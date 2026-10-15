@@ -115,13 +115,13 @@ test('格 6：mock capacity 429 + absorb429Max 用尽 → 429 透传 + Retry-Aft
   assert.equal(c.traffic.fanout, 3);
 });
 
-test('格 7：mock --fail-rate 1.0 → 502 GATE1_EXHAUSTED，总尝试 ≤6 = Gate1 3 × dsh 2（行 7）', () => {
+test('格 7：mock --fail-rate 1.0 → 末个上游 5xx 原样透传（2026-10-15 定版），总尝试 ≤6（行 7）', () => {
   const c = cellById(7);
   assert.deepEqual(c.mockArgs, ['--fail-rate', '1.0']);
   assert.equal(c.gatewayOverrides.retry.gate1MaxAttempts, 3);
   assert.equal(c.gatewayOverrides.retry.maxTotalAttempts, 6);
-  assert.equal(c.expected.http, 502);
-  assert.equal(c.expected.code, 'GATE1_EXHAUSTED');
+  assert.equal(c.expected.http, 500);
+  assert.equal(c.expected.code, null, '返回形态定版：透传无 X-AgentOS-Error 码头');
   assert.match(c.expected.specialAssert, /≤6/);
   assert.match(c.expected.dshBehavior, /不终结会话/);
 });
@@ -155,7 +155,7 @@ test('矩阵：预期码与执行单 §1「网关错误」列逐格一致', () =
     4: [503, 'CIRCUIT_OPEN'],
     5: [503, 'DRAIN'],
     6: [429, null],
-    7: [502, 'GATE1_EXHAUSTED'],
+    7: [500, null],
     8: [503, 'QUEUE_TIMEOUT'],
   };
   for (const c of E11_CELLS) {
@@ -525,7 +525,7 @@ async function makePreflightFixture({ mountVersion = '0.7.0', withClient = true,
   await writeFile(join(mount, 'package.json'), JSON.stringify({ name: 'dsh-plugin-agentos', version: mountVersion }), 'utf8');
   if (withClient) await writeFile(join(mount, 'lib', 'client.js'), '// client half\n', 'utf8');
   await writeFile(join(root, 'mock-upstream.mjs'), '#!/usr/bin/env node\n', 'utf8');
-  return { fs, repo, profile, mockPath: join(root, 'mock-upstream.mjs') };
+  return { fs, root, repo, profile, mockPath: join(root, 'mock-upstream.mjs') };
 }
 
 const HEALTH_OK_FETCH = () => async (url) => {
@@ -535,10 +535,10 @@ const HEALTH_OK_FETCH = () => async (url) => {
   return { status: 404, headers: new Map(), json: async () => ({}) };
 };
 
-test('preflight：全绿形态（挂载四连 + GLM key + 8391 在位 + mock 在位）→ PASS', async () => {
+test('preflight：全绿形态（挂载四连 + 上游 key 引用 + 8391 在位 + mock 在位）→ PASS', async () => {
   const fx = await makePreflightFixture();
   const { rows, pass } = await runPreflight({
-    fsImpl: fx.fs, fetchImpl: HEALTH_OK_FETCH(), env: { GLM_API_KEY: 'sk-...' },
+    fsImpl: fx.fs, fetchImpl: HEALTH_OK_FETCH(), env: { ZAI_CODING_CN_API_KEY: 'sk-...' },
     profileDir: fx.profile, repoRoot: fx.repo, mockPath: fx.mockPath,
   });
   assert.equal(pass, true);
@@ -551,6 +551,7 @@ test('preflight：版本漂移 / 缺 lib/client.js / patch 漂移 → 三 FAIL�
   const fx = await makePreflightFixture({ mountVersion: '0.6.9', withClient: false, patchDiff: true });
   const { rows, pass } = await runPreflight({
     fsImpl: fx.fs, fetchImpl: HEALTH_OK_FETCH(), env: {}, env2: undefined,
+    homedir: fx.root,
     profileDir: fx.profile, repoRoot: fx.repo, mockPath: fx.mockPath,
   });
   assert.equal(pass, false);
@@ -566,6 +567,7 @@ test('preflight：8391 无应答 → SKIP + 启动顺序提示；应答方非本
   const downFx = await makePreflightFixture();
   const down = await runPreflight({
     fsImpl: downFx.fs, fetchImpl: async () => { throw new Error('ECONNREFUSED'); }, env: {},
+    homedir: downFx.root,
     profileDir: downFx.profile, repoRoot: downFx.repo, mockPath: downFx.mockPath,
   });
   const p3down = down.rows.find((r) => r.id === 'P3');
@@ -579,16 +581,16 @@ test('preflight：8391 无应答 → SKIP + 启动顺序提示；应答方非本
     fetchImpl: async (url) => url.endsWith('/__agentos/health')
       ? { status: 200, headers: new Map(), json: async () => ({ ok: true, plugin: 'someone-else' }) }
       : { status: 404, headers: new Map(), json: async () => ({}) },
-    env: {}, profileDir: foreignFx.profile, repoRoot: foreignFx.repo, mockPath: foreignFx.mockPath,
+    env: {}, homedir: foreignFx.root, profileDir: foreignFx.profile, repoRoot: foreignFx.repo, mockPath: foreignFx.mockPath,
   });
   assert.equal(foreign.rows.find((r) => r.id === 'P3').status, 'FAIL');
   assert.equal(foreign.pass, false);
 });
 
-test('preflight：无 mock → P4 FAIL；GLM key 缺席 → P2 SKIP（mock 八格不受影响）；渲染表含全部行', async () => {
+test('preflight：无 mock → P4 FAIL；上游 key 引用缺席 → P2 SKIP（mock 八格不受影响）；渲染表含全部行', async () => {
   const fx = await makePreflightFixture();
   const { rows, pass } = await runPreflight({
-    fsImpl: fx.fs, fetchImpl: HEALTH_OK_FETCH(), env: {},
+    fsImpl: fx.fs, fetchImpl: HEALTH_OK_FETCH(), env: {}, homedir: fx.root,
     profileDir: fx.profile, repoRoot: fx.repo, mockPath: join(fx.repo, 'no-such-mock.mjs'),
   });
   const byId = Object.fromEntries(rows.map((r) => [r.id, r]));
@@ -651,7 +653,7 @@ test('renderObserved / mockAttemptsOf：received 优先、billed.requests 兜底
 
 test('renderManualSteps：含预期码、特别断言与编号步骤', () => {
   const text = renderManualSteps(cellById(7));
-  assert.match(text, /502 GATE1_EXHAUSTED/);
+  assert.match(text, /500 \(上游 500 透传\)/);
   assert.match(text, /总尝试 ≤6/);
   assert.match(text, /1\. /);
   assert.match(text, /2\. /);
@@ -686,7 +688,8 @@ function makeCell7World({ auditText = '' } = {}) {
     if (u.pathname === '/__stats') return { status: 200, headers: new Map(), json: async () => ({ counters: { received: 3 }, billed: { requests: 3 } }) };
     if (u.pathname === '/__agentos/health') return { status: 200, headers: new Map(), json: async () => ({ ok: true, plugin: 'dsh-plugin-agentos', mode: 'enforce' }) };
     if (u.pathname === '/glm-main/v1/chat/completions') {
-      return { status: 502, headers: new Map([['x-agentos-error', 'GATE1_EXHAUSTED']]), json: async () => ({ error: { code: 'GATE1_EXHAUSTED' } }) };
+      // 定版 2026-10-15：持续 5xx 耗尽 = 末个上游 5xx 原样透传（无码头）
+      return { status: 500, headers: new Map(), json: async () => ({ error: { message: 'mock internal error' } }) };
     }
     return { status: 404, headers: new Map(), json: async () => ({}) };
   };
@@ -704,7 +707,7 @@ function makeCell7World({ auditText = '' } = {}) {
   };
 }
 
-test('runCell：cell 7 全编排（fake spawn/fetch）→ 单发 502 GATE1_EXHAUSTED、worksheet 追加、子进程收割', async () => {
+test('runCell：cell 7 全编排（fake spawn/fetch）→ 单发末个上游 5xx 透传、worksheet 追加、子进程收割', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'agtm-cell-'));
   const wsPath = join(dir, 'e11-worksheet.md');
   const world = makeCell7World();
@@ -718,8 +721,8 @@ test('runCell：cell 7 全编排（fake spawn/fetch）→ 单发 502 GATE1_EXHAU
   });
   assert.equal(result.ok, true, `runCell 失败：${result.error ?? ''}`);
   assert.equal(result.responses.length, 1);
-  assert.equal(result.responses[0].status, 502);
-  assert.equal(result.responses[0].code, 'GATE1_EXHAUSTED');
+  assert.equal(result.responses[0].status, 500);
+  assert.equal(result.responses[0].code, null);
   assert.equal(result.mockStats.counters.received, 3);
   assert.equal(world.spawned.length, 2, '恰起 mock + gateway 两个子进程');
   assert.deepEqual(world.spawned[0].args.slice(0, 3), ['Z:/fake/mock-upstream.mjs', '--port', '9001']);
@@ -730,7 +733,7 @@ test('runCell：cell 7 全编排（fake spawn/fetch）→ 单发 502 GATE1_EXHAU
   assert.equal(cfg.port, 8397);
   assert.equal(world.reapCalled.n, 1, '收割恰一次');
   const ws = await readFile(wsPath, 'utf8');
-  assert.match(ws, /\| cell-7 \| 502 GATE1_EXHAUSTED ×1 \|/);
+  assert.match(ws, /\| cell-7 \| 500 \(透传无码头\) ×1 \|/);
   assert.match(ws, /⬜ 待判定/);
   assert.match(ws, /received=3/);
 });

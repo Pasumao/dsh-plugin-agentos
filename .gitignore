@@ -8,3 +8,7 @@ reports/E2A-verdict.json
 reports/E2a-stats.json
 reports/E2a-gwstats.json
 agentos.config.glm.json
+
+reports/e11-runs/
+reports/e11-worksheet.md
+reports/m3-m8-pack/

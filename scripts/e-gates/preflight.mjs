@@ -5,8 +5,9 @@
  * 对照 docs/e-series-device-checklist.md §0（前置）逐项机检：
  *   P1 desktop 挂载副本四连：目录在 / package.json version = 仓库 VERSION /
  *      lib/client.js 在位（E13 阻断件）/ cordis.patch.yml 与仓库一致
- *   P2 GLM_API_KEY 环境变量有/无（**不输出值**；缺 = 真上游格会 503
- *      UPSTREAM_FAILED，mock 八格不受影响 → SKIP 而非 FAIL）
+ *   P2 上游 key 引用 ZAI_CODING_CN_API_KEY（env 或 ~/.dsh/.credentials.yaml ref，
+ *      **不输出值**；2026-10-15 定案：cordis.patch.yml apiKeyEnv 即此 ref。
+ *      缺 = 真上游格会 503 UPSTREAM_FAILED，mock 八格不受影响 → SKIP 而非 FAIL）
  *   P3 端口 8391 探活（/​__agentos/health）：desktop 未起 → SKIP + 启动顺序
  *      提示；在起且是本插件网关 → PASS；在起但应答方不是本插件 → FAIL
  *   P4 mock-upstream 在位（WORKSPACE\agentos-sim\mock-upstream.mjs）
@@ -92,10 +93,17 @@ export async function runPreflight(deps = {}) {
         : '不一致 —— 挂载副本的 bundle patch 旧了：upstreams/gateway 配置可能与执行单假设漂移，按 §0-1 刷新'));
   }
 
-  // ---- P2 GLM_API_KEY（不输出值）----
-  const hasKey = typeof deps.env?.GLM_API_KEY === 'string' && deps.env.GLM_API_KEY.trim() !== '';
-  rows.push(row('P2', 'GLM_API_KEY 环境变量', hasKey ? 'PASS' : 'SKIP',
-    hasKey ? '已设置（值不回显）' : '未设置 —— glm-main upstream 将按 §14.2 拒绝启用（真上游请求 503 UPSTREAM_FAILED）；mock 八格（E11）不受影响'));
+  // ---- P2 上游 key 引用（不输出值；env 或 .credentials.yaml ref 任一在即 PASS）----
+  const keyEnvOk = typeof deps.env?.ZAI_CODING_CN_API_KEY === 'string' && deps.env.ZAI_CODING_CN_API_KEY.trim() !== '';
+  let keyRefOk = keyEnvOk;
+  if (!keyRefOk) {
+    const home = deps.homedir ?? (await import('node:os')).homedir();
+    const cred = await readIfExists(fs, join(home, '.dsh', '.credentials.yaml'));
+    keyRefOk = cred !== null && cred.includes('ZAI_CODING_CN_API_KEY');
+  }
+  rows.push(row('P2', 'ZAI_CODING_CN_API_KEY 可解析（env 或 credentials ref）', keyRefOk ? 'PASS' : 'SKIP',
+    keyRefOk ? '已存在（值不回显）'
+      : 'env 与 ~/.dsh/.credentials.yaml refs 均无 —— glm-main upstream 将按 §14.2 拒绝启用（真上游请求 503 UPSTREAM_FAILED）；mock 八格（E11）不受影响'));
 
   // ---- P3 端口 8391 探活 ----
   const probe = await probeGateway(fetchImpl, base);

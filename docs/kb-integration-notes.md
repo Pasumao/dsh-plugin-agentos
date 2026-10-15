@@ -526,3 +526,29 @@ register(route: WebRoute): () => void   // 重复 (kind, path) 抛错
   `kb/site/reference/api-gateway.md`、`kb/extra/development.zh.md` — TS 工具链/包规范
 - `kb/extra/subsystems/boot.zh.md` — `ctx.hmr`/`plugin-manager` 事件
 - `WORKSPACE\plugins\README.md`、`WORKSPACE\AGENTS.md`、`dsh-notify/lib/index.js` — 本地工程规范与 0.2.0 实测
+
+## 增补（2026-10-15，独立知识库复核——子智能体 B 报告落账）
+
+复核结论：本笔记既有条目无实质性事实错误；以下三点为**补充/更新**：
+
+1. **providers 空 dict = dormant settings-driven posture**：config-catalog
+   （PiAiProviderProfile 注释）记载 providers 为空时 provider 处于休眠态，
+   settings 段可在运行时供给路由——排障「provider 没生效」时除 patch 层外
+   还要查这条通道。
+2. **bundles 挂载事实（已修复）**：本笔记成文时假设 agentos 已挂载；复核发现
+   desktop profile 的 `dsh.profile.bundles`（8 项）此前**不含**
+   `dsh-plugin-agentos`（`dependencies` 有、node_modules 已装 ≠ 宿主加载——
+   bundle patch 仅对列入 bundles 的包应用，publish.md:125-127），context-trim
+   同缺。2026-10-15 已把两者补入 bundles（v0.7.1 批次）。旁证：桌面端
+   crash log（2026-10-11）`client-modules: dsh-plugin-agentos-ts declares
+   dsh.client but exports no "./client" bundle` 证明更名前曾以旧名挂载过、
+   更名后未回挂。
+3. **免构建 client.js 的官方入口硬约束**：`window.__ModuleLoader__.load` 格式
+   （本库统一惯例，`plugins/README.md` §137-147）要被官方 client-modules 机制
+   加载，package.json **必须**同时有 `dsh.client.platform: "web"` 声明 +
+   `exports["./client"]` 指向产物（`reference/subsystems/client-modules.md`）；
+   官方服务路径 `/plugins/<pkg>/client.js` 只认 exports 指向的文件。缺任一项
+   = `lib/client.js` 是死代码（v0.7.0 及更早的 agentos 即此状态；v0.7.1 补齐，
+   同批 `files` 白名单补 `lib/`——`file:` 打包挂载此前根本不带这个文件）。
+   附：全局名 `__ModuleLoader__` 在 KB 零命中，属「本地规范 + 官方等价机制」
+   三级佐证的推断收敛，正式文档化以待官方 cookbook 补充。

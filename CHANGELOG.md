@@ -1,5 +1,47 @@
 # Changelog
 
+## 0.7.1（真机门前置修复批：挂载态三连 + E 系执行套件 + 错误契约统一）
+
+> 本批不新增内核能力，全部砸在「真机门到得了」上——审计 + 知识库双路独立复核
+> 发现 v0.7.0 之前的 agentos **在 desktop 上从未真正挂载/加载过**（所有「等用户
+> 重启」的前提底下还有三层前置缺失），本批一次修平，并交付 E11–E14/M3/M8-live
+> 的可执行套件。回归 selfcheck 15 + smoke 29 + shellcheck 17 + node:test 521 全绿
+> （0.7.0 基线 467 → +54：e-gates kit）。
+
+- **挂载态三连修（审计 B 双证）**：①desktop profile `dsh.profile.bundles` 补
+  `dsh-plugin-agentos`（原 8 项无它——`dependencies`+`node_modules` 在场 ≠ 宿主
+  加载；旁证 2026-10-11 crash log 曾以旧名 `dsh-plugin-agentos-ts` 挂载、更名后
+  未回挂；`dsh-plugin-context-trim` 同缺同批补入，E14 门控验收依赖它）；
+  ②package.json `files` 白名单补 `lib/`——`file:` 打包挂载此前根本不带
+  `lib/client.js`；③package.json 补 `exports["./client"]` +
+  `dsh.client.platform: "web"`——官方 client-modules 机制的入口声明（KB
+  `client-modules.md` + crash log 双证），缺它客户端半边是死代码。
+- **错误契约统一（cell-7 裁决）**：DESIGN §5.12 补「Gate1 耗尽的返回形态」定版注
+  （2026-10-15）——持续 5xx 打满 Gate1 = **末个上游 5xx 原样透传**（返回形态，
+  保留上游错误体；冻结契约表本无 Gate1 耗尽行，「502 GATE1_EXHAUSTED」是实现内部
+  表衍生的幻影预期），抛出形态（传输层耗尽）才发 502 帧。实现侧：
+  `ERROR_CONTRACT.GATE1_EXHAUSTED` 504→502（原为死元数据，运行时
+  `FRAME_STATUS` 一直是 502）、`FRAME_STATUS.PRIMITIVE_BROKEN` 500→502 对齐
+  §6.4「记账按 502 归档」；E 系执行单格 7 同步。
+- **E 系真机门执行套件（子智能体 C，feat/e-gates-kit 三提交合并，+2844 行）**：
+  `scripts/e-gates/`——preflight（挂载副本四连/key ref 探测/8391 探活/mock 在位）、
+  e11-cell（八格装配器：自动起 mock+standalone 网关、自动驱动流量、mock 自报+
+  审计采集、四元组进 worksheet；端口 8397 避单例探活；格 1/8 dedup 规避、格 2
+  deadline 收窗、格 7 返回形态定版）、e14-doctor（/agentos/status doctor+tasks
+  路由 Bearer 探活+stats 视图）、m3-m8-pack（JSON 形态切换包生成器，YAML 实况走
+  手工定制包 `docs/m3-m8-live-pack.md`）+ `lib/` 四共享模块 +
+  `tests/e-gates/` 54 用例 + `docs/e-gates.md`（与执行单逐节映射）。
+- **key 引用定案**：挂载 patch `apiKeyEnv` GLM_API_KEY→`ZAI_CODING_CN_API_KEY`
+  （该 ref 已在 `.credentials.yaml`，ctx.credentials 按请求解析；三候选 key 对
+  coding/normal 端点探针均 200，选名实相符者，免设用户级环境变量）。
+  preflight P2 同步为 ref 探测。
+- **知识库笔记增补**：`docs/kb-integration-notes.md` 三条（dormant
+  settings-driven posture / bundles 挂载事实 / client.js 官方入口硬约束）。
+- **审计残留（归 v0.8.0 批次，本批不动）**：P2 静默丢失件（applyConfig 热校验/
+  deadlineMode 对照开关+精细豁免/reserveSlotForHigh/identityDispatchSnapshot）、
+  budget.check 准入闸门接线、sentinel instanceCount 真核对、scheduler 直接单测、
+  E15 影子工具链。
+
 ## 0.7.0（P4/P6/P5 内核 + 壳后半总装批次：改名事故丢失件的第二批（收官批）重建）
 
 > 背景接续 0.6.0：本批把勘误横幅所列的**全部剩余丢失件**一次重建完毕——P4 console、
