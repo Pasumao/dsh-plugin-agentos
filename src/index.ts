@@ -7,8 +7,10 @@
  *   2. 数据内核三桥（§29.4 P8 壳层桥接）——gw.telemetry.events 八事件 →
  *      AgentosBus 'gateway' 频道全量镜像；admission admitted → DeliveryLedger.
  *      commit / usage → deliver / left broken → break（§29.4-4 对账三事实）；
- *      usage canonical → BudgetManager.record（§17 权重记账，taskId=身份键；
- *      准入侧 check 闸门随 E15 enforce 校准接线）；红灯判据（§29.4-18）：
+ *      usage canonical → BudgetManager.record（§17 权重记账，taskId=身份键）+
+ *      budget.check 影子闸门（§29.4-2，只告警不拦截：超限上升沿恰一次发
+ *      bus 'budget':'near-limit' + BUDGET_WARN 壳层审计行 + stderr；enforce
+ *      拦截随 E15 校准接线）；红灯判据（§29.4-18）：
  *      admission timeout/backpressure 且 sess: 身份 → RedLightBoard.mark；
  *   3. mem 池注册表（§9.4）——按会话 cwd 惰性建池（root=<cwd>/.agent-mem），
  *      配额取 §14.1 mem 归一键；scratchJobsDir 供 console jobsDirOf（seam）；
@@ -24,7 +26,8 @@
  *      动作面：kill-subagent 借 agents 句柄 cancel（best-effort）；中断/暂停准入
  *      的 §6 pendingSignal 语义随 E13 真机核验接线（现为明确 reason 的 ok:false）；
  *   8. C7 哨兵（§29.3）——五项核对（防抖/去重/恢复），告警走 stderr + 总线
- *      'sentinel' 频道（dsh-notify 通道随 P3 接管之日接线）；
+ *      'sentinel' 频道（dsh-notify 通道随 P3 接管之日接线）；instance-count
+ *      为真核对（checkInstanceCount 周期探活 §5.9，v0.7.1 收口批去恒真桩）；
  *   9. AGENTS 纪律段（§30-P3）——enforce 才经 ctx.systemPrompt.section 注入；
  *  10. /agentos/status 扩展：subsystems 视图（各子系统存活/水位/订阅数）。
  *
@@ -42,6 +45,7 @@ import type { GatewayConfig, StartedGateway } from './types.js'
 import { AgentosBus } from './events.js'
 import { BudgetManager } from './budget.js'
 import { DeliveryLedger } from './reconcile.js'
+import { AuditLog } from './stats.js'
 import { MemPool } from './mem/pool.js'
 import { ConsoleHost } from './console/host.js'
 import { ShellLedger } from './console/ledger.js'
@@ -50,7 +54,7 @@ import { TaskPublisher } from './taskmgr/publisher.js'
 import { createTasksRoutes } from './taskmgr/route.js'
 import { TASKS_PATH, TASKS_STREAM_PATH, TASKS_ACTION_PATH } from './taskmgr/types.js'
 import type { TaskActionRequest, TaskActionResult, TaskSources, TaskSessionSeed, TaskConsoleSeed } from './taskmgr/types.js'
-import { Sentinel } from './sentinel.js'
+import { Sentinel, checkInstanceCount } from './sentinel.js'
 import { buildDisciplineSection } from './discipline.js'
 import { createMemTools } from './tools/mem-tools.js'
 import { createConsoleTools } from './tools/console-tools.js'
@@ -174,6 +178,46 @@ export function apply(ctx: HostContext, config: unknown): void {
       bus.publish('budget', 'pause', s as unknown)
     },
   })
+
+  // 壳层审计通道（AuditLog 同类复用）：落 BUDGET_WARN 等壳层事件行；独立文件
+  // agentos-shell.ndjson 防与网关 scheduler.ndjson 双写交叉。logDir 未配置 →
+  // 纯内存模式（recent/stats 仍计数，§13.2「无配置不报错」口径）。
+  const shellAudit = new AuditLog(cfg.logDir !== undefined ? join(cfg.logDir, 'agentos-shell.ndjson') : undefined)
+
+  // §29.4-2 影子预算闸门（E15 影子期口径：**只告警不拦截**）——网关事件三桥处
+  // （admission 已 commit / usage 已 record+deliver）对身份键调 budget.check；
+  // BudgetManager 本无「near-limit」档（check 只判超限），故告警=超限上升沿：
+  //   - 上升沿恰一次：check 判超限即闩锁 pause（trip 内 onPause 亦恰一次），此后
+  //     恒 allowed=false 且不再重复 trip——此处再以 budgetWarnLatched 只在
+  //     allowed→false 边界发一次 bus 'budget':'near-limit' + BUDGET_WARN 审计行
+  //     + stderr；日切自动复位（回 allowed 清闩）后再超限可再告（同一上升沿语义）；
+  //   - 防刷屏由 BudgetManager 既有 flag/pause 上升沿一次语义兜底，无独立定时器；
+  //   - 整体 try/catch fail-open（§12.4）：影子核对任何失败只落 stderr，绝不反噬
+  //     转发桥。限额未配置（缺省 dayLimit/taskLimit=null）时 check 恒 allowed，
+  //     本闸门零输出——缺省行为不变。
+  let budgetWarnLatched = false
+  const shadowBudgetCheck = (identityKey: string): void => {
+    try {
+      const r = budget.check(identityKey)
+      if (r.allowed) {
+        budgetWarnLatched = false
+        return
+      }
+      if (budgetWarnLatched) return
+      budgetWarnLatched = true
+      const data = {
+        reason: r.reason ?? ('day-limit' as const),
+        day: r.day,
+        taskId: r.task.taskId,
+        task: r.task,
+      }
+      try { shellAudit.write({ event: 'BUDGET_WARN', ...data }) } catch { /* 审计失败不阻断（§12.4） */ }
+      stderr(`budget near-limit (shadow, warn-only §29.4-2): ${JSON.stringify(data)}`)
+      bus.publish('budget', 'near-limit', data)
+    } catch (e: unknown) {
+      stderr(`budget shadow check failed: ${String((e as Error)?.message ?? e)} (§12.4 fail-open)`)
+    }
+  }
 
   // mem 池注册表（§9.4：按 cwd 惰性建池；两内核互不 import，此处桥接）
   const memPools = new Map<string, MemPool>()
@@ -497,9 +541,18 @@ export function apply(ctx: HostContext, config: unknown): void {
           return h !== null ? { ok: true, detail: `health ok (mode=${String(h['mode'] ?? 'unknown')})` } : { ok: false, detail: `health unreachable on :${g.port}` }
         },
         instanceCount: async () => {
-          // §5.9 单例由网关启动路径探活强制；此处周期复核 health 可达（双实例
-          // 场景双方 health 都绿 → 由 stderr 启动警告 + doctor 复核兜底）。
-          return { ok: true, detail: 'single-instance enforced at start (§5.9); health-reachability checked by gateway-health item' }
+          // §29.3 实例数核对（v0.7.1 收口批由恒真桩改真核对）：周期探活本配置
+          // 端口 health，按 §5.9 探活语义判「第二实例在场」（判定语义与 fetch
+          // 注入 seam 见 sentinel.ts checkInstanceCount 头注；探活失败=无法
+          // 判定不误报；防抖/去重/恢复沿用 Sentinel 状态机）。§5.9 启动路径
+          // 单例强制仍是第一道闸，此处是周期复核。
+          const g = gw
+          return checkInstanceCount({
+            port: cfg.port,
+            healthPath: HEALTH_PATH,
+            selfMode: g === null ? 'absent' : g.mode,
+            pluginId: name,
+          })
         },
         takeoverMap: async () => ({ ok: true, detail: 'not-taken-over（P3 接管前 provider 直连，无清单可核）' }),
         loopLag: async () => {
@@ -564,6 +617,8 @@ export function apply(ctx: HostContext, config: unknown): void {
         bus.publish('gateway', 'admission', p as unknown)
         if (p.action === 'admitted') {
           try { ledger.commit(p.id, p.upstream) } catch { /* 对账面失败不阻断转发 */ }
+          // 影子预算闸门（§29.4-2，只告警不拦截）：准入侧 check 上升沿告警
+          shadowBudgetCheck(p.identityKey)
         }
         if ((p.action === 'timeout' || p.action === 'backpressure') && p.identityKey.startsWith('sess:')) {
           redBoard.mark(p.identityKey, p.action === 'backpressure' ? 'backpressure' : 'queue-timeout', typeof p.code === 'string' ? p.code : undefined)
@@ -576,6 +631,8 @@ export function apply(ctx: HostContext, config: unknown): void {
           try { budget.record(p.identityKey, p.usage) } catch { /* 预算记账失败不阻断 */ }
         }
         try { ledger.deliver(p.id) } catch { /* 同上 */ }
+        // 影子预算闸门（§29.4-2，只告警不拦截）：记账后 check，超限上升沿告警
+        shadowBudgetCheck(p.identityKey)
       })
       offRest = [
         ev.on('status429', (p) => { bus.publish('gateway', 'status429', p as unknown) }),
@@ -592,6 +649,26 @@ export function apply(ctx: HostContext, config: unknown): void {
   })
 
   // ============ 11) /agentos/status（v1 原样 + subsystems 视图） ============
+  // budget/ledger 段全量视图（v0.7.1 收口批）：只在既有段内**加字段**（消费兼容
+  // ——既有形状不动），取数 fail-open（视图故障降级为缺字段，不炸 status 路由）。
+  /** budget 段全量：当日已用/限额/剩余 + 暂停态（§29.4-2 快照关键字段）。 */
+  const budgetStatusView = (): Record<string, unknown> => {
+    try {
+      const s = budget.snapshot()
+      return {
+        state: s.state,
+        pausedReason: s.pausedReason,
+        day: s.day,
+        limits: s.limits,
+        trips: s.trips,
+        tasksTracked: s.tasks.length,
+      }
+    } catch { return {} }
+  }
+  /** ledger 段补对账合计（§29.4-4 reconcileReport 全局 totals）。 */
+  const ledgerReconcileView = (): Record<string, unknown> => {
+    try { return { reconcile: ledger.reconcileReport().totals } } catch { return {} }
+  }
   const ws = ctx.get('webServer') as WebServerService | undefined
   if (!ws) {
     stderr('no webServer service (desktop host) — /agentos/status not mounted; diagnostics at gateway endpoints instead')
@@ -624,8 +701,8 @@ export function apply(ctx: HostContext, config: unknown): void {
         gateway: health,
         subsystems: {
           bus: bus.snapshot(),
-          budget: { mounted: true },
-          ledger: { mounted: true, ...(cfg.logDir !== undefined ? { path: join(cfg.logDir, 'delivery.ndjson') } : {}) },
+          budget: { mounted: true, ...budgetStatusView() },
+          ledger: { mounted: true, ...(cfg.logDir !== undefined ? { path: join(cfg.logDir, 'delivery.ndjson') } : {}), ...ledgerReconcileView() },
           memPools: memPools.size,
           console: { mounted: consoleHost !== null, activeJobs: consoleJobIndex.size },
           taskmgr: { mounted: taskmgrOffs.length > 0, reds: redBoard.list().length },

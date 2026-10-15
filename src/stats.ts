@@ -13,6 +13,8 @@
  * P50/95/99 + RSS/heap；连续超标产生「建议 standalone」事件。
  *
  * 零依赖：仅 node: 内置模块。
+ *
+ * 专测见 tests/stats/（audit-log.test.mjs：批量 flush / 背压丢弃 / followEvents 行种）。
  */
 import { appendFile, mkdir } from 'node:fs/promises';
 import { join } from 'node:path';

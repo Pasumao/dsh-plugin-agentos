@@ -20,9 +20,86 @@
  *     仍发 resolved 恰一次。
  *   - 单项 check 抛错 = 该项异常（detail 带错误消息），绝不炸整轮核对；
  *     alert 回调抛错被吞（告警通道故障不影响核对循环）。
+ *   - instance-count 真核对（v0.7.1 收口批）：checkInstanceCount 探活
+ *     /__agentos/health 并按 §5.9 探活语义判「第二实例」（fetch 可注入，详见
+ *     该函数头注）；探活失败=无法判定，不误报。
  *
- * 零依赖纪律：仅 node: 内置类型。
+ * 零依赖纪律：仅 node: 内置类型（instance 探活用 globalThis.fetch，无 import）。
  */
+
+/**
+ * 单例探活 fetch 注入 seam（v0.7.1 收口批，instanceCount 真核对专用）：
+ * 返回 health 应答的已解析 JSON 体；null/抛错 = 不可达/超时/坏应答（无法判定）。
+ * 缺省实现走 globalThis.fetch + AbortSignal.timeout（node ≥18，同 gateway.ts
+ * probeExisting 口径），单测注入 fake 即零网络。
+ */
+export type InstanceProbeFetch = (url: string, timeoutMs: number) => Promise<unknown>;
+
+/** instance-count 探活选项（§5.9 探活仲裁语义的输入面）。 */
+export interface InstanceCountProbeOptions {
+  /** 目标端口（壳层取 cfg.port——本壳配置声明的持有端口）。 */
+  port: number;
+  /** health 端点路径（HEALTH_PATH = '/__agentos/health'）。 */
+  healthPath: string;
+  /**
+   * 本壳网关归属（StartedGateway.mode）：'primary'=本实例持有该端口；
+   * 'client'=本壳经 §5.9 探活附着**他实例**的网关；'absent'=本壳网关未在跑。
+   */
+  selfMode: 'primary' | 'client' | 'absent';
+  /** 本插件 id（health 应答 plugin 字段的比对基准，PLUGIN_ID）。 */
+  pluginId: string;
+  /** fetch 注入 seam（缺省 globalThis.fetch；单测注入 fake 零网络）。 */
+  fetchFn?: InstanceProbeFetch;
+  /** 探活超时 ms（缺省 1500，同壳层 fetchJson 口径）。 */
+  timeoutMs?: number;
+}
+
+/**
+ * instance-count 核对（§29.3「实例数=1」× §5.9 探活仲裁；v0.7.1 收口批由恒真
+ * 桩改真核对）。判定语义——health 无 pid 字段可比，「非本实例」按 §5.9 探活
+ * 语义判（本壳归属模式 × 应答方 plugin 自标识）：
+ *  - 探活失败（不可达/超时/坏 JSON/非对象体）→ **无法判定**：ok=true 不误报
+ *   （沿用既有告警口径——不可达不等于第二实例在场）；
+ *  - 应答 plugin ≠ 本插件 → 异己占用异常（ok=false，红灯）；
+ *  - 应答 plugin = 本插件 且本壳 primary → 应答方即本实例自己的网关，单例成立
+ *   （ok=true）；
+ *  - 应答 plugin = 本插件 且本壳 client/absent → 应答方是**另一实例**持有的
+ *   网关 → 「第二实例在场」（ok=false 红灯；standalone 接管属设计内双归属，
+ *   detail 注明可忽略口径）。
+ * 防抖/去重/恢复由 Sentinel 状态机沿用（本函数只出单轮 {ok, detail}）。
+ */
+export async function checkInstanceCount(o: InstanceCountProbeOptions): Promise<{ ok: boolean; detail: string }> {
+  const fetchFn = o.fetchFn ?? defaultInstanceProbeFetch;
+  const timeoutMs = typeof o.timeoutMs === 'number' && Number.isFinite(o.timeoutMs) && o.timeoutMs > 0 ? o.timeoutMs : 1500;
+  let body: unknown = null;
+  try {
+    body = await fetchFn(`http://127.0.0.1:${o.port}${o.healthPath}`, timeoutMs);
+  } catch {
+    body = null;
+  }
+  if (body === null || typeof body !== 'object' || Array.isArray(body)) {
+    return { ok: true, detail: `instance-count indeterminable：:${o.port} health 探活不可达/坏应答——无法判定不误报（§29.3）` };
+  }
+  const plugin = (body as Record<string, unknown>)['plugin'];
+  if (plugin !== o.pluginId) {
+    return { ok: false, detail: `:${o.port} 被非本插件进程应答（plugin=${String(plugin)}）——§5.9 异己占用异常` };
+  }
+  if (o.selfMode === 'primary') {
+    return { ok: true, detail: `single-instance：本实例 primary 持有 :${o.port}（health 应答 plugin 吻合，§5.9）` };
+  }
+  const when = o.selfMode === 'client' ? '本壳为 client 附着' : '本壳网关未在跑（absent）';
+  return {
+    ok: false,
+    detail: `第二实例在场：:${o.port} health 应答为本插件网关但${when}——他实例持有网关（§5.9 探活语义；standalone 接管属设计内双归属，可忽略本警）`,
+  };
+}
+
+/** 缺省探活：globalThis.fetch + AbortSignal.timeout（失败/非 2xx/坏 JSON → null）。 */
+async function defaultInstanceProbeFetch(url: string, timeoutMs: number): Promise<unknown> {
+  const res = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
+  if (!res.ok) return null;
+  return await res.json().catch(() => null);
+}
 
 /** 单项核对结果。 */
 export interface SentinelCheckResult {
