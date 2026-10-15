@@ -1,5 +1,47 @@
 # Changelog
 
+## 0.8.0（P2 调度核恢复 + E15 影子工具链 + 小件收口：审计清单清零批）
+
+> 三并行子智能体（worktree 隔离：feat/p2-sched-core / feat/e15-shadow-kit / feat/small-items）
+> + 架构师契约桩预提交（master=e64b471）与 A→B→C 合并。审计（v0.7.1 批）揪出的
+> 「横幅外静默丢失件」与可预制残留清单**全部清零**。回归 selfcheck 15 + smoke 29 +
+> shellcheck 17 + node:test **607 全绿**（0.7.1 基线 521 → +86：sched 32 / shadow 25 / 小件 29）。
+
+- **P2 调度核恢复（Agent A，32 用例/约 90 断言）**：`src/scheduler.ts`——
+  ①`waiveExtensionMs()` 精细豁免（adaptive 态：位置感知 × 在途 E[service] 剩余，
+  豁免一次；fixed 态保持 P1 +1000ms 逐字节不变——对照开关缺省 fixed 行为零变化；
+  **T1 封顶键定案 = `deadlineMs`**，normalizeConfig 机检 deadlineMs ≥
+  admissionTimeoutMs 同源语义）；②`reserveSlotForHigh`（§18 starve 扣留：starveArmed
+  先于 pickNext 采样、非 high 候选扣留改放 high 队首；缺省 false）；③
+  `identityDispatchSnapshot()`（`prio|mode|identityKey` 键 1024 上限，进
+  statsSnapshot.identityDispatch）；④`registerAdminAppliers(map)` 三 applier
+  （rpm/queueDeadlineMode 热切/reserveSlotForHigh，非法值 throw）——§29.4-16
+  /scheduler/admin/config 路由从桩变活；⑤测试 seam 加法：`now()` 时钟注入贯通
+  Unit→TokenBucket、`onTick` 转公开、`Unit` 导出、`adminConfigSnapshot()` 只读面；
+  tests/sched 32 用例（DRR 前缀类/echo 提级/absorb429 三态语义/watchdog/T1 边界/
+  adaptive 豁免恰一次/扣留/热切）。**遗留**：§19 网关侧 Retry-After 三态协调
+  （park/水位）仍未回树，DESIGN §30 已登记随 M7 校准批次补。
+- **E15 影子工具链（Agent B，25 用例）**：`src/gateway/shadow-report.ts`——
+  `judgeShadowSampleSize` 判据器（≥200 有效样本 + ≥20 高峰窗；**fan-out≥4 按直方桶
+  语义定案 `'5-9'+'10+'` 保守读法，永不虚报**）+ `suggestConfigTuning` §14 回写建议器
+  （只生成不回写）+ `summarizeShadowBaseline`（流式占比 + 429 三态聚合）+
+  `startShadowProfileDumping`（logDir/shadow-profile.json temp+rename 原子落盘，
+  影子态才挂、enforce 恒零开销、dispose 收停、fail-open）。**遗留**：status429 事件
+  契约仅 absorbed/passthrough 两态（park 只在调度核内），3–7 天累计判据需对 dump
+  序列聚合（E15 行已注记）。
+- **小件收口（Agent C，29 用例）**：①budget.check 影子闸门（src/index.ts 三桥处
+  admit/usage 两点，只告警不拦截：bus `budget/near-limit` + 壳层独立
+  `agentos-shell.ndjson` 的 BUDGET_WARN 行；超限上升沿一次，日切复位；限额缺省
+  null 零输出；fail-open）——**enforce 拦截闸门仍归 E15 校准**；②/agentos/status
+  subsystems 补 budget snapshot 与 ledger reconcile 合计视图（段内加字段）；③
+  sentinel instanceCount 恒真桩 → 真核对（探活 127.0.0.1:port/__agentos/health，
+  失败=无法判定不误报；本壳 client 态且应答 plugin 吻合 = 第二实例红灯）；④缺失
+  专测补齐（AuditLog 批量/背压/行种 + injectUsage F2 红线白名单 + instance-probe）；
+  ⑤文档措辞对齐实况（DESIGN「文件锁」→「探活仲裁」4 处、§11 鉴权口径、设计说明
+  tests/p25·p5c 勘误注）。
+- **已知问题（环境级，复跑即绿）**：高并行 node:test 下偶发 runner IPC 反序列化错
+  与 poolpersist B2 tmpdir 竞态（基线树亦复现，非本批引入）。
+
 ## 0.7.1（真机门前置修复批：挂载态三连 + E 系执行套件 + 错误契约统一）
 
 > 本批不新增内核能力，全部砸在「真机门到得了」上——审计 + 知识库双路独立复核
