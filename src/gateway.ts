@@ -546,6 +546,7 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
   const ledgerMod = await import('./gateway/identity-ledger.js')
   const cacheMod = await import('./gateway/cache-telemetry.js')
   const shadowMod = await import('./gateway/shadow-telemetry.js')
+  const shadowReportMod = await import('./gateway/shadow-report.js')
   const dedupMod = await import('./gateway/dedup.js')
   const probeMod = await import('./gateway/capacity-probe.js')
 
@@ -605,6 +606,12 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
     ? new shadowMod.ShadowTelemetry({ shadow: true, loopLagSource: () => health.snapshot().p95 })
     : null
   shadowTelemetry?.attach(scheduler.events)
+  // E15 影子期工具链（§27-E15）：shadow 态周期落盘剖面快照 + 判据结果到
+  // logDir/shadow-profile.json（temp+rename 原子写；失败 fail-open 只 stderr 告警；
+  // logDir 缺省 = no-op。enforce 态恒不挂——shadowTelemetry 为 null 即不构造）。
+  const shadowDumper = shadowTelemetry
+    ? shadowReportMod.startShadowProfileDumping({ telemetry: shadowTelemetry, logDir: cfg.logDir })
+    : null
   // §6.2：审计直连挪到构造期——消除「首个管理面请求前无审计行」窗口。
   audit.followEvents(scheduler.events)
   // §29.4-14 去重窗口（非流式在途合并）；dedup 事件经 scheduler.events 出（指纹合并遥测）。
@@ -748,6 +755,7 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
     clearInterval(healthTimer)
     try { health.dispose() } catch { /* autoStart=false 时无内部定时器，防御性 */ }
     try { shadowTelemetry?.dispose() } catch { /* 忽略 */ }
+    try { shadowDumper?.stop() } catch { /* 忽略 */ }
     await drain()
     await audit.dispose().catch(() => { /* 尽力而为 */ })
     await poolMgr.dispose().catch(() => { /* 绑定表 flush 尽力而为 */ })
