@@ -7,13 +7,28 @@
  * 行为参照：plugins/dsh-plugin-agentos/lib/gateway/scheduler.js（逐语义对照）。
  *
  * P1 参数决策（设计说明.md P1 参数决策表，原样保留）：
- *   - watchdog 豁免窗（队首 + 满载时豁免一次）：固定 +1000ms（精细估计留 P2 延迟通道）
+ *   - watchdog 豁免窗（队首 + 满载时豁免一次）：固定 +1000ms（fixed 态保留为对照模式）
  *   - 指纹回声窗口：60s；凡 QUEUE_TIMEOUT 即记
  *   - E[service] 冷启动估计：30s（滚动窗口 32 的成功样本很快替代）
  *   - DRR：子队列放行后重插 Map 尾（保持 items 引用不变，插入序即轮询序）
  *   - starveN = 8 / agingPromoteMs = 30000（batch 防饿死双参数，§5.2）
  *   - AIMD：successStreak = 20 加性增；并发域 429 / 超时乘减 ×0.5（minC 封底）
  *   - BACKPRESSURE Retry-After 下限 15000ms（> dsh maxDelayMs 10s，促放弃/分批，§5.12）
+ *
+ * §30-P2 丢失件恢复（v0.8.0 批次，2026-10-15；历史依据 docs/p2b-notes.md §4/§5/§3）：
+ *   - queueDeadlineMode（缺省 'fixed'）：fixed = P1 现状（队首+满载豁免恰一次 +1000ms，
+ *     行为逐位不变，E4 对照口径）；adaptive = 精细豁免 waiveExtensionMs（位置感知
+ *     waves × 在途剩余 E[service]，仍豁免一次、T1（deadlineMs，从到达起算）封顶——
+ *     p2b 原文记 `min(deadline+ext, arrivedAt+admissionTimeoutMs)`，legacy 的
+ *     admissionTimeoutMs 即 T1 硬顶；TS 侧 T1 键 = deadlineMs（normalizeConfig 保证
+ *     deadlineMs ≥ admissionTimeoutMs），豁免窗落在 [deadline, arrivedAt+deadlineMs) 内）。
+ *   - reserveSlotForHigh（缺省 false，§18）：pump 拦截 starveN 强推的 batch 候选——
+ *     只剩最后一档空位（busy ≥ sem−1）且 high 在等时扣留该空位给 high。
+ *   - identityDispatchSnapshot()：per-identity 轮询核对视图（键 `prio|mode|identityKey`、
+ *     1024 上限、B 档前缀类粒度），挂 statsSnapshot 顶层 identityDispatch。
+ *   - registerAdminAppliers(map)：§29.4-16 热切 applier（rpm / queueDeadlineMode /
+ *     reserveSlotForHigh），非法值 throw（/scheduler/admin/config 逐条拒绝）。
+ *   - now() 时钟注入 seam（缺省 Date.now）：调度核单测（tests/sched/）全确定。
  *
  * 与 JS 版的接口差异（types.ts 契约所定，语义映射见各方法注释）：
  *   - identityOf 返回 string 键（JS 返回 {key, mode}）；档位可由键前缀恢复
@@ -53,6 +68,7 @@ import type {
   UpstreamUsageTotals,
   UsageRecentEntry,
 } from './types.js';
+import type { IdentityDispatchEntry, IdentityDispatchSnapshot } from './types.js';
 
 export const PRIORITIES: readonly Priority[] = ['high', 'normal', 'batch'];
 
@@ -114,6 +130,34 @@ function promote(prio: Priority): Priority {
   return out ?? prio;
 }
 
+/**
+ * adaptive 态精细豁免窗（§5.2 / p2b-notes §4，legacy 名 `_waiveExtensionMs`）：
+ *
+ *   E         = mean(serviceMs 滚动窗 32)（无样本 → 冷启动 30s，调用方传入）
+ *   elapsed   = mean(now − dispatchedAt)（在途集合已耗均长，Unit.active）
+ *   waves     = ceil((ahead + busy + 1) / sem)   // 位置感知（含在途与自身波次）
+ *   extension = max(1000, (waves − 1) × E + max(0, E − elapsed))
+ *
+ * 「剩余估计」= 当前波次在途剩余（E − 已耗均长）+ 后续波次按整 E（保守）；
+ * 下限 1000ms（P1 保底：估计趋 0 不得立即再杀）。T1 封顶（不越过
+ * arrivedAt + deadlineMs）在调用方（onTick）做——本函数只出未封顶值。
+ * 纯函数导出：位置/在途两通道的数量行为直接单测（tests/sched/）。
+ */
+export function waiveExtensionMs(params: {
+  eServiceMs: number;
+  elapsedMs: number;
+  ahead: number;
+  busy: number;
+  sem: number;
+  floorMs?: number;
+}): number {
+  const floor = params.floorMs ?? 1000;
+  const sem = Math.max(1, params.sem);
+  const waves = Math.ceil((params.ahead + params.busy + 1) / sem);
+  const remaining = Math.max(0, params.eServiceMs - params.elapsedMs);
+  return Math.max(floor, (waves - 1) * params.eServiceMs + remaining);
+}
+
 /** 队列元素（内部）。fingerprint 即 identity 键（契约无独立指纹字段）。 */
 interface QItem {
   identity: string;
@@ -129,8 +173,12 @@ interface QItem {
   rejectGate: (err: unknown) => void;
 }
 
-/** 单个 upstream 的调度单元：独立 sem + 独立队列 + 独立熔断/令牌桶/AIMD（§5.8「CPU 插槽」）。 */
-class Unit {
+/**
+ * 单个 upstream 的调度单元：独立 sem + 独立队列 + 独立熔断/令牌桶/AIMD（§5.8「CPU 插槽」）。
+ * 导出仅供单测直测（Unit.computeDeadline/meanServiceMs 边界；tests/sched/）——
+ * 生产代码一律经 LlmScheduler，不直接构造本类。
+ */
+export class Unit {
   readonly id: string;
   /** shadow 态 sem=∞（纯代理 + 全遥测，A2）；enforce 态有效并发以 aimd.sem 为准。 */
   sem: { current: number };
@@ -159,6 +207,16 @@ class Unit {
   absorbed429 = 0;
   passthrough429 = 0;
   stats = { admitted: 0, rejected: 0, queueTimeout: 0, admissionTimeout: 0 };
+  /** 注入时钟（LlmScheduler 传入；单测全确定）。 */
+  private readonly nowFn: () => number;
+  /**
+   * 在途集合（§30-P2 恢复，p2b-notes §4）：identity → dispatchedAt[]（FIFO）。
+   * pump 放行时记、release 离场时删一笔——adaptive 豁免的 elapsed（在途已耗均长）
+   * 估计数据源。release 无 meta（网关准入超时名额归还路径）归因不了该笔：靠
+   * per-identity 256 笔上限防漂移堆积（超限丢最老——只影响 elapsed 估计的保守度，
+   * 不影响 busy/sem 记账）。
+   */
+  readonly active = new Map<string, number[]>();
 
   constructor(
     id: string,
@@ -172,11 +230,12 @@ class Unit {
       circuit: { windowMs: number; failRatio: number; openMs: number };
       aimd: { successStreak: number; latencyTargetMs: number | null; settlementMs: number };
     },
-    hooks: { onBucketAvailable: (unit: Unit) => void },
+    hooks: { onBucketAvailable: (unit: Unit) => void; now: () => number },
   ) {
     this.id = id;
     this.shadow = mode === 'shadow';
     this.sem = { current: this.shadow ? Infinity : concurrency };
+    this.nowFn = hooks.now;
     this.minC = minC;
     this.maxC = maxC;
     this.circuit = new CircuitBreaker({
@@ -188,6 +247,7 @@ class Unit {
       ? null
       : new TokenBucket(p2.rpmBurst ?? concurrency, p2.rpm / 60, {
           onAvailable: () => hooks.onBucketAvailable(this),
+          now: hooks.now, // 注入时钟贯通到桶（补币/窗口校准随调度核时钟；缺省 Date.now 不变）
         });
     this.aimd = new AimdController({
       minC,
@@ -200,7 +260,7 @@ class Unit {
       onApply: (sem, why) => {
         if (this.shadow) return; // 防御：shadow 只遥测（控制器侧已不调，双保险）
         this.sem.current = sem;
-        this.aimdTrack.push({ t: Date.now(), sem, why });
+        this.aimdTrack.push({ t: this.nowFn(), sem, why });
       },
     });
     this.rateControl = this.bucket
@@ -215,7 +275,7 @@ class Unit {
           },
         }
       : undefined;
-    this.aimdTrack.push({ t: Date.now(), sem: this.sem.current, why: 'init' });
+    this.aimdTrack.push({ t: this.nowFn(), sem: this.sem.current, why: 'init' });
   }
 
   /** enforce 态有效并发 = aimd.sem（惰性结算）；shadow = ∞。 */
@@ -258,6 +318,36 @@ class Unit {
     return sum / this.serviceMs.length;
   }
 
+  /** 在途集合入册（pump 放行时；p2b-notes §4 `item.dispatchedAt` 的集合化形态）。 */
+  markDispatched(identity: string, at: number): void {
+    let arr = this.active.get(identity);
+    if (!arr) { arr = []; this.active.set(identity, arr); }
+    arr.push(at);
+    if (arr.length > 256) arr.shift(); // 无 meta release 归因缺失的防漂移上限（见 active 注）
+  }
+
+  /** 在途集合离场（release 时；identity 缺席 = 归因不了，跳过——见 active 注）。 */
+  markLeft(identity: string | undefined): void {
+    if (identity === undefined) return;
+    const arr = this.active.get(identity);
+    if (!arr || arr.length === 0) return;
+    arr.shift();
+    if (arr.length === 0) this.active.delete(identity);
+  }
+
+  /** 在途已耗均长（elapsed）：mean(now − dispatchedAt)；空在途 → 0（剩余项取满 E）。 */
+  meanElapsedMs(now: number): number {
+    let sum = 0;
+    let n = 0;
+    for (const arr of this.active.values()) {
+      for (const t0 of arr) {
+        sum += Math.max(0, now - t0);
+        n++;
+      }
+    }
+    return n === 0 ? 0 : sum / n;
+  }
+
   /**
    * 自适应 deadline（§5.2）：arrivedAt + admissionTimeoutMs（基项）+
    * (queueAhead / sem) × E[service]。不越 T1 硬顶（onTick 另判 deadlineMs）。
@@ -291,12 +381,23 @@ export interface SchedulerOptions {
   /** §14 per-upstream RPM 覆盖（id → 覆盖值；未列出的 upstream 回退 rpm/rpmBurst）。 */
   perUpstreamRpm?: Record<string, { rpm: number | null; rpmBurst: number | null }>;
   /**
+   * §30-P2 恢复（v0.8.0）：deadline 对照开关（§5.2/p2b-notes §4）。缺省 'fixed' =
+   * P1 现状（队首+满载豁免恰一次 +1000ms，行为逐位不变）；'adaptive' 启用精细豁免
+   * waiveExtensionMs（位置感知 × 在途剩余，T1 封顶）。可经 registerAdminAppliers
+   * 的 queueDeadlineMode 键热切（§29.4-16）。
+   */
+  queueDeadlineMode?: 'fixed' | 'adaptive';
+  /** §30-P2 恢复（v0.8.0）：§18 starve 强推预留位，缺省 false 行为不变；可热切。 */
+  reserveSlotForHigh?: boolean;
+  /**
    * B3 身份台账（statsSnapshot 挂载 identities 段；实例由 gateway 注入并自行
    * attach 到 events。结构化注入：本模块不 import 实现类，测试可注入 fake）。
    */
   identityLedger?: { snapshot(queuedProvider?: (identityKey: string) => number): IdentitiesSnapshot };
   /** C10 缓存遥测（statsSnapshot 挂载 cache 段；attach 由 gateway 负责）。 */
   cacheTelemetry?: { snapshot(): CacheSnapshot };
+  /** 时钟注入（缺省 Date.now；tests/sched/ 全确定单测的 seam）。 */
+  now?: () => number;
 }
 
 /**
@@ -326,8 +427,20 @@ export class LlmScheduler {
   private readonly echo = new Map<string, number>();
   private readonly queuedSamples: number[] = []; // 最近 256 条排队耗时（stats 用）
   private readonly identityModeCounts: Record<string, number> = {};
+  /**
+   * §30-P2 恢复：per-identity 放行计数（identityDispatchSnapshot 的 dispatched 项）。
+   * 键 = `prio|mode|identityKey`；1024 键上限，超限新键的放行只进 truncated 计数。
+   */
+  private readonly dispatchCounts = new Map<string, number>();
+  private dispatchOverCap = 0; // 超 1024 键上限后的放行事件数（truncated 的事件口径项）
+  /** §30-P2 恢复：热切开关（构造取配置初值；registerAdminAppliers 运行中改写）。 */
+  private deadlineMode: 'fixed' | 'adaptive';
+  private reserveHigh: boolean;
+  /** 有 per-upstream rpm/rpmBurst 显式覆盖的 upstream（rpm 热切时跳过，§14 覆盖语义）。 */
+  private readonly rpmOverridden = new Set<string>();
   private draining = false;
   private inFlight = 0;
+  private readonly now: () => number;
   private readonly startedAt = Date.now();
   private readonly tickTimer: NodeJS.Timeout;
 
@@ -343,6 +456,10 @@ export class LlmScheduler {
 
   constructor(upstreams: string[], concurrency: number, opts: SchedulerOptions) {
     this.opts = opts;
+    this.now = opts.now ?? Date.now;
+    // §30-P2 恢复：对照开关缺省 fixed / 预留位缺省 false —— 缺省行为零变化。
+    this.deadlineMode = opts.queueDeadlineMode ?? 'fixed';
+    this.reserveHigh = opts.reserveSlotForHigh === true;
     // minC/maxC 决策：契约只传基础并发，TS 版按 1 / 2×base 定界（JS 版来自
     // normalizeConfig 的 minConcurrency/maxConcurrency，语义等价：AIMD 在界内逼近）。
     const minC = 1;
@@ -353,9 +470,10 @@ export class LlmScheduler {
       circuit: opts.circuit ?? { windowMs: 60_000, failRatio: 0.5, openMs: 30_000 },
       aimd: opts.aimd ?? { successStreak: 20, latencyTargetMs: 350, settlementMs: 5_000 },
     };
-    const hooks = { onBucketAvailable: (unit: Unit) => this.pump(unit) };
+    const hooks = { onBucketAvailable: (unit: Unit) => this.pump(unit), now: this.now };
     for (const id of upstreams) {
       const ov = opts.perUpstreamRpm?.[id];
+      if (ov !== undefined) this.rpmOverridden.add(id);
       const uP2 = ov ? { ...p2, rpm: ov.rpm, rpmBurst: ov.rpmBurst } : p2;
       this.units.set(id, new Unit(id, opts.mode, concurrency, minC, maxC, uP2, hooks));
     }
@@ -444,12 +562,12 @@ export class LlmScheduler {
     });
     await gate;
     // resolve 只在 dispatched 路径发生；error/aborted 走 reject。
-    unit.lastDispatchAt = Date.now();
+    unit.lastDispatchAt = this.now();
     this.inFlight++;
     this.events.emit('admission', {
       id: req.id ?? '', upstream, action: 'admitted',
       identityKey: req.identity, identityMode: modeOfKey(req.identity),
-      queuedMs: Date.now() - item.arrivedAt,
+      queuedMs: this.now() - item.arrivedAt,
     });
   }
 
@@ -467,6 +585,8 @@ export class LlmScheduler {
     unit.busy--;
     unit.completed++;
     this.inFlight--;
+    // §30-P2 恢复：在途集合离场（adaptive 豁免的 elapsed 数据源；meta 缺席跳过）。
+    unit.markLeft(meta?.identity);
     // ---- 遥测事件（telemetry-notes §2.2）：left 恒发；ok 且 meta.identity 在场
     // 时恰发一条 usage 事件 + §5.1 usage 段累计（每 ok 请求恰一条）。
     this.events.emit('admission', {
@@ -497,7 +617,7 @@ export class LlmScheduler {
       }
       this.usageTotals.set(upstream, tot);
       this.usageRecent.unshift({
-        t: Date.now(), id: meta.id ?? '', upstream,
+        t: this.now(), id: meta.id ?? '', upstream,
         identityKey: meta.identity, identityMode: modeOfKey(meta.identity),
         vendor: meta.vendor ?? 'unknown',
         input: u?.input ?? null, output: u?.output ?? null, cacheRead: u?.cacheRead ?? null,
@@ -507,7 +627,7 @@ export class LlmScheduler {
     }
     switch (outcome) {
       case 'ok':
-        unit.serviceMs.push(unit.lastDispatchAt !== null ? Date.now() - unit.lastDispatchAt : 0);
+        unit.serviceMs.push(unit.lastDispatchAt !== null ? this.now() - unit.lastDispatchAt : 0);
         if (unit.serviceMs.length > 32) unit.serviceMs.shift();
         unit.circuit.record('ok');
         unit.aimd.recordSuccess();
@@ -565,11 +685,31 @@ export class LlmScheduler {
    *   ① 熔断探测位（open 排队不转发；half-open 单探针）→
    *   ② 令牌桶令牌（桶空 → 先归还探测位再退 item，防 half-open 探针泄漏）。
    * 被闸 item 原样退回队首（保留全部预算），资源只在真正放行时消费。
+   *
+   * §18 reserveSlotForHigh（§30-P2 恢复，缺省 false，shadow 不生效）：严格优先级
+   * 下「high 在等」时 normal/batch 本就选不上，唯一能越过 high 的非 high 候选是
+   * starveN 强推的 batch——只剩最后一档空位（busy ≥ sem−1）且 high 队列非空时
+   * 拦下它：退回队首、改放 high 队首（ignoreStarve 防同一 batch 被反复选中）。
+   * 扣留判定在熔断/令牌之前——不消费任何资源（探测位/令牌只在真正放行时消费，
+   * §5.2 定序兼容）；high 队列空时不扣留；无 high 可放则原样退回等下一次 pump。
+   * 与 work-steal 的交互：借用额度（§5.8.2）在池/网关层记账，不改本层
+   * effectiveSemLimit；本判定按有效上限 min(aimd.sem, semCap)（§29.4-15）扣留，
+   * key 缩容时扣留随之收紧——两机制正交，互不记账。
    */
   private pump(unit: Unit): void {
     while (unit.busy < this.effectiveSemLimit(unit)) {
-      const item = this.pickNext(unit);
+      // §18 扣留判定要先知道本次 pick 是否 starve 强推——必须在 pickNext 之前
+      // 采样（starve 分支会把 dispatchesSinceBatch 清零）。
+      const starveArmed = unit.dispatchesSinceBatch >= this.starveN && unit.queues.batch.size > 0;
+      let item = this.pickNext(unit);
       if (!item) return;
+      if (this.reserveHigh && !unit.shadow && starveArmed && item.prio === 'batch'
+        && unit.busy >= this.effectiveSemLimit(unit) - 1
+        && unit.queues.high.size > 0) {
+        unit.pushItem(item, true); // batch 退回队首（保留全部预算），强推顺延到下一 pump
+        item = this.pickNext(unit, { ignoreStarve: true }); // 改放 high 队首（high.size>0 必非 null）
+        if (!item) return; // 防御兜底：无 high 可放 → 等下一次 pump（batch 已在队首）
+      }
       if (!unit.shadow) {
         if (!unit.circuit.tryAcquireProbe()) {
           unit.pushItem(item, true);
@@ -584,7 +724,9 @@ export class LlmScheduler {
       unit.removeItem(item);
       unit.busy++;
       unit.stats.admitted++;
-      const queuedMs = Date.now() - item.arrivedAt;
+      unit.markDispatched(item.identity, this.now()); // §30-P2：在途集合（elapsed 估计）
+      this.bumpDispatch(item.prio, item.identity);    // §30-P2：identityDispatch 计数
+      const queuedMs = this.now() - item.arrivedAt;
       this.queuedSamples.push(queuedMs);
       if (this.queuedSamples.length > 256) this.queuedSamples.shift();
       item.result = 'dispatched';
@@ -592,11 +734,27 @@ export class LlmScheduler {
     }
   }
 
-  private pickNext(unit: Unit): QItem | null {
+  /** identityDispatch 放行计数（键 `prio|mode|identityKey`；1024 键上限）。 */
+  private bumpDispatch(prio: Priority, identity: string): void {
+    const key = `${prio}|${modeOfKey(identity)}|${identity}`;
+    const cur = this.dispatchCounts.get(key);
+    if (cur !== undefined) {
+      this.dispatchCounts.set(key, cur + 1);
+      return;
+    }
+    if (this.dispatchCounts.size >= 1024) {
+      this.dispatchOverCap++;
+      return;
+    }
+    this.dispatchCounts.set(key, 1);
+  }
+
+  private pickNext(unit: Unit, opts?: { ignoreStarve?: boolean }): QItem | null {
     const q = unit.queues;
-    // starve：连续 starveN 个非 batch 放行后强制放行一个 batch（若在等）。
+    // starve：连续 starveN 个非 batch 放行后强制放行一个 batch（若在等）；
+    // ignoreStarve（§18 扣留路径专用）：防被拦回的同一 batch 立即被再次选中。
     const batchQ = q.batch;
-    if (batchQ.size > 0 && unit.dispatchesSinceBatch >= this.starveN) {
+    if (!opts?.ignoreStarve && batchQ.size > 0 && unit.dispatchesSinceBatch >= this.starveN) {
       unit.dispatchesSinceBatch = 0;
       return this.popDrr(batchQ);
     }
@@ -630,8 +788,12 @@ export class LlmScheduler {
     return null;
   }
 
-  private onTick(): void {
-    const now = Date.now();
+  /**
+   * watchdog 拍（§5.2）：deadline/T1 扫描 + 桶补币兜底 + 熔断迁移 diff + aging。
+   * 250ms interval 驱动；公开给单测注入时钟后手动驱动（同一代码路径，全确定）。
+   */
+  onTick(): void {
+    const now = this.now();
     for (const unit of this.units.values()) {
       // P2：令牌桶补币兜底（时间驱动事件源，事件驱动 pump 覆盖不到的饥饿恢复）
       // + §5.5 通道二积压增速喂食（双条件门控的 backlog 半边）。
@@ -655,11 +817,31 @@ export class LlmScheduler {
             const hardDeadline = item.arrivedAt + this.opts.deadlineMs;
             if (now > hardDeadline) { this.timeout(unit, item, 'ADMISSION_TIMEOUT'); continue; }
             if (now > item.deadline) {
-              // 队首且满载 → 豁免一次（§5.2）：固定 +1000ms 豁免窗（P1 决策）；
-              // 在途剩余时长的精细估计随 P2 延迟通道（E[service] 分位数）完善。
+              // 队首且满载 → 豁免一次（§5.2）。对照开关（§30-P2 恢复，缺省 fixed）：
+              //   fixed    = P1 现状：固定 +1000ms，无封顶（行为逐位不变，E4 对照口径）；
+              //   adaptive = 精细豁免 waiveExtensionMs（位置感知 waves × 在途剩余
+              //              E[service]，仍豁免一次），T1 封顶——豁免只在
+              //              [deadline, arrivedAt+deadlineMs) 内伸展，「真死」仍由
+              //              ADMISSION_TIMEOUT 杀得出（E4 双向验收）。legacy p2b 的
+              //              「min(deadline+ext, arrivedAt+admissionTimeoutMs)」中
+              //              admissionTimeoutMs 即其 T1 键；TS 侧 T1 键 = deadlineMs。
+              //              豁免绝不缩短既有 deadline（已越过 T1 的估计保持原判）。
               if (!item.deadlineWaived && this.isHeadOfQueue(unit, item) && unit.busy >= this.effectiveSemLimit(unit)) {
                 item.deadlineWaived = true;
-                item.deadline += this.watchdogWaiveMs;
+                if (this.deadlineMode === 'adaptive') {
+                  const t1 = item.arrivedAt + this.opts.deadlineMs;
+                  const ext = waiveExtensionMs({
+                    eServiceMs: unit.meanServiceMs(this.defaultServiceMs),
+                    elapsedMs: unit.meanElapsedMs(now),
+                    ahead: this.queueAheadOf(unit, item),
+                    busy: unit.busy,
+                    sem: this.effectiveSemLimit(unit),
+                    floorMs: this.watchdogWaiveMs,
+                  });
+                  item.deadline = Math.max(item.deadline, Math.min(item.deadline + ext, t1));
+                } else {
+                  item.deadline += this.watchdogWaiveMs;
+                }
               } else {
                 this.timeout(unit, item, 'QUEUE_TIMEOUT');
               }
@@ -688,6 +870,30 @@ export class LlmScheduler {
     return arr != null && arr[0] === item && unit.queueLen() > 0;
   }
 
+  /**
+   * 队列位置（adaptive 豁免的 waves 项）：更高优先级全量 + 同级 DRR 序中
+   * 本 subqueue 之前的量（Map 插入序 = 当前轮询序，popDrr 放行后重插尾）。
+   * 与 computeDeadline 的 queueLen 同为瞬时估计：DRR 轮转语义下同 subqueue
+   * 队首豁免场景内 ahead=0，低优先级在本件之后不计——方向保守（低估 ahead
+   * 只会缩短豁免窗、提前杀，绝不无限豁免）。
+   */
+  private queueAheadOf(unit: Unit, item: QItem): number {
+    let ahead = 0;
+    for (const prio of PRIORITIES) {
+      if (prio === item.prio) {
+        const qMap = unit.queues[prio];
+        if (qMap) {
+          for (const [key, items] of qMap) {
+            if (key !== item.identity) ahead += items.length;
+          }
+        }
+        break; // 低优先级排在本件之后，不计
+      }
+      ahead += totalOf(unit.queues[prio]);
+    }
+    return ahead;
+  }
+
   private timeout(unit: Unit, item: QItem, code: 'QUEUE_TIMEOUT' | 'ADMISSION_TIMEOUT'): void {
     if (item.result !== undefined) return; // 已放行/已终态，不重复结算
     const removed = unit.removeItem(item);
@@ -699,12 +905,12 @@ export class LlmScheduler {
       identityKey: item.identity, identityMode: modeOfKey(item.identity), code,
     });
     // 指纹回声窗口：记指纹，dsh 重发匹配时提级（§5.12；只改优先级、不豁免尝试计数）。
-    this.echo.set(item.identity, Date.now() + this.echoWindowMs);
+    this.echo.set(item.identity, this.now() + this.echoWindowMs);
     if (this.echo.size > 1024) {
-      const expired = [...this.echo.entries()].filter(([, exp]) => exp < Date.now());
+      const expired = [...this.echo.entries()].filter(([, exp]) => exp < this.now());
       for (const [k] of expired.slice(0, this.echo.size - 1024)) this.echo.delete(k);
     }
-    const waited = Date.now() - item.arrivedAt;
+    const waited = this.now() - item.arrivedAt;
     item.result = 'error';
     item.rejectGate(new GatewayError(code, `queued request timed out (waited ${waited}ms)`, {
       context: { waitedMs: waited, queueLen: unit.queueLen() },
@@ -715,10 +921,14 @@ export class LlmScheduler {
   private applyEcho(item: QItem): void {
     if (item.prioExplicit) return;
     const exp = this.echo.get(item.identity);
-    if (exp !== undefined && exp > Date.now()) item.prio = promote(item.prio);
+    if (exp !== undefined && exp > this.now()) item.prio = promote(item.prio);
   }
 
-  /** 优雅停机：停收新请求；等在途归零或超时（§13.2，P1 默认 30s）。 */
+  /**
+   * 优雅停机：停收新请求；等在途归零或超时（§13.2，P1 默认 30s）。
+   * 时钟刻意用真实 Date.now：drain 等的是真实在途结算（真时钟睡 100ms 轮询），
+   * 注入假时钟没有「流逝」语义，混用会让 drain 永不超时。
+   */
   async drain(maxWaitMs: number = this.drainMs): Promise<number> {
     this.draining = true;
     const start = Date.now();
@@ -783,7 +993,7 @@ export class LlmScheduler {
     }
     void this.queuedSamples; // P50/P95 明细由 stats 模块（C9）消费，见 AuditLog/SelfHealth
     void this.startedAt;
-    // ---- §5.1 顶层段（只增不减：identities/identityModes/usage/cache）----
+    // ---- §5.1 顶层段（只增不减：identities/identityModes/usage/cache/identityDispatch）----
     const out: SchedulerStats = { upstreams };
     out.identityModes = { ...this.identityModeCounts };
     out.usage = { upstreams: Object.fromEntries(this.usageTotals), recent: [...this.usageRecent] };
@@ -791,7 +1001,98 @@ export class LlmScheduler {
       out.identities = this.opts.identityLedger.snapshot((key) => this.queuedCountOf(key));
     }
     if (cacheSnap !== null) out.cache = cacheSnap;
+    out.identityDispatch = this.identityDispatchSnapshot(); // §30-P2 恢复（v0.8.0）
     return out;
+  }
+
+  /**
+   * §30-P2 恢复（v0.8.0）：per-identity 轮询核对视图（E5 公平性验收的核对面）。
+   * 键 = `prio|mode|identityKey`（mode 由键前缀恢复：ext/hdr/pfx/rt；B 档 pfx:*
+   * 的 identityKey 即前缀类哈希——粒度天然是「类」不是「会话」，§5.3）。
+   * queued = 当前排队数（瞬时）；dispatched = 累计放行数（进程生命周期，DRR
+   * 公平核对：同优先级各键的 dispatched 应趋均衡）。1024 键上限：放行键超限后
+   * 只进 truncated（事件口径）；快照合并排队键再超限时也计 truncated（键口径）。
+   */
+  identityDispatchSnapshot(): IdentityDispatchSnapshot {
+    const CAP = 1024;
+    // 排队键收集（跨 unit 汇总；popDrr 语义下同一 identity 只在同一 unit 有意义，
+    // 这里仍按键累加以保持视图与 unit 无关）。
+    const queued = new Map<string, number>();
+    for (const unit of this.units.values()) {
+      for (const prio of PRIORITIES) {
+        for (const [identity, items] of unit.queues[prio]) {
+          if (items.length === 0) continue;
+          const key = `${prio}|${modeOfKey(identity)}|${identity}`;
+          queued.set(key, (queued.get(key) ?? 0) + items.length);
+        }
+      }
+    }
+    const entries: Record<string, IdentityDispatchEntry> = {};
+    let size = 0;
+    let truncated = this.dispatchOverCap;
+    const ensure = (key: string): IdentityDispatchEntry | null => {
+      const existing = entries[key];
+      if (existing !== undefined) return existing;
+      if (size >= CAP) {
+        truncated++;
+        return null;
+      }
+      const e: IdentityDispatchEntry = { queued: 0, dispatched: 0 };
+      entries[key] = e;
+      size++;
+      return e;
+    };
+    for (const [key, n] of queued) {
+      const e = ensure(key);
+      if (e) e.queued += n;
+    }
+    for (const [key, n] of this.dispatchCounts) {
+      const e = ensure(key);
+      if (e) e.dispatched += n;
+    }
+    return { entries, total: size, truncated };
+  }
+
+  /** 热切开关现值（selfcheck / 面板核对用；只读视图，不承载控制）。 */
+  adminConfigSnapshot(): { queueDeadlineMode: 'fixed' | 'adaptive'; reserveSlotForHigh: boolean } {
+    return { queueDeadlineMode: this.deadlineMode, reserveSlotForHigh: this.reserveHigh };
+  }
+
+  /**
+   * §29.4-16 / §30-P2 恢复：注册 admin 配置热切 applier（/scheduler/admin/config
+   * 的键白名单 → 本注册表；gateway 构造后调用一次）。三个键：
+   *   rpm                → 全局 RPM 热调：直达各桶 setRate（与构造期同式 rate=rpm/60）。
+   *                        per-upstream 显式覆盖（§14）过的 upstream 不被全局值冲掉
+   *                        （重启前维持覆盖语义）；桶停用（rpm:null 起步）的 upstream
+   *                        不凭空建桶——热更不改变启用面，重启生效。
+   *   queueDeadlineMode  → fixed/adaptive 热切：onTick 每拍读取现值，切换即时生效、
+   *                        运行中安全（已豁免件不回溯，未豁免件按新模式判定）。
+   *   reserveSlotForHigh → §18 预留位开关热切：pump 每次调用读取现值。
+   * 非法值一律 throw（HTTP 路由逐条拒绝并以 207 收敛，不整体失败）。
+   */
+  registerAdminAppliers(map: Map<string, (v: unknown) => void>): void {
+    map.set('rpm', (v) => {
+      if (typeof v !== 'number' || !Number.isFinite(v) || v <= 0) {
+        throw new Error(`rpm must be a positive finite number (got ${String(v)})`);
+      }
+      const rpm = Math.floor(v);
+      for (const unit of this.units.values()) {
+        if (this.rpmOverridden.has(unit.id)) continue; // §14 per-upstream 覆盖优先于全局热调
+        unit.bucket?.setRate(rpm / 60);
+      }
+    });
+    map.set('queueDeadlineMode', (v) => {
+      if (v !== 'fixed' && v !== 'adaptive') {
+        throw new Error(`queueDeadlineMode must be 'fixed' or 'adaptive' (got ${String(v)})`);
+      }
+      this.deadlineMode = v;
+    });
+    map.set('reserveSlotForHigh', (v) => {
+      if (typeof v !== 'boolean') {
+        throw new Error(`reserveSlotForHigh must be a boolean (got ${String(v)})`);
+      }
+      this.reserveHigh = v;
+    });
   }
 
   /** per-identity 排队实时值（identityLedger.snapshot 的 queuedProvider seam，§3 公平可见性）。 */
