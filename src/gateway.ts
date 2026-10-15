@@ -232,6 +232,9 @@ export function normalizeConfig(partial: unknown): GatewayConfig {
       admissionTimeoutMs: intOr(g['admissionTimeoutMs'], 120_000),
       deadlineMs: intOr(g['deadlineMs'], 600_000),
       drainMs: intOr(g['drainMs'], 30_000),
+      // §30-P2 丢失件恢复（v0.8.0）：对照开关缺省 fixed = P1 现状行为不变
+      queueDeadlineMode: g['queueDeadlineMode'] === 'adaptive' ? 'adaptive' : 'fixed',
+      reserveSlotForHigh: g['reserveSlotForHigh'] === true,
     },
     retry: {
       gate1MaxAttempts: intOr(r['gate1MaxAttempts'], 2),
@@ -568,6 +571,8 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
     dropRatio: cfg.cacheTelemetry.dropRatio,
     minSamples: cfg.cacheTelemetry.minSamples,
   })
+  /** §29.4-16 热更键 → applier 注册表（v0.8.0 调度批次填充：rpm/queueDeadlineMode/reserveSlotForHigh）。 */
+  const adminConfigAppliers = new Map<string, (v: unknown) => void>()
   const scheduler = new schedulerMod.LlmScheduler(Object.keys(cfg.upstreams), cfg.gateway.concurrency, {
     mode: cfg.gateway.mode,
     admissionTimeoutMs: cfg.gateway.admissionTimeoutMs,
@@ -580,6 +585,10 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
     cacheTelemetry,
     ...(Object.keys(perUpstreamRpm).length > 0 ? { perUpstreamRpm } : {}),
   })
+  // §29.4-16/§30-P2 恢复 seam：调度核注册热更 applier（rpm/queueDeadlineMode/
+  // reserveSlotForHigh）。桩期 optional-call（方法未落地时静默跳过，行为中性）。
+  ;(scheduler as unknown as { registerAdminAppliers?: (m: Map<string, (v: unknown) => void>) => void })
+    .registerAdminAppliers?.(adminConfigAppliers)
   const audit = new statsMod.AuditLog(cfg.logDir)
   // SelfHealth 由本网关的 healthTimer 统一驱动（250ms 拍）：autoStart 必须
   // 关——否则内部 1s 定时器与外部 250ms tick 双重采样，lag=实际间隔−1000ms
@@ -804,6 +813,27 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
       if (method !== 'POST') { writeJson(res, 405, { error: 'POST only' }); return }
       writeJson(res, 202, { status: 'draining', inFlight })
       void drain().then(() => disposeAll()).catch(() => { /* 尽力而为 */ })
+      return
+    }
+
+    if (pathname === '/scheduler/admin/config') {
+      // §29.4-16 配置热校验（P2 丢失件恢复桩，v0.8.0 调度批次接线 appliers）：
+      // loopback + Bearer 同 /drain；键白名单 + applier 注册表——未注册键逐条拒绝、
+      // 不整体失败；行为在桩态恒为「无 applier」＝全部 rejected，行为中性。
+      if (!isAdminRequest(req)) { writeJson(res, 401, { error: { code: 'UNAUTHORIZED', detail: 'admin requires loopback + Bearer token (§12.3-7)' } }); return }
+      if (method !== 'POST') { writeJson(res, 405, { error: 'POST only' }); return }
+      let body: Record<string, unknown> | null = null
+      try { body = JSON.parse((await readRawBody(req)).toString('utf8') || '{}') as Record<string, unknown> } catch { body = null }
+      if (body === null || typeof body !== 'object') { writeJson(res, 400, { error: { code: 'BAD_BODY', detail: 'body must be a JSON object of { key: value }' } }); return }
+      const applied: string[] = []
+      const rejected: Record<string, string> = {}
+      for (const [k, v] of Object.entries(body)) {
+        const fn = adminConfigAppliers.get(k)
+        if (fn === undefined) { rejected[k] = "not in whitelist or no applier registered（白名单：rpm/queueDeadlineMode/reserveSlotForHigh）"; continue }
+        try { fn(v); applied.push(k) } catch (e) { rejected[k] = String((e as Error)?.message ?? e) }
+      }
+      audit.write({ event: 'ADMIN_CONFIG', applied, rejected })
+      writeJson(res, Object.keys(rejected).length > 0 ? 207 : 200, { applied, rejected })
       return
     }
 

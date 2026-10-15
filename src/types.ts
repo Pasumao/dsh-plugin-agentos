@@ -68,6 +68,11 @@ export interface GatewayConfig {
     /** 请求硬顶 ms（watchdog，T1） */
     deadlineMs: number;
     drainMs: number;
+    /** deadline 对照开关（§30-P2 丢失件恢复，v0.8.0）：fixed = P1 固定 +1000ms 豁免；
+     *  adaptive = E[service] 在途剩余精细豁免（E4 对照口径；缺省 fixed 保持现状） */
+    queueDeadlineMode: 'fixed' | 'adaptive';
+    /** §18 starve 强推高优先预留位（§30-P2 丢失件恢复，v0.8.0；默认 false 行为中性） */
+    reserveSlotForHigh: boolean;
   };
   retry: {
     gate1MaxAttempts: number;
