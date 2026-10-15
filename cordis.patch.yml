@@ -9,8 +9,11 @@
 #  - **单 upstream = 单账号一个插槽**（§5.8）：并发是 per-upstream 信号量，同账号
 #    开两个 alias 会各自 4 并发、合计 8 顶爆账号上限。批次优先级在同一 unit 内的
 #    high/normal/batch 三级子队列照常生效（§5.4），无需第二个 alias。
-#  - API key 读用户级环境变量 GLM_API_KEY。env 缺失时该 upstream 按 §14.2 拒绝
-#    启用（调度端点 503 UPSTREAM_FAILED 响亮失败，不炸宿主）——设置后重启客户端生效。
+#  - API key 读凭据引用 ZAI_CODING_CN_API_KEY（2026-10-15 定案：该 ref 已在用户
+#    .credentials.yaml refs 中，经 ctx.credentials 按请求解析；三候选 key 对
+#    coding/normal 两端点探针均 200，选名实相符的 coding ref，免设用户级环境变量）。
+#    ref 缺失时该 upstream 按 §14.2 拒绝启用（调度端点 503 UPSTREAM_FAILED
+#    响亮失败，不炸宿主）。
 #  - 端点二选一（rewrite 把 /v1 前缀改写到对应版本路径）：
 #      编码计划 key → rewrite to: /api/coding/paas/v4
 #      普通API key  → rewrite to: /api/paas/v4
@@ -27,7 +30,7 @@
         upstreams:
           glm-main:
             baseUrl: https://open.bigmodel.cn
-            apiKeyEnv: GLM_API_KEY
+            apiKeyEnv: ZAI_CODING_CN_API_KEY
             defaultPriority: normal
             class: big
             rewrite:

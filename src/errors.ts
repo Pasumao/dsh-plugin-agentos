@@ -38,7 +38,8 @@ export interface ErrorContractEntry {
  * - BACKPRESSURE        → 429 + 大 Retry-After，retryable=false（促分批，不被无脑重试）；
  * - DRAIN               → 503 + Retry-After≥剩余排水时间（退避自然对齐重启窗口）；
  * - UPSTREAM_FAILED     → 502（上游 5xx/网络错误聚合；JS 版分散在 GATE1 通道内）；
- * - GATE1_EXHAUSTED     → 504（Gate1 重试穷尽；dsh 对 5xx/429 仍可按自身策略再试）；
+ * - GATE1_EXHAUSTED     → 502（Gate1 重试穷尽【抛出形态：传输层耗尽】；持续 5xx 的
+ *   返回形态按 2026-10-15 定版走末个上游 5xx 原样透传，不发本帧——§5.12 定版注）；
  * - PRIMITIVE_BROKEN    → 502，retryable=false（Gate2 已提交后断流，重试=双倍计费）；
  * - WATCHDOG            → 504，retryable=false（deadlineMs 硬顶看门狗击杀）。
  */
@@ -76,10 +77,10 @@ export const ERROR_CONTRACT: Readonly<Record<ErrorCode, Readonly<ErrorContractEn
       doc: '上游失败（5xx / 传输错误 / 上游声明不可用，§14.2 拒绝启用亦归此）',
     }),
     GATE1_EXHAUSTED: Object.freeze({
-      status: 504,
+      status: 502,
       retryAfter: 'none',
       retryable: true,
-      doc: 'Gate1 透明重试穷尽（提交前窗口，未向客户端提交任何状态）',
+      doc: 'Gate1 透明重试穷尽（传输层耗尽抛出形态；持续 5xx 返回形态=末个上游 5xx 透传，§5.12 定版注）',
     }),
     PRIMITIVE_BROKEN: Object.freeze({
       status: 502,

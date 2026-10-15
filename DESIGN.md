@@ -456,6 +456,8 @@ dsh provider 除 `/v1/chat/completions` 外还可能请求 `/v1/models`、embedd
 | drain 期新请求（F10） | 503 + Retry-After ≥ 剩余排水秒数 | 退避自然对齐重启窗口 | 不能排队（队列已冻结）、不能挂到自适应 deadline 上等死 |
 | 吸收上限后的 429（F6） | 429 + Retry-After = 冷却剩余 | 按头等待重试 | 网关内部吸收 429 重排队有**次数上限（默认 2 次）**，防无限内部循环到 deadline |
 
+> **Gate1 耗尽的返回形态（2026-10-15 定版，E11 格 7 前置裁决）**：上游**持续 5xx** 打满 Gate1 尝试后，网关**不发合成错误帧**，而是把**末个上游 5xx 原样透传**给 dsh（保留上游错误体供模型侧诊断；审计行 `outcome=ok status=<5xx>` 里的 status 才是判读位）。理由：① 本表（冻结契约）本就无 Gate1 耗尽行，「502 GATE1_EXHAUSTED」是实现内部表衍生的幻影预期；② ≤6 不变量的判据是 **mock 自报尝试数**（§23 纪律 2），与响应形态无关，透传形态下 dsh 按 5xx 家族的自身 retryableCodes 行为，两种取值（重发/放弃）都落在 ≤6 内；③ **抛出形态**（传输层耗尽，无上游响应可透传）仍发 `502 GATE1_EXHAUSTED` 帧（X-AgentOS-Error 码头）——契约码保留给「无信息可透传」的场景。实现侧同步：`ERROR_CONTRACT.GATE1_EXHAUSTED` 与 `FRAME_STATUS` 统一 502（原 504 死元数据废除）、`FRAME_STATUS.PRIMITIVE_BROKEN` 500→502 对齐 §6.4「记账按 502 归档」。
+
 **端到端总尝试不变量（A 项）**：任一逻辑请求的 upstream 总尝试次数 **≤ 6**，两个乘数由配置常量显式给定：`retry.maxRetries`（网关重试，默认 2 ⇒ 单次派发最多 3 次尝试，§5.13）× `retry.dshMaxRetries`（dsh `retryPolicy.maxRetries` 的目标值，**默认 1** ⇒ dsh 侧共派发 2 次；(2+1)×(1+1)=6。**算术护栏**：若把 dshMaxRetries 放宽到 2，(2+1)×(2+1)=9 会击穿 ≤6——两者必须成对调整，并同步重核放宽 E11 判据，不允许只改一半）。**计数口径（R2）**：**QUEUE_TIMEOUT / ADMISSION_TIMEOUT 的重发也计入同一上限**——它们同样是 dsh 侧重试、同样消耗上游尝试预算，只封"5xx 相乘"这一路会漏掉"排队失败 → dsh 重发 → 再排队失败"的第二条相乘路径；E11 注入持续 5xx **与持续排队失败**两种情况时都要逐格断言总尝试不超限。P1 实现：`normalizeConfig()` 拒绝违规配置 + selfcheck 机检。
 
 **指纹回声窗口**："被排队 ≥X 秒失败的请求重试优先级 +1"——dsh 重发是新请求网关不认识，唯一可行实现是网关侧记近期 QUEUE_TIMEOUT 请求的指纹（复用 §29.4-14 去重指纹），匹配的新到达提一级。**与总尝试不变量的关系**：回声窗口只改优先级、不豁免尝试计数——QUEUE_TIMEOUT 重发仍计入 ≤6。P1 实现拍板：60s 窗口；凡 QUEUE_TIMEOUT 即记（X 的精细值 E11 校准）。

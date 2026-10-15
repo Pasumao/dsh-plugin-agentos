@@ -35,7 +35,7 @@
 | 4 | mock `--fail-rate 0.8` 触发熔断 open | 503 `CIRCUIT_OPEN` | 按 Retry-After（=openMs 剩余）等待后重试 | open 窗内 mock 收到请求 ≈0 |
 | 5 | 网关 admin/drain 后立刻发请求 | 503 `DRAIN` | 退避自然对齐重启窗 | Retry-After ≥ 剩余排水秒数 |
 | 6 | mock capacity 429 + `absorb429Max` 用尽 | 429 + Retry-After | 按头等待重试 | 吸收次数 ≤2（审计 429_ABSORB） |
-| 7 | mock `--fail-rate 1.0`（持续 5xx） | 502 `GATE1_EXHAUSTED` | dsh 重试后放弃/降级，**不终结会话** | **总尝试 ≤6**（mock 自报：Gate1 3 次 × dsh 2 次） |
+| 7 | mock `--fail-rate 1.0`（持续 5xx） | 末个上游 5xx **原样透传**（2026-10-15 定版：返回形态不发合成帧，保留上游错误体；抛出形态【传输层耗尽】才发 502 `GATE1_EXHAUSTED`） | dsh 按 5xx 自身 retryableCodes 重发或放弃，**不终结会话** | **总尝试 ≤6**（mock 自报：Gate1 3 次 × dsh ≤2 次） |
 | 8 | 持续 QUEUE_TIMEOUT 循环（全 hang + 客户端自动重发脚本） | 503 循环 | dsh 重发链有限 | **总尝试 ≤6**（R2 口径：QUEUE_TIMEOUT 重发计入同一上限） |
 
 **通过标准**：8/8 格行为与预期列一致且两个 ≤6 断言成立 → E11 PASS（P1.5 完成）。
