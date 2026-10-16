@@ -1,5 +1,36 @@
 # Changelog
 
+## 0.9.0（§19 三态协调 + E15 序列聚合 + 预算 enforce：登记项清零批）
+
+> 三并行子智能体（worktree 隔离：feat/rt3-gateway / feat/shadow-seq / feat/budget-enforce）
+> + 架构师契约桩预提交（master=da01456）与 A→B→C 合并，每支全量回归。v0.8.0 批登记的
+> 四项「仍缺」**全部清零**，代码侧自此无已知欠账。回归 selfcheck 15 + smoke 29 +
+> shellcheck 17 + node:test **643 全绿**（0.8.0 基线 607 → +36）。
+
+- **§19/§5.12 Retry-After 三态协调（Agent A，12 用例）**：`absorb429()` 重写三态决策器
+  （预算内 absorb → 预算耗尽且水位 <`gateway.queueFullRatio`(缺省 0.9) 时 **park**
+  （`clamp(上游头,500ms,30s)`，无头 500ms 地板）→ 水位满才 passthrough，surfaced
+  Retry-After = max(上游头, 熔断剩余冷却)）；`pump()` 子队列队首冷却门（`item.notBefore`
+  整条跳过原序保留，starve/DRR 零扰动，deadline/T1 照兜底）；`circuitRemainingMs()`
+  accessor；`gateway.queueMax`/`queueFullRatio` 可配 + admin 热切 applier；status429
+  事件 parked 态 + 真实归因域；B3 台账/statsSnapshot 三态计数。**T1 重入不重置修正**：
+  旧码逐轮 `Date.now()` 重置到达时间拉长 T1（实现 bug），改 `firstArrivalTs` 一次捕获
+  + 准入 race 按剩余预算——设计正确化，既有断言零调整。shadow 永不 park（显式拍板）。
+- **E15 dump 序列聚合机检（Agent B，13 用例）**：`aggregateShadowDumps`（重启三信号
+  分段/validSamples 序列 max/peakWindows 高峰拍保守累计——永不虚报/gap 只报告不否决/
+  乱序稳定排序/同拍折叠）+ `judgeShadowSequence`（序列版判据，阈值复用缺省）+
+  `readShadowDumpSequence`（io 注入 fail-open）+ `scripts/shadow-judge.mjs` CLI
+  （exit 0 达标 / 1 不达标 / 2 用法错，E15 真机门机判操作面）。
+- **§29.4-2 预算准入 enforce（Agent C，11 用例）**：`budgetEnforce` 开关（**缺省 false=
+  影子，行为零变化**）→ `setAdmissionGate` 注入网关准入前单次裁决；拦截 = 503
+  `BUDGET_BLOCKED` 契约帧（Retry-After=本地日切剩余）+ BUDGET_BLOCK 审计行；
+  fail-open 双保险（gate 抛错/返回 undefined 一律放行）；dispose 链先拆闸再停网关。
+  注意：壳层 BudgetManager 尚未接限额配置（limit=null 恒放行），开关 on 也不实际拦截，
+  限额进配置属后续批。
+- **文档**：DESIGN 管理面端点旧口径勘误（无 `/scheduler/self`、drain=`/drain`）、
+  §30-P2「三态未回树」回写、§27-E15/§29.4-2 注记；设计说明 v0.9.0 批次映射 +
+  登记项清账。
+
 ## 0.8.0（P2 调度核恢复 + E15 影子工具链 + 小件收口：审计清单清零批）
 
 > 三并行子智能体（worktree 隔离：feat/p2-sched-core / feat/e15-shadow-kit / feat/small-items）
