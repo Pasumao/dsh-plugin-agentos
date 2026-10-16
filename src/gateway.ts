@@ -7,8 +7,10 @@
  *   arrive → 路径寻址（/<alias>/...）→ 排队（scheduler.acquire，显式
  *   X-AgentOS-Priority 头 > upstream defaultPriority > normal）
  *   → 转发（proxy.forwardWithRetry，Gate1 重试保 slot）→ release
- *   429 不走 Gate1 重试通道：吸收重排队（≤retry.absorb429Max，调
- *   scheduler.absorb429）或透传 + Retry-After（§5.12）。
+ *   429 不走 Gate1 重试通道：三态协调（§19/§5.12，v0.9.0）——预算内吸收重排队
+ *   （≤retry.absorb429Max）、预算耗尽且重入队水位未满则 park（notBefore 冷却门
+ *   排队消化）、队列将满则透传 + surfaced Retry-After = max(上游头, 熔断剩余冷却)。
+ *   首次到达时间在循环外捕获：吸收/park/升级重入不重置 T1（从首次到达起算）。
  *
  * fail-open（§12.4 模式一）：调度子系统异常（非契约错误帧）时跳过排队直接
  * 转发——宁超发不卡死；响应带 `X-AgentOS-Mode: fail-open`；
@@ -25,6 +27,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type {
+  Absorb429Decision,
   AdmissionGate,
   ErrorCode,
   ErrorFrame,
@@ -243,6 +246,10 @@ export function normalizeConfig(partial: unknown): GatewayConfig {
         const q = g['queueFullRatio']
         return typeof q === 'number' && Number.isFinite(q) && q > 0 && q <= 1 ? q : 0.9
       })(),
+      // §19/§5.12（v0.9.0）：每 upstream 排队上限（BACKPRESSURE 与 park 水位同源）。
+      // 缺省 64 = v0.9.0 前调度核硬编码值，缺省行为零变化；smoke 场景 C 经此收紧
+      // 为 1 构造「重入队即满水位」。
+      queueMax: intOr(g['queueMax'], 64, 1),
     },
     retry: {
       gate1MaxAttempts: intOr(r['gate1MaxAttempts'], 2),
@@ -593,6 +600,9 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
     // §30-P2 恢复（v0.8.0）：对照开关与预留位随配置进核（缺省 fixed/false 零变化）
     queueDeadlineMode: cfg.gateway.queueDeadlineMode,
     reserveSlotForHigh: cfg.gateway.reserveSlotForHigh,
+    // §19 三态协调（v0.9.0）：park 水位门与排队上限随配置进核（缺省 0.9/64 零变化）
+    queueFullRatio: cfg.gateway.queueFullRatio,
+    queueMax: cfg.gateway.queueMax,
     identityLedger,
     cacheTelemetry,
     ...(Object.keys(perUpstreamRpm).length > 0 ? { perUpstreamRpm } : {}),
@@ -1089,8 +1099,17 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
       }
     }
 
-    // 429 吸收循环（§5.12/§5.13）：吸收 ≤absorb429Max 次，超出透传。
+    // 429 三态协调循环（§19/§5.12，v0.9.0）：吸收 ≤absorb429Max 次；预算耗尽后按
+    // 重入队水位裁决 park（冷却门排队消化）/ passthrough（队列将满透传）。
     //（outer 标签：内层 auth-failover 重发循环的 continue 须区分目标）
+    // §19 T1 语义修正（设计正确化）：首次到达在循环外捕获一次——吸收/park/升级
+    // 重入不重置到达时间，等待始终受自适应 deadline 与 T1 硬顶封顶（调度核注释
+    // 「重入不重置」所声明的语义自此在网关侧真实成立；此前每轮 Date.now() 现取
+    // 会把 T1 逐轮拉长，属实现偏差。既有吸收重试的 deadline 因此变紧——按 p2b
+    // 拍板「等待仍受自适应 deadline 与 T1 硬顶封顶」修正，回归若有挂点修测试）。
+    const firstArrivalTs = Date.now()
+    // §19 park 冷却门：紧随 park 决策的重入队轮一次性携带（absorb/升级轮不带门）。
+    let requeueNotBefore: number | undefined = undefined
     outer: for (;;) {
       if (draining) {
         returnBorrow() // §5.8.2：drain 离场不经 drop，借用随退（恰好归还一次）
@@ -1110,22 +1129,32 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
       // ---- 排队准入（admission 超时在网关侧兜底，queue full 由契约帧上报）----
       let acquired = false
       let consumed = false
-      const acquireP = scheduler.acquire(effectiveAlias, { identity, priority, enqueueTs: Date.now() })
-        .then(() => { acquired = true })
+      const acquireP = scheduler.acquire(effectiveAlias, {
+        identity,
+        priority,
+        enqueueTs: firstArrivalTs, // §19：重入不重置（T1 从首次到达起算）
+        ...(requeueNotBefore !== undefined ? { notBefore: requeueNotBefore } : {}),
+      }).then(() => { acquired = true })
+      requeueNotBefore = undefined // §19：冷却门只对紧随 park 决策的这一轮生效
       // acquire 拒绝（BACKPRESSURE / DRAIN）经 race 向上抛——该路径不经 drop，
       // 侧通道归还借用（幂等），防额度泄漏（§5.8.2 离场即还）。
       acquireP.catch(() => { returnBorrow() })
-      // 兜底计时器 unref（delayUnref）：不随请求堆积持有事件循环引用。
-      const admission = delayUnref(cfg.gateway.admissionTimeoutMs).then(() => 'admission-timeout' as const)
-      const turn = await Promise.race([acquireP.then(() => 'acquired' as const), admission])
-      if (turn === 'admission-timeout') {
+      // 准入超时预算 = 距首次到达的剩余（§19：重入不重置等待预算——否则吸收/park
+      // 轮会逐轮刷新整段 admissionTimeoutMs，T1 封顶被架空）；≤0 = 预算已尽，走与
+      // delay 触发相同的立即超时路径（含迟到名额归还，两分支共用 onAdmissionTimeout）。
+      const onAdmissionTimeout = (): void => {
         // 迟到的 acquire 名额必须归还，否则信号量泄漏。
         void acquireP.then(() => { if (!consumed) { try { scheduler.release(effectiveAlias, 'rate-limited') } catch { /* 忽略 */ } } }).catch(() => { /* 忽略 */ })
         returnBorrow() // §5.8.2：准入超时离场不经 drop，借用随退（恰好归还一次）
         audit.write({ event: 'REQUEST', outcome: 'QUEUE_TIMEOUT', upstream: effectiveAlias, identity })
         writeFrame(res, { status: 503, code: 'QUEUE_TIMEOUT', detail: `queue admission timed out after ${cfg.gateway.admissionTimeoutMs}ms`, retryAfterMs: 1000 })
-        return
       }
+      const admissionRemainingMs = firstArrivalTs + cfg.gateway.admissionTimeoutMs - Date.now()
+      if (admissionRemainingMs <= 0) { onAdmissionTimeout(); return }
+      // 兜底计时器 unref（delayUnref）：不随请求堆积持有事件循环引用。
+      const admission = delayUnref(admissionRemainingMs).then(() => 'admission-timeout' as const)
+      const turn = await Promise.race([acquireP.then(() => 'acquired' as const), admission])
+      if (turn === 'admission-timeout') { onAdmissionTimeout(); return }
       consumed = true
       hold()
 
@@ -1214,7 +1243,10 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
           break
         }
 
-        // ---- 429：归因吸收重排队或透传（不走 Gate1 计数；两通道分离 §5.5/§5.7）----
+        // ---- 429：三态协调（§19/§5.12，v0.9.0；不走 Gate1 计数，归因与处置
+        // 两通道分离 §5.5/§5.7）——absorb 立即重排队 / park 冷却门重入队排队消化 /
+        // passthrough 队列将满透传。决策器异常时回退旧两态口径（预算内吸收、
+        // 耗尽透传），绝不因调度核故障放大为客户端可见失败。
         if (r.status === 429) {
           // §29.4-15 per-key 429：该 key 进冷却并轮转首选（单 key 退化为仅事件）。
           if (kp !== undefined && keyPick !== null) kp.onRateLimited(keyPick.name)
@@ -1224,31 +1256,57 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
           const retryAfterMs = typeof detail.retryAfterMs === 'number'
             ? detail.retryAfterMs
             : parseRetryAfterMs(r.headers)
-          if (attempts429 < cfg.retry.absorb429Max) {
+          let decision: Absorb429Decision
+          try {
+            decision = scheduler.absorb429(effectiveAlias, retryAfterMs, {
+              headers: r.headers,
+              bucketBottomed: scheduler.isBucketBottomed(effectiveAlias),
+              attemptsUsed: attempts429, // §19：每请求 429 预算由网关传入，调度核不自己数
+              absorbMax: cfg.retry.absorb429Max,
+            })
+          } catch {
+            decision = attempts429 < cfg.retry.absorb429Max
+              ? { action: 'absorb', parkMs: null, surfacedRetryAfterMs: null }
+              : { action: 'passthrough', parkMs: null, surfacedRetryAfterMs: retryAfterMs }
+          }
+          if (decision.action === 'absorb') {
             attempts429++
             scheduler.events.emit('status429', {
               id: requestId, upstream: effectiveAlias, action: 'absorbed',
-              domain: 'unclassified', attempt: attempts429, retryAfterMs,
+              domain: decision.domain ?? 'unclassified', attempt: attempts429, retryAfterMs,
               identityKey: identity, identityMode: identityModeOf(identity),
             })
-            try {
-              scheduler.absorb429(effectiveAlias, retryAfterMs, {
-                headers: r.headers,
-                bucketBottomed: scheduler.isBucketBottomed(effectiveAlias),
-              })
-            } catch { /* 忽略 */ }
             drop('rate-limited')
             audit.write({ event: '429_ABSORB', upstream: effectiveAlias, attempt: attempts429, retryAfterMs: retryAfterMs ?? null })
-            continue // 吸收：退回队首重排队
+            continue // 吸收：退回队首重排队（无冷却门）
           }
+          if (decision.action === 'park') {
+            // §19 park 档：notBefore 冷却门重入队排队消化（等待仍受 deadline/T1
+            // 硬顶兜底——parked item 真死由 ADMISSION/QUEUE_TIMEOUT 收）。
+            const parkMs = decision.parkMs ?? 500
+            scheduler.events.emit('status429', {
+              id: requestId, upstream: effectiveAlias, action: 'parked',
+              ...(decision.domain !== undefined ? { domain: decision.domain } : {}),
+              attempt: attempts429, retryAfterMs: parkMs,
+              identityKey: identity, identityMode: identityModeOf(identity),
+            })
+            drop('rate-limited')
+            audit.write({ event: '429_PARK', upstream: effectiveAlias, attempt: attempts429, retryAfterMs: retryAfterMs ?? null, parkMs })
+            requeueNotBefore = Date.now() + parkMs // 下一轮 acquire 携带 notBefore
+            continue
+          }
+          // passthrough 档：surfaced Retry-After = max(上游头, 熔断开闸剩余冷却)
+          //（§19「≥ 当前冷却窗口」；两者皆缺 → null = 不带头，与既有形态一致）。
+          const surfaced = decision.surfacedRetryAfterMs
           scheduler.events.emit('status429', {
             id: requestId, upstream: effectiveAlias, action: 'passthrough',
-            attempt: attempts429, retryAfterMs,
+            ...(decision.domain !== undefined ? { domain: decision.domain } : {}),
+            attempt: attempts429, retryAfterMs: surfaced,
             identityKey: identity, identityMode: identityModeOf(identity),
           })
           drop('rate-limited')
           const headers: Record<string, string> = { 'content-type': 'application/json' }
-          if (retryAfterMs !== null) headers['retry-after'] = String(Math.max(1, Math.ceil(retryAfterMs / 1000)))
+          if (surfaced !== null) headers['retry-after'] = String(Math.max(1, Math.ceil(surfaced / 1000)))
           res.writeHead(429, headers)
           res.end(r.body)
           audit.write({ event: 'REQUEST', outcome: '429-passthrough', upstream: effectiveAlias, identity, attempts429 })

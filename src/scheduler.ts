@@ -30,6 +30,23 @@
  *     reserveSlotForHigh），非法值 throw（/scheduler/admin/config 逐条拒绝）。
  *   - now() 时钟注入 seam（缺省 Date.now）：调度核单测（tests/sched/）全确定。
  *
+ * §19/§5.12 Retry-After 三态协调（v0.9.0 批次，feat/rt3-gateway；施工图
+ * docs/p2b-notes.md §3 + docs/rt3-notes.md）：absorb429() 重写为三态决策——
+ *   - absorb：吸收预算内（attemptsUsed < absorbMax，预算由 gateway 传入，调度核
+ *     不自己数）→ 网关立即重排队重试（F6 既有行为）；
+ *   - park：预算耗尽且重入队后水位 (queueLen+1)/queueMax < queueFullRatio → 挂
+ *     notBefore 冷却门排队消化（parkMs = clamp(上游头, 500ms, 30s)，无头取 500ms
+ *     地板防热循环）；pump/pickNext 对 notBefore 未到期的 item 靠边不占资源、
+ *     不队首悬挂其它身份、原序保留；deadline/T1 watchdog 照常兜底真死；
+ *   - passthrough：预算耗尽且水位 ≥ queueFullRatio → 透传（surfaced Retry-After =
+ *     max(上游头, 熔断开闸剩余冷却 circuitRemainingMs)）。
+ *   三态都跑 aimd.report429（429 就是 429——处置与归因正交，§5.5）；absorbed429
+ *   计数只在 absorb、parked429 只在 park、passthrough429 只在 passthrough，三态
+ *   计数快照进 statsSnapshot().upstreams.<id>.stats。shadow 态（A2 纯代理）永不
+ *   park：队列无界、park 的「排队消化」前提不成立，预算耗尽直接透传（两态行为
+ *   与 v0.9.0 前逐位一致）——按公式影子队水位恒 ≈0 反而会恒判 park，故此档为
+ *   显式拍板而非公式推论（docs/rt3-notes.md §2）。
+ *
  * 与 JS 版的接口差异（types.ts 契约所定，语义映射见各方法注释）：
  *   - identityOf 返回 string 键（JS 返回 {key, mode}）；档位可由键前缀恢复
  *     （ext:/hdr:/pfx:/rt:），回声提级的「explicit 不提级」守卫按前缀判断。
@@ -59,6 +76,7 @@ import type {
   IdentityMode,
 } from './gateway/events.js';
 import type {
+  Absorb429Decision,
   LatencyReport,
   Priority,
   ReleaseMeta,
@@ -168,6 +186,12 @@ interface QItem {
   deadline: number; // 自适应 deadline（可被 +1000ms 豁免一次延长）
   deadlineWaived: boolean;
   agingDone: boolean;
+  /**
+   * §19 park 冷却门（v0.9.0）：不早于此时刻放行。exactOptionalPropertyTypes
+   * 纪律：不置 undefined 字段（缺键 = 无门）。门只作用于本 item——pump 对
+   * 未到期门靠边（子队列队首门：门不摘、队不轮），到期由 onTick 兜底唤醒 pump。
+   */
+  notBefore?: number;
   result: undefined | 'dispatched' | 'error' | 'aborted';
   resolveGate: () => void;
   rejectGate: (err: unknown) => void;
@@ -205,6 +229,9 @@ export class Unit {
   readonly serviceMs: number[] = [];
   lastDispatchAt: number | null = null;
   absorbed429 = 0;
+  /** §19 park 档计数（v0.9.0）：只在三态决策判 park 时 +1（快照进 statsSnapshot.stats）。 */
+  parked429 = 0;
+  /** §19 passthrough 档计数（v0.9.0）：决策判 passthrough 时 +1（此前为死字段，快照化后激活）。 */
   passthrough429 = 0;
   stats = { admitted: 0, rejected: 0, queueTimeout: 0, admissionTimeout: 0 };
   /** 注入时钟（LlmScheduler 传入；单测全确定）。 */
@@ -390,6 +417,17 @@ export interface SchedulerOptions {
   /** §30-P2 恢复（v0.8.0）：§18 starve 强推预留位，缺省 false 行为不变；可热切。 */
   reserveSlotForHigh?: boolean;
   /**
+   * §19/§5.12（v0.9.0）：park 水位门 0<r≤1，缺省 0.9。可经 registerAdminAppliers
+   * 的 queueFullRatio 键热切（非法值 throw）。
+   */
+  queueFullRatio?: number;
+  /**
+   * §19/§5.12（v0.9.0）：每 upstream 排队上限（结构性防死锁 §7-2；BACKPRESSURE
+   * 与 park 水位判定同源同值）。缺省 64（此前硬编码值，缺省行为零变化）；
+   * smoke/测试经 gateway.queueMax 收紧构造「重入队即满水位」。
+   */
+  queueMax?: number;
+  /**
    * B3 身份台账（statsSnapshot 挂载 identities 段；实例由 gateway 注入并自行
    * attach 到 events。结构化注入：本模块不 import 实现类，测试可注入 fake）。
    */
@@ -447,12 +485,20 @@ export class LlmScheduler {
   // ---- P1 参数（设计说明.md 决策表，原样保留）----
   private readonly starveN = 8;            // batch 防饿死：每放行 8 个非 batch 强制放 1 个 batch
   private readonly agingPromoteMs = 30000; // batch 等待 30s 提为 normal（保留 arrivedAt）
-  private readonly queueMax = 64;          // 结构性防死锁（§7-2）
+  private readonly queueMax: number;       // 结构性防死锁（§7-2；v0.9.0 起可配，BACKPRESSURE 与 park 水位同源）
   private readonly echoWindowMs = 60000;   // 指纹回声窗口 60s
   private readonly defaultServiceMs = 30000; // E[service] 冷启动估计
   private readonly watchdogWaiveMs = 1000; // watchdog 豁免窗：队首 + 满载豁免一次 +1000ms
   private readonly backpressureRetryAfterMs = 15000; // > dsh maxDelayMs 10s，促放弃（§5.12）
   private readonly drainMs = 30000;        // 优雅停机排水预算（§13.2）
+  // ---- §19 park 节流边界（p2b-notes §3 拍板）----
+  private readonly parkFloorMs = 500;      // 无头/过短冷却地板（防热循环）
+  private readonly parkCeilMs = 30000;     // 超长冷却封顶（超长窗口本就该透传，同 gate1 的 >120s 直通同型）
+  /**
+   * §19 park 水位门（可热切，构造取配置初值）：重入队后水位 (queueLen+1)/queueMax
+   * ≥ 此值 → 不 park 改透传。0<r≤1（applier 逐条拒绝非法值）。
+   */
+  private queueFullRatio: number;
 
   constructor(upstreams: string[], concurrency: number, opts: SchedulerOptions) {
     this.opts = opts;
@@ -460,6 +506,9 @@ export class LlmScheduler {
     // §30-P2 恢复：对照开关缺省 fixed / 预留位缺省 false —— 缺省行为零变化。
     this.deadlineMode = opts.queueDeadlineMode ?? 'fixed';
     this.reserveHigh = opts.reserveSlotForHigh === true;
+    // §19：水位门缺省 0.9、排队上限缺省 64（= v0.9.0 前硬编码值，缺省行为零变化）。
+    this.queueFullRatio = opts.queueFullRatio ?? 0.9;
+    this.queueMax = opts.queueMax ?? 64;
     // minC/maxC 决策：契约只传基础并发，TS 版按 1 / 2×base 定界（JS 版来自
     // normalizeConfig 的 minConcurrency/maxConcurrency，语义等价：AIMD 在界内逼近）。
     const minC = 1;
@@ -536,6 +585,7 @@ export class LlmScheduler {
       prio: req.priority,
       prioExplicit,
       arrivedAt: req.enqueueTs, // 重入不重置（T1 从首次到达起算）
+      ...(req.notBefore !== undefined ? { notBefore: req.notBefore } : {}), // §19 park 冷却门（缺键 = 无门）
       deadline: 0,
       deadlineWaived: false,
       agingDone: false,
@@ -651,20 +701,74 @@ export class LlmScheduler {
   }
 
   /**
-   * Gate1 窗口内上游 429：归因（§5.5 头优先 + 启发式兜底）后分流——
-   * 并发域 → aimd 控制器乘减 sem；速率域 → 对称小 AIMD 罚令牌桶（经
-   * rateControl 适配面，floor 单位换算在适配层）。归因决策与证据由控制器
-   * 留痕（describe().attributions）。retryAfterMs=null 且无 hint 时按无头
-   * 启发式处理（与 P1「亚秒/无头按并发域」的口径在 classify429 内统一）。
+   * §19/§5.12 Retry-After 三态协调（v0.9.0，重写 v0.8.0 前的 void 吸收版）：
+   *
+   *   ① 归因照旧（§5.5 头优先 + 启发式兜底）——三态都跑 aimd.report429：429 就是
+   *      429，处置（吸收/驻留/透传）与归因（并发域乘减 sem / 速率域罚令牌桶）
+   *      正交；归因决策与证据由控制器留痕（describe().attributions）。
+   *   ② 三态裁决（p2b-notes §3 拍板）：
+   *      - absorb：吸收预算内（attemptsUsed < absorbMax；预算由 gateway 传参，
+   *        调度核不自己数）→ 网关立即重排队重试（F6 既有行为）；
+   *      - park：预算耗尽 且 重入队后水位 (queueLen+1)/queueMax < queueFullRatio
+   *        → 挂 notBefore 冷却门排队消化（§19「首选排队消化，429+Retry-After
+   *        仅作队列将满时的最后一档」）；parkMs = clamp(retryAfterMs, 500ms,
+   *        30s)，无头/过短取 500ms 地板防热循环，30s 封顶（超长冷却本就该透传，
+   *        与 Gate1 的 >120s 直通同型）；
+   *      - passthrough：预算耗尽 且 水位 ≥ queueFullRatio → 透传；surfaced
+   *        Retry-After = max(上游头, 熔断开闸剩余冷却)（两者皆缺 → null，
+   *        不带响应头——与透传既有形态一致）。
+   *   ③ 计数：absorbed429 只在 absorb、parked429 只在 park、passthrough429 只在
+   *      passthrough（后者此前为死字段，快照化激活）；三态计数进 statsSnapshot。
+   *   ④ shadow（A2 纯代理）永不 park：队列无界、park 的「排队消化」前提不成立，
+   *      预算耗尽直接透传——两态行为与 v0.9.0 前逐位一致。（按公式影子队水位恒
+   *      ≈0 反而会恒判 park，故此档是显式拍板而非公式推论，rt3-notes §2。）
+   *
+   * 未注册 upstream：静默忽略（沿用旧契约），决策回 absorb（调用方网关侧另有
+   * 预算守卫兜底，见 gateway 429 分支）。
    */
-  absorb429(upstream: string, retryAfterMs: number | null, hint?: { headers?: Record<string, string>; bucketBottomed?: boolean }): void {
+  absorb429(
+    upstream: string,
+    retryAfterMs: number | null,
+    hint?: { headers?: Record<string, string>; bucketBottomed?: boolean; attemptsUsed?: number; absorbMax?: number },
+  ): Absorb429Decision {
     const unit = this.unitOf(upstream);
-    if (!unit) return;
-    unit.absorbed429++;
+    if (!unit) return { action: 'absorb', parkMs: null, surfacedRetryAfterMs: null };
+    const attemptsUsed = hint?.attemptsUsed ?? 0;
+    const absorbMax = hint?.absorbMax ?? Number.POSITIVE_INFINITY;
     const input: Classify429Input = { retryAfterMs };
     if (hint?.headers !== undefined) input.headers = hint.headers;
     if (hint?.bucketBottomed !== undefined) input.bucketBottomed = hint.bucketBottomed;
-    unit.aimd.report429(input, unit.rateControl);
+    // 归因照旧三态都跑（§5.5；report429 返回归因决策，domain 随决策上交调用方）。
+    const attribution = unit.aimd.report429(input, unit.rateControl);
+    if (attemptsUsed < absorbMax) {
+      unit.absorbed429++;
+      return { action: 'absorb', parkMs: null, surfacedRetryAfterMs: null, domain: attribution.domain };
+    }
+    // 预算耗尽：水位判定（口径 = (queueLen+1)/queueMax，把本请求重入队算进去——
+    // 队首保留语义下它通常回队首；queueMax 与 BACKPRESSURE 同一个 this.queueMax）。
+    const waterLevel = (unit.queueLen() + 1) / this.queueMax;
+    if (!unit.shadow && waterLevel < this.queueFullRatio) {
+      const parkMs = Math.min(Math.max(retryAfterMs ?? this.parkFloorMs, this.parkFloorMs), this.parkCeilMs);
+      unit.parked429++;
+      return { action: 'park', parkMs, surfacedRetryAfterMs: parkMs, domain: attribution.domain };
+    }
+    unit.passthrough429++;
+    const circuitMs = unit.circuit.snapshot().openRemainingMs; // closed/half-open 恒 0
+    const surfaced = retryAfterMs === null && circuitMs <= 0
+      ? null
+      : Math.max(retryAfterMs ?? 0, circuitMs);
+    return { action: 'passthrough', parkMs: null, surfacedRetryAfterMs: surfaced, domain: attribution.domain };
+  }
+
+  /**
+   * §19（v0.9.0）：熔断开闸剩余冷却 ms（只读 accessor）——passthrough surfaced
+   * Retry-After 供数。closed/half-open 态恒 0（circuit.snapshot 契约）；
+   * 未注册 upstream 返回 0（与「无熔断」同义，不放大）。
+   */
+  circuitRemainingMs(upstream: string): number {
+    const unit = this.units.get(upstream);
+    if (!unit) return 0;
+    return unit.circuit.snapshot().openRemainingMs;
   }
 
   /** §5.5 通道二采样：tap 的 ttfbMs（成功逻辑请求恰一条；错误/429 不调）。 */
@@ -685,6 +789,12 @@ export class LlmScheduler {
    *   ① 熔断探测位（open 排队不转发；half-open 单探针）→
    *   ② 令牌桶令牌（桶空 → 先归还探测位再退 item，防 half-open 探针泄漏）。
    * 被闸 item 原样退回队首（保留全部预算），资源只在真正放行时消费。
+   *
+   * §19 park 冷却门（v0.9.0）：notBefore 未到期的 item 由 pickNext/popDrr 在
+   * 选源侧跳过（子队列队首门，见 popDrr 注）——门内 item 从不进入本循环，故
+   * 无「同一 parked item 反复选中」风险；starveArmed 采样点与本循环不计门内件。
+   * 门到期的唤醒由 onTick 兜底（250ms 拍内检测「门已到期但无人驱动 pump」的
+   * 静默队列——无 release/acquire/补币事件时不至于悬挂到下一个外部事件）。
    *
    * §18 reserveSlotForHigh（§30-P2 恢复，缺省 false，shadow 不生效）：严格优先级
    * 下「high 在等」时 normal/batch 本就选不上，唯一能越过 high 的非 high 候选是
@@ -750,18 +860,22 @@ export class LlmScheduler {
   }
 
   private pickNext(unit: Unit, opts?: { ignoreStarve?: boolean }): QItem | null {
+    const now = this.now();
     const q = unit.queues;
-    // starve：连续 starveN 个非 batch 放行后强制放行一个 batch（若在等）；
+    // starve：连续 starveN 个非 batch 放行后强制放行一个 batch（若在等且可放行）；
     // ignoreStarve（§18 扣留路径专用）：防被拦回的同一 batch 立即被再次选中。
+    // §19 冷却门：batch 全部队首都在门内时强推不被消费（计数保持，门开后下一拍
+    // 再推）——parked item 不吃 starve 强推，也不因此扰动 dispatchesSinceBatch。
     const batchQ = q.batch;
-    if (!opts?.ignoreStarve && batchQ.size > 0 && unit.dispatchesSinceBatch >= this.starveN) {
+    if (!opts?.ignoreStarve && batchQ.size > 0 && unit.dispatchesSinceBatch >= this.starveN
+      && this.hasDispatchableHead(batchQ, now)) {
       unit.dispatchesSinceBatch = 0;
-      return this.popDrr(batchQ);
+      return this.popDrr(batchQ, now);
     }
     for (const prio of PRIORITIES) {
       const qMap = q[prio];
       if (!qMap) continue;
-      const item = this.popDrr(qMap);
+      const item = this.popDrr(qMap, now);
       if (item) {
         if (prio !== 'batch') unit.dispatchesSinceBatch++;
         else unit.dispatchesSinceBatch = 0;
@@ -771,10 +885,29 @@ export class LlmScheduler {
     return null;
   }
 
-  /** DRR：取 Map 首个非空子队列的队首；子队列重插 Map 尾（保持 items 引用不变）。 */
-  private popDrr(qMap: Map<string, QItem[]>): QItem | null {
+  /** §19：任一子队列队首已过冷却门（可立即放行）？peek 只读，不动 Map 序。 */
+  private hasDispatchableHead(qMap: Map<string, QItem[]>, now: number): boolean {
+    for (const items of qMap.values()) {
+      const head = items[0];
+      if (head === undefined) continue;
+      if (head.notBefore === undefined || head.notBefore <= now) return true;
+    }
+    return false;
+  }
+
+  /**
+   * DRR：取 Map 首个「可放行」子队列的队首；子队列重插 Map 尾（保持 items 引用不变）。
+   * §19 park 冷却门（v0.9.0）：子队列队首 notBefore 未到 → 整条子队列本轮跳过
+   *（队首门语义：不移出、不占资源、Map 位次不动——其余身份照常轮转，不被队首
+   * 悬挂阻塞；门内 item 原序保留在队列里，到期后按原 DRR 位次恢复）。跳过而非
+   * 摘出再插回，天然防「同一 parked item 同一轮被反复选中」死循环，DRR 轮转与
+   * starve 计数采样点均不被门内 item 扰动（pickNext 只对真放行计数）。
+   */
+  private popDrr(qMap: Map<string, QItem[]>, now: number): QItem | null {
     for (const [key, items] of qMap) {
       if (items.length === 0) { qMap.delete(key); continue; }
+      const head = items[0];
+      if (head !== undefined && head.notBefore !== undefined && head.notBefore > now) continue; // §19 冷却门：靠边
       const item = items.shift();
       if (!item) continue;
       if (items.length === 0) qMap.delete(key);
@@ -809,11 +942,15 @@ export class LlmScheduler {
         }
       }
       // watchdog：自适应 deadline 与 deadlineMs 硬顶（T1，从到达起算；§5.2/§18）。
+      // §19：parked item（notBefore 门）照常受扫——真死仍由 ADMISSION/QUEUE_TIMEOUT
+      // 收（门只推迟放行，不豁免 deadline/T1）。
+      let gateExpired = false; // §19：本拍内发现「门已到期」→ 拍末兜底唤醒 pump
       for (const prio of PRIORITIES) {
         const qMap = unit.queues[prio];
         if (!qMap) continue;
         for (const items of [...qMap.values()]) {
           for (const item of items) {
+            if (item.notBefore !== undefined && item.notBefore <= now) gateExpired = true;
             const hardDeadline = item.arrivedAt + this.opts.deadlineMs;
             if (now > hardDeadline) { this.timeout(unit, item, 'ADMISSION_TIMEOUT'); continue; }
             if (now > item.deadline) {
@@ -862,6 +999,9 @@ export class LlmScheduler {
           }
         }
       }
+      // §19 park 冷却门到期兜底唤醒：无 release/acquire/补币事件驱动的静默队列，
+      // 门开（notBefore ≤ now）后由本拍 pump 放行（幂等：未到期门在 pickNext 侧照跳）。
+      if (gateExpired) this.pump(unit);
     }
   }
 
@@ -966,6 +1106,10 @@ export class LlmScheduler {
           admitted: u.stats.admitted,
           completed: u.completed,
           rejected: u.stats.rejected,
+          // §19 三态 429 计数（v0.9.0）：absorbed429 既有计数快照化 + parked/passthrough 新增。
+          absorbed429: u.absorbed429,
+          parked429: u.parked429,
+          passthrough429: u.passthrough429,
         },
       };
       view.circuit = {
@@ -1054,13 +1198,14 @@ export class LlmScheduler {
   }
 
   /** 热切开关现值（selfcheck / 面板核对用；只读视图，不承载控制）。 */
-  adminConfigSnapshot(): { queueDeadlineMode: 'fixed' | 'adaptive'; reserveSlotForHigh: boolean } {
-    return { queueDeadlineMode: this.deadlineMode, reserveSlotForHigh: this.reserveHigh };
+  adminConfigSnapshot(): { queueDeadlineMode: 'fixed' | 'adaptive'; reserveSlotForHigh: boolean; queueFullRatio: number } {
+    return { queueDeadlineMode: this.deadlineMode, reserveSlotForHigh: this.reserveHigh, queueFullRatio: this.queueFullRatio };
   }
 
   /**
-   * §29.4-16 / §30-P2 恢复：注册 admin 配置热切 applier（/scheduler/admin/config
-   * 的键白名单 → 本注册表；gateway 构造后调用一次）。三个键：
+   * §29.4-16 / §30-P2 恢复 + §19（v0.9.0）：注册 admin 配置热切 applier
+   * （/scheduler/admin/config 的键白名单 → 本注册表；gateway 构造后调用一次）。
+   * 四个键：
    *   rpm                → 全局 RPM 热调：直达各桶 setRate（与构造期同式 rate=rpm/60）。
    *                        per-upstream 显式覆盖（§14）过的 upstream 不被全局值冲掉
    *                        （重启前维持覆盖语义）；桶停用（rpm:null 起步）的 upstream
@@ -1068,6 +1213,9 @@ export class LlmScheduler {
    *   queueDeadlineMode  → fixed/adaptive 热切：onTick 每拍读取现值，切换即时生效、
    *                        运行中安全（已豁免件不回溯，未豁免件按新模式判定）。
    *   reserveSlotForHigh → §18 预留位开关热切：pump 每次调用读取现值。
+   *   queueFullRatio     → §19 park 水位门热切（v0.9.0）：absorb429 每次裁决读取
+   *                        现值；0<r≤1，越界 throw（路由逐条拒绝；只影响后续 park
+   *                        裁决，不回溯已入队的 parked item）。
    * 非法值一律 throw（HTTP 路由逐条拒绝并以 207 收敛，不整体失败）。
    */
   registerAdminAppliers(map: Map<string, (v: unknown) => void>): void {
@@ -1092,6 +1240,12 @@ export class LlmScheduler {
         throw new Error(`reserveSlotForHigh must be a boolean (got ${String(v)})`);
       }
       this.reserveHigh = v;
+    });
+    map.set('queueFullRatio', (v) => {
+      if (typeof v !== 'number' || !Number.isFinite(v) || v <= 0 || v > 1) {
+        throw new Error(`queueFullRatio must be a number in (0,1] (got ${String(v)})`);
+      }
+      this.queueFullRatio = v;
     });
   }
 

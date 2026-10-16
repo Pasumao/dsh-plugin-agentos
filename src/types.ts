@@ -76,6 +76,12 @@ export interface GatewayConfig {
     /** §19/§5.12 park 水位门（v0.9.0 三态协调）：重入队后水位 (queueLen+1)/queueMax
      *  ≥ 此比值 → 429 不再吸收/park 而透传。0<r≤1，非法回缺省（normalize 层宽松）。 */
     queueFullRatio: number;
+    /**
+     * §19/§5.12（v0.9.0）：每 upstream 排队上限（结构性防死锁，§7-2；与 BACKPRESSURE
+     * 及 park 水位判定的 queueMax 同源同值）。缺省 64（v0.9.0 前硬编码值，行为不变）；
+     * smoke/测试经 gateway.queueMax 收紧以构造「重入队即满水位」。
+     */
+    queueMax: number;
   };
   retry: {
     gate1MaxAttempts: number;
@@ -248,6 +254,33 @@ export interface SchedulableRequest {
   enqueueTs: number;
   /** 请求 id（usage/admission 事件关联键；缺省事件载荷 id 为空串）。 */
   id?: string;
+  /**
+   * §19/§5.12 park 冷却门（v0.9.0 三态协调）：不早于此时刻放行（pump 跳过、
+   * 不占资源、不队首悬挂其它身份）。缺省 undefined = 无冷却门（既有行为）。
+   */
+  notBefore?: number;
+}
+
+/**
+ * §19/§5.12 Retry-After 三态协调决策（v0.9.0，scheduler.absorb429 返回值；
+ * 语义拍板见 docs/p2b-notes.md §3 与 docs/rt3-notes.md）：
+ *   absorb       = 吸收预算内（attemptsUsed < absorbMax）→ 网关立即重排队重试；
+ *   park         = 预算耗尽且重入队后水位 (queueLen+1)/queueMax < queueFullRatio
+ *                  → 挂 notBefore 冷却门排队消化（parkMs = clamp(上游头, 500ms, 30s)，
+ *                  无头取 500ms 地板）；
+ *   passthrough  = 预算耗尽且水位 ≥ queueFullRatio → 透传 429（surfaced Retry-After
+ *                  = max(上游头, 熔断开闸剩余冷却)，两者皆缺为 null = 不带头）。
+ * 三态都跑 aimd.report429 归因（处置与归因正交）；domain = classify429 归因域。
+ */
+export interface Absorb429Decision {
+  action: 'absorb' | 'park' | 'passthrough';
+  /** park 档的冷却时长 ms（clamp [500,30000] 后值）；非 park 档恒 null。 */
+  parkMs: number | null;
+  /** 建议对客户端/事件 surface 的 Retry-After ms；absorb 恒 null、park = parkMs、
+   *  passthrough = max(上游头, 熔断剩余冷却)（两者皆缺 → null）。 */
+  surfacedRetryAfterMs: number | null;
+  /** classify429 归因域（'rate'|'concurrency'）；归因前异常时缺省。 */
+  domain?: string;
 }
 
 /** release 携带的请求级遥测 meta（usage/left 事件数据源，telemetry-notes §2.2）。 */
@@ -268,7 +301,8 @@ export interface SchedulerStats {
     busy: number;
     sem: number;
     queues: Record<Priority, number>;
-    stats: { admitted: number; completed: number; rejected: number };
+    /** v0.9.0 起补 §19 三态 429 计数（absorbed429 既有计数的快照化 + parked/passthrough 新增）。 */
+    stats: { admitted: number; completed: number; rejected: number; absorbed429: number; parked429: number; passthrough429: number };
     /** §5.7 熔断器快照（P2 起挂载） */
     circuit?: { state: 'closed' | 'open' | 'half-open'; samples: number; failures: number; totalOpens: number };
     /** §5.6 令牌桶快照（rpm 未配置时缺省） */
@@ -339,6 +373,10 @@ export declare class LlmScheduler {
     queueDeadlineMode?: 'fixed' | 'adaptive';
     /** §30-P2 恢复（v0.8.0）：§18 starve 强推预留位，缺省 false */
     reserveSlotForHigh?: boolean;
+    /** §19/§5.12（v0.9.0）：park 水位门 0<r≤1，缺省 0.9；可经 admin 热切 */
+    queueFullRatio?: number;
+    /** §19/§5.12（v0.9.0）：每 upstream 排队上限（BACKPRESSURE 同源），缺省 64 */
+    queueMax?: number;
     /** 时钟注入（缺省 Date.now；tests/sched/ 全确定单测 seam） */
     now?: () => number;
   });
@@ -351,18 +389,25 @@ export declare class LlmScheduler {
    * 发 usage/left 事件并累计 §5.1 usage 段（每 ok 请求恰一条 usage 事件）。
    */
   release(upstream: string, outcome?: ReleaseOutcome, meta?: ReleaseMeta): void;
-  /** Gate1 窗口内 429：归因（头优先）后并发域减 sem / 速率域罚令牌桶（§5.5） */
-  absorb429(upstream: string, retryAfterMs: number | null, hint?: { headers?: Record<string, string>; bucketBottomed?: boolean }): void;
+  /**
+   * §19/§5.12 Retry-After 三态协调（v0.9.0）：归因（classify429，三态都跑）+
+   * 三态裁决——预算内 absorb / 预算耗尽且水位 <queueFullRatio park（含 parkMs 与
+   * surfaced 建议）/ 水位 ≥ 阈 passthrough。预算由调用方传入（调度核不自己数）。
+   */
+  absorb429(upstream: string, retryAfterMs: number | null, hint?: { headers?: Record<string, string>; bucketBottomed?: boolean; attemptsUsed?: number; absorbMax?: number }): Absorb429Decision;
+  /** §19（v0.9.0）：熔断开闸剩余冷却 ms（closed/half-open 态 0）——passthrough surfaced Retry-After 供数。 */
+  circuitRemainingMs(upstream: string): number;
   /** §5.5 通道二采样（tap 的 ttfbMs；成功逻辑请求恰一条） */
   reportLatency(upstream: string, sample: LatencyReport): void;
   statsSnapshot(): SchedulerStats;
   /** §30-P2 恢复（v0.8.0）：per-identity 轮询核对视图（statsSnapshot.identityDispatch 同源） */
   identityDispatchSnapshot(): IdentityDispatchSnapshot;
-  /** §30-P2 恢复（v0.8.0）：热切开关现值（adminConfigSnapshot，只读视图） */
-  adminConfigSnapshot(): { queueDeadlineMode: 'fixed' | 'adaptive'; reserveSlotForHigh: boolean };
+  /** §30-P2 恢复（v0.8.0）+ §19（v0.9.0 queueFullRatio）：热切开关现值（只读视图） */
+  adminConfigSnapshot(): { queueDeadlineMode: 'fixed' | 'adaptive'; reserveSlotForHigh: boolean; queueFullRatio: number };
   /**
    * §29.4-16 / §30-P2 恢复（v0.8.0）：注册 admin 配置热切 applier（/scheduler/admin/config
-   * 键白名单 → 注册表；rpm / queueDeadlineMode / reserveSlotForHigh 三键，非法值 throw）。
+   * 键白名单 → 注册表；v0.9.0 起四键 rpm / queueDeadlineMode / reserveSlotForHigh /
+   * queueFullRatio，非法值 throw）。
    */
   registerAdminAppliers(map: Map<string, (v: unknown) => void>): void;
   dispose(): void;
