@@ -25,6 +25,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type {
+  AdmissionGate,
   ErrorCode,
   ErrorFrame,
   GatewayConfig,
@@ -54,6 +55,7 @@ const FRAME_STATUS: Record<ErrorCode, number> = {
   QUEUE_TIMEOUT: 503,
   ADMISSION_TIMEOUT: 503,
   BACKPRESSURE: 429,
+  BUDGET_BLOCKED: 503,
   DRAIN: 503,
   UPSTREAM_FAILED: 502,
   GATE1_EXHAUSTED: 502,
@@ -235,6 +237,12 @@ export function normalizeConfig(partial: unknown): GatewayConfig {
       // §30-P2 丢失件恢复（v0.8.0）：对照开关缺省 fixed = P1 现状行为不变
       queueDeadlineMode: g['queueDeadlineMode'] === 'adaptive' ? 'adaptive' : 'fixed',
       reserveSlotForHigh: g['reserveSlotForHigh'] === true,
+      // §19/§5.12 park 水位门（v0.9.0 契约桩）：0<r≤1；非法回缺省 0.9
+      //（normalize 层宽松缺省，同 dropRatio 先例；热切层才逐条拒绝）。
+      queueFullRatio: (() => {
+        const q = g['queueFullRatio']
+        return typeof q === 'number' && Number.isFinite(q) && q > 0 && q <= 1 ? q : 0.9
+      })(),
     },
     retry: {
       gate1MaxAttempts: intOr(r['gate1MaxAttempts'], 2),
@@ -719,6 +727,9 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
   let draining = false
   let inFlight = 0
   let closed = false
+  // §29.4-2 预算准入闸门 seam（v0.9.0）：壳层经 StartedGateway.setAdmissionGate 注入；
+  // 缺省 undefined = 无闸门直通（行为与 v0.8.0 逐位一致）。
+  let admissionGate: AdmissionGate | undefined
 
   const server: Server = createServer((req, res) => {
     handleRequest(req, res).catch((e: unknown) => {
@@ -1055,6 +1066,29 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
       }
     }
 
+    // ---- §29.4-2 预算准入闸门 seam（v0.9.0 契约桩）：壳层注入的身份级预算闸 ----
+    // 仅在首次准入前调用一次（重排队轮次不复查——请求一旦入场就跑完）。
+    // verdict undefined / 抛错 = fail-open 放行（§12.4：预算核对绝不反噬转发桥）；
+    // allowed=false → 停准入（宁停不超）：BUDGET_BLOCKED 契约帧 + 审计行。
+    if (admissionGate !== undefined) {
+      let gate: ReturnType<AdmissionGate>
+      try {
+        gate = admissionGate({ upstream: effectiveAlias, identity, priority })
+      } catch {
+        gate = undefined
+      }
+      if (gate !== undefined && gate.allowed === false) {
+        audit.write({ event: 'REQUEST', outcome: 'BUDGET_BLOCKED', upstream: effectiveAlias, identity })
+        writeFrame(res, {
+          status: 503,
+          code: 'BUDGET_BLOCKED',
+          detail: gate.reason ?? 'budget exhausted (admission gated, §29.4-2)',
+          ...(gate.retryAfterMs !== undefined ? { retryAfterMs: gate.retryAfterMs } : {}),
+        })
+        return
+      }
+    }
+
     // 429 吸收循环（§5.12/§5.13）：吸收 ≤absorb429Max 次，超出透传。
     //（outer 标签：内层 auth-failover 重发循环的 continue 须区分目标）
     outer: for (;;) {
@@ -1375,5 +1409,9 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
     mode: 'primary',
     close: disposeAll,
     telemetry: { events: scheduler.events },
+    // §29.4-2 预算准入闸门 seam（v0.9.0）：壳层注入/拆除身份级预算闸。
+    setAdmissionGate(gate: AdmissionGate | undefined): void {
+      admissionGate = gate
+    },
   }
 }

@@ -10,7 +10,8 @@
  *    queueTimeout，其余（ADMISSION_TIMEOUT / 缺 code）→ admissionTimeout；
  *    backpressure → backpressure+1；queued/admitted 附 queuedMs 时累计排队样本
  *    （可选扩展字段 queuedMs，契约外新增已声明）；
- *  - status429：absorbed → absorbed429+1，passthrough → passthrough429+1；
+ *  - status429：absorbed → absorbed429+1，parked → parked429+1，passthrough →
+ *    passthrough429+1（v0.9.0 契约桩扩展三态；parked 缺席时恒 0 不影响既有行）；
  *  - usage：tokens 按 canonical 逐列累计（input/output/cacheRead/cacheWrite，null
  *    不计）、usageRequests 每条 +1、usagePresent=false → usageAbsent+1（§5.11-3
  *    可告警不崩溃）；usage 事件与 outcomes 无关（outcomes 只来自 admission left）。
@@ -47,6 +48,7 @@ export interface IdentityView {
   admissionTimeout: number
   backpressure: number
   absorbed429: number
+  parked429: number
   passthrough429: number
   /** left 事件 outcome 分布（ReleaseOutcome / key-exhausted 等）。 */
   outcomes: Record<string, number>
@@ -90,6 +92,7 @@ interface LedgerEntry {
   admissionTimeout: number;
   backpressure: number;
   absorbed429: number;
+  parked429: number;
   passthrough429: number;
   outcomes: Record<string, number>;
   inFlight: number;
@@ -178,6 +181,7 @@ export class IdentityLedger {
     if (p.identityKey === undefined) return;
     const e = this.touch(p.identityKey, p.identityMode ?? null);
     if (p.action === 'absorbed') e.absorbed429++;
+    else if (p.action === 'parked') e.parked429++;
     else e.passthrough429++;
   }
 
@@ -214,6 +218,7 @@ export class IdentityLedger {
         admissionTimeout: 0,
         backpressure: 0,
         absorbed429: 0,
+        parked429: 0,
         passthrough429: 0,
         outcomes: {},
         inFlight: 0,
@@ -259,6 +264,7 @@ export class IdentityLedger {
       admissionTimeout: e.admissionTimeout,
       backpressure: e.backpressure,
       absorbed429: e.absorbed429,
+      parked429: e.parked429,
       passthrough429: e.passthrough429,
       outcomes: { ...e.outcomes },
       inFlight: Math.max(0, e.inFlight),

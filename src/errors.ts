@@ -41,7 +41,9 @@ export interface ErrorContractEntry {
  * - GATE1_EXHAUSTED     → 502（Gate1 重试穷尽【抛出形态：传输层耗尽】；持续 5xx 的
  *   返回形态按 2026-10-15 定版走末个上游 5xx 原样透传，不发本帧——§5.12 定版注）；
  * - PRIMITIVE_BROKEN    → 502，retryable=false（Gate2 已提交后断流，重试=双倍计费）；
- * - WATCHDOG            → 504，retryable=false（deadlineMs 硬顶看门狗击杀）。
+ * - WATCHDOG            → 504，retryable=false（deadlineMs 硬顶看门狗击杀）；
+ * - BUDGET_BLOCKED      → 503 + Retry-After=预算窗口剩余，retryable=false（§29.4-2
+ *   预算用尽停准入「宁停不超」；v0.9.0 契约桩新增，仅壳层注入闸门时出现）。
  */
 export const ERROR_CONTRACT: Readonly<Record<ErrorCode, Readonly<ErrorContractEntry>>> =
   Object.freeze({
@@ -93,6 +95,12 @@ export const ERROR_CONTRACT: Readonly<Record<ErrorCode, Readonly<ErrorContractEn
       retryAfter: 'none',
       retryable: false,
       doc: 'deadlineMs 硬顶看门狗击杀（重试大概率再超时，不重试）',
+    }),
+    BUDGET_BLOCKED: Object.freeze({
+      status: 503,
+      retryAfter: 'header',
+      retryable: false,
+      doc: '预算用尽停准入（宁停不超，§29.4-2；Retry-After=预算窗口剩余）',
     }),
   });
 

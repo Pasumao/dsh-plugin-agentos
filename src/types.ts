@@ -73,6 +73,9 @@ export interface GatewayConfig {
     queueDeadlineMode: 'fixed' | 'adaptive';
     /** §18 starve 强推高优先预留位（§30-P2 丢失件恢复，v0.8.0；默认 false 行为中性） */
     reserveSlotForHigh: boolean;
+    /** §19/§5.12 park 水位门（v0.9.0 三态协调）：重入队后水位 (queueLen+1)/queueMax
+     *  ≥ 此比值 → 429 不再吸收/park 而透传。0<r≤1，非法回缺省（normalize 层宽松）。 */
+    queueFullRatio: number;
   };
   retry: {
     gate1MaxAttempts: number;
@@ -170,7 +173,8 @@ export type ErrorCode =
   | 'UPSTREAM_FAILED'
   | 'GATE1_EXHAUSTED'
   | 'PRIMITIVE_BROKEN'
-  | 'WATCHDOG';
+  | 'WATCHDOG'
+  | 'BUDGET_BLOCKED';
 
 /** 机器可读码头：响应头 X-AgentOS-Error + 结构化 body */
 export interface ErrorFrame {
@@ -386,7 +390,37 @@ export interface StartedGateway {
   close(): Promise<void>;
   /** 进程内事件流（primary 态暴露；client 模式复用既有网关时缺省）。 */
   telemetry?: { events: GatewayEvents };
+  /**
+   * §29.4-2 预算准入闸门 seam（v0.9.0）：壳层注入身份级预算闸（budget enforce），
+   * 每请求准入前调用一次；undefined = 拆除闸门（恢复直通）。仅 primary 态实现；
+   * client 模式复用既有网关时缺省（调用侧用 `?.`）。缺省（未注入）= 无闸门直通。
+   */
+  setAdmissionGate?(gate: AdmissionGate | undefined): void;
 }
+
+// ---------- 预算准入闸门 seam（§29.4-2，v0.9.0 契约桩） ----------
+
+/** 闸门入参（准入前快照；identity 为已解析身份键 ext:/hdr:/pfx:/rt:）。 */
+export interface AdmissionGateContext {
+  upstream: string;
+  identity: string;
+  priority: Priority;
+}
+
+/** 闸门裁决。allowed=false → 停准入（BUDGET_BLOCKED 契约帧，宁停不超）。 */
+export interface AdmissionGateVerdict {
+  allowed: boolean;
+  /** 拒绝时的 Retry-After 毫秒（换算秒进响应头；缺省不带）。 */
+  retryAfterMs?: number;
+  /** 拒绝原因（进 detail 与审计；缺省用契约 doc）。 */
+  reason?: string;
+}
+
+/**
+ * 闸门函数形态：返回 undefined = 放行（等价 allowed:true 的省写）；抛错由网关侧
+ * fail-open 吞掉放行（§12.4：预算核对绝不反噬转发桥）。
+ */
+export type AdmissionGate = (ctx: AdmissionGateContext) => AdmissionGateVerdict | undefined;
 
 /** normalizeConfig：默认值合并（§14）+ 总尝试 ≤6 不变量机检 */
 export declare function normalizeConfig(partial: unknown): GatewayConfig;

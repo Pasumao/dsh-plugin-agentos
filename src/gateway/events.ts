@@ -63,7 +63,14 @@ export interface AdmissionEventPayload {
 export interface Status429EventPayload {
   id: string
   upstream: string
-  action: 'absorbed' | 'passthrough'
+  /**
+   * 三态（§19/§5.12 Retry-After 协调，v0.9.0 契约桩扩展）：
+   * absorbed = 吸收预算内（≤absorb429Max）立即重排队；parked = 预算耗尽但重入队后
+   * 水位 < queueFullRatio → 挂 notBefore 冷却门重排队（retryAfterMs = 上游头钳制
+   * [500ms,30s]，§5.12/§19「首选排队消化」）；passthrough = 预算耗尽且水位 ≥
+   * queueFullRatio → 透传 429 给客户端（surfaced Retry-After ≥ 熔断剩余冷却）。
+   */
+  action: 'absorbed' | 'parked' | 'passthrough'
   /** 已分类域（classify429；absorbed 未分类时为 'unclassified'）。 */
   domain?: string
   attempt: number
