@@ -9,8 +9,11 @@
  *      commit / usage → deliver / left broken → break（§29.4-4 对账三事实）；
  *      usage canonical → BudgetManager.record（§17 权重记账，taskId=身份键）+
  *      budget.check 影子闸门（§29.4-2，只告警不拦截：超限上升沿恰一次发
- *      bus 'budget':'near-limit' + BUDGET_WARN 壳层审计行 + stderr；enforce
- *      拦截随 E15 校准接线）；红灯判据（§29.4-18）：
+ *      bus 'budget':'near-limit' + BUDGET_WARN 壳层审计行 + stderr）+ 预算
+ *      准入闸门（v0.9.0 §29.4-2 enforce 态：budgetEnforce=true 才经
+ *      StartedGateway.setAdmissionGate 注入，超限停准入 503 BUDGET_BLOCKED
+ *      宁停不超 + 每次拦截 BUDGET_BLOCK 审计行；缺省 false 不安装，行为与
+ *      影子期逐位一致）；红灯判据（§29.4-18）：
  *      admission timeout/backpressure 且 sess: 身份 → RedLightBoard.mark；
  *   3. mem 池注册表（§9.4）——按会话 cwd 惰性建池（root=<cwd>/.agent-mem），
  *      配额取 §14.1 mem 归一键；scratchJobsDir 供 console jobsDirOf（seam）；
@@ -42,8 +45,9 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { defaultConfig, HEALTH_PATH, normalizeConfig, PLUGIN_ID, startGateway, VERSION } from './gateway.js'
 import type { GatewayConfig, StartedGateway } from './types.js'
+import type { AdmissionGate, AdmissionGateContext, AdmissionGateVerdict } from './types.js'
 import { AgentosBus } from './events.js'
-import { BudgetManager } from './budget.js'
+import { BudgetManager, msUntilLocalDayReset } from './budget.js'
 import { DeliveryLedger } from './reconcile.js'
 import { AuditLog } from './stats.js'
 import { MemPool } from './mem/pool.js'
@@ -63,7 +67,7 @@ import type { SteerPayload } from './tools/lifecycle.js'
 import type { RawToolDef } from './tools/types.js'
 
 export { defaultConfig, HEALTH_PATH, normalizeConfig, PLUGIN_ID, startGateway, VERSION } from './gateway.js'
-export type { GatewayConfig, StartedGateway } from './types.js'
+export type { AdmissionGate, AdmissionGateContext, AdmissionGateVerdict, GatewayConfig, StartedGateway } from './types.js'
 
 export const name = PLUGIN_ID
 /** 可选依赖一律 ctx.get 探测（inject 置空——见文件头「实炸教训」）。 */
@@ -146,12 +150,97 @@ function sessionIdLike(o: unknown): string | null {
   return typeof direct === 'string' && direct !== '' ? direct : null
 }
 
+// ---------- §29.4-2 预算准入闸门（v0.9.0 enforce 态，壳层侧） ----------
+
+/**
+ * budgetEnforce 开关解析（缺省 false = 影子只告警，行为零变化）。布尔解析从宽
+ * （queueDeadlineMode 三元先例的布尔版）：`true` / `'true'` → on，其余——含
+ * 键缺失、false、'false'、'1'、1——一律 off（宁可不拦，不可误拦）。客户端配置
+ * 表单说明：`budgetEnforce`（boolean，缺省 false）——「预算准入拦截开关：开启后
+ * token 预算用尽的身份在网关准入前被拒（503 BUDGET_BLOCKED，Retry-After=到当日
+ * 预算窗重置）；关闭则只告警不拦截（影子闸门）」。
+ */
+export function parseBudgetEnforce(raw: unknown): boolean {
+  if (raw === null || typeof raw !== 'object') return false
+  const v = (raw as Record<string, unknown>)['budgetEnforce']
+  return v === true || v === 'true'
+}
+
+/**
+ * 闸门安装/拆除出口。打包成对象是因为 ESM 导出绑定只读——tests/p8 换间谍核验
+ * 「缺省 off 时 setAdmissionGate 从未被调」（client.js `__internals` 先例）；
+ * 生产代码只调用、不重写成员。两动作都 `?.` 防：setAdmissionGate 仅 primary 态
+ * 实现，client 模式复用既有网关时缺省（§29.4-2 契约桩）。
+ */
+export const admissionGateIo = {
+  /** 注入闸门（budgetEnforce=true 且网关 primary 就绪后恰一次）。 */
+  install(g: StartedGateway, gate: AdmissionGate): void {
+    g.setAdmissionGate?.(gate)
+  },
+  /** 拆除闸门（undefined = 恢复直通；dispose 链在网关 drain 之前调用）。 */
+  uninstall(g: StartedGateway): void {
+    g.setAdmissionGate?.(undefined)
+  },
+}
+
+/** 闸门依赖注入面（budget.check 契约原样；audit 取 write 同形即可）。 */
+export interface BudgetGateDeps {
+  /** 准入判定（壳层传 `budget.check` 的绑定——与影子闸门同一 BudgetManager、同一身份键口径）。 */
+  budget: Pick<BudgetManager, 'check'>
+  /** 壳层审计（AuditLog 同形，落 agentos-shell.ndjson；测试用捕获桩）。 */
+  audit: { write(entry: Record<string, unknown>): void }
+  /** 注入时钟（缺省 Date.now；日切毫秒计算用——日语义见 budget.ts）。 */
+  now?: () => number
+}
+
+/**
+ * 预算准入闸门工厂（§29.4-2「预算用尽即断流，宁停不超」的壳层执行件）：
+ *   - allowed → undefined（放行，AdmissionGate 契约的省写形态）；
+ *   - !allowed → { allowed:false, reason, retryAfterMs }，retryAfterMs = 到本地
+ *     午夜日切的毫秒（唯一恢复路径是日切清零，见 budget.ts 状态机）向上取整且
+ *     ≥1000 地板（<1s 的尾差按 1s 答，防 0 秒 Retry-After 让客户端忙转）；
+ *   - 每次拦截写一行 BUDGET_BLOCK 壳层审计（照 BUDGET_WARN 形状带
+ *     reason/day/taskId/task）；bus 不加新事件（防刷屏——上升沿语义已由影子
+ *     通道的 near-limit 承担，拍板见 docs/budget-enforce-notes.md）；
+ *   - 整体 try/catch fail-open（§12.4）：任何异常 stderr + undefined 放行，与
+ *     网关侧的调用兜底双保险。
+ */
+export function createBudgetAdmissionGate(deps: BudgetGateDeps): AdmissionGate {
+  const gate = (gctx: AdmissionGateContext): AdmissionGateVerdict | undefined => {
+    try {
+      const r = deps.budget.check(gctx.identity)
+      if (r.allowed) return undefined
+      const data = {
+        reason: r.reason ?? ('day-limit' as const),
+        day: r.day,
+        taskId: r.task.taskId,
+        task: r.task,
+      }
+      try { deps.audit.write({ event: 'BUDGET_BLOCK', ...data }) } catch { /* 审计失败不阻断（§12.4） */ }
+      const resetMs = msUntilLocalDayReset(deps.now?.() ?? Date.now())
+      return {
+        allowed: false,
+        reason: data.reason,
+        retryAfterMs: Math.max(1000, Math.ceil(resetMs)),
+      }
+    } catch (e: unknown) {
+      stderr(`budget admission gate check failed: ${String((e as Error)?.message ?? e)} (§12.4 fail-open)`)
+      return undefined
+    }
+  }
+  return gate
+}
+
 /**
  * apply — cordis 插件入口。一切子系统 fail-open；清理统一注册进单一
- * ctx.effect（内部按依赖序手工逆排：事件退订 → 哨兵/tick → 路由 → 网关 drain）。
+ * ctx.effect（内部按依赖序手工逆排：事件退订 → 哨兵/tick → 路由 → 预算闸门
+ * 拆除 → 网关 drain）。
  */
 export function apply(ctx: HostContext, config: unknown): void {
   const cfg: GatewayConfig = normalizeConfig(config)
+  // §29.4-2 预算 enforce 开关（缺省 false = 影子只告警不拦截，行为零变化）；
+  // on 才向网关注入准入闸门（下文 §29.4-2 小节），off 时 setAdmissionGate 从不被调。
+  const budgetEnforce = parseBudgetEnforce(config)
 
   // ============ 1) 网关内核（v1 原样） ============
   let gw: StartedGateway | null = null
@@ -217,6 +306,27 @@ export function apply(ctx: HostContext, config: unknown): void {
     } catch (e: unknown) {
       stderr(`budget shadow check failed: ${String((e as Error)?.message ?? e)} (§12.4 fail-open)`)
     }
+  }
+
+  // ---- §29.4-2 预算准入闸门（v0.9.0 enforce 态）----
+  // 网关准入前按身份键裁决（与影子闸门同一 BudgetManager、同一 identityKey 口径），
+  // 超限 → 503 BUDGET_BLOCKED 契约帧 + Retry-After（宁停不超）；影子告警通道照旧
+  // （near-limit 上升沿仍由上方 shadowBudgetCheck 在 telemetry 桥承担）。闸门本体
+  // fail-open 与审计细节见 createBudgetAdmissionGate 头注。
+  const budgetAdmissionGate = createBudgetAdmissionGate({ budget, audit: shellAudit })
+  // enforce 开 on 才安装（缺省 off → setAdmissionGate 从未被调，闸门 seam 保持
+  // 缺省直通）。网关降级（g=null）无对象可装，闸门随 §12.4 一并缺席；安装失败
+  // 只落 stderr 不反噬宿主。`?.` 在 admissionGateIo 内防 client 模式（无此方法）。
+  if (budgetEnforce) {
+    void started.then((g) => {
+      if (g === null) return
+      try {
+        admissionGateIo.install(g, budgetAdmissionGate)
+        stderr('budget admission gate installed (budgetEnforce=true, §29.4-2 宁停不超; retry-after=到本地午夜日切)')
+      } catch (e: unknown) {
+        stderr(`budget admission gate install failed: ${String((e as Error)?.message ?? e)} (§12.4 fail-open)`)
+      }
+    })
   }
 
   // mem 池注册表（§9.4：按 cwd 惰性建池；两内核互不 import，此处桥接）
@@ -728,7 +838,12 @@ export function apply(ctx: HostContext, config: unknown): void {
       if (consoleHost !== null) { try { consoleHost.dispose() } catch { /* 尽力而为 */ } }
       if (unregister) { try { unregister() } catch { /* 已被宿主先行卸载 */ } }
       const g = gw ?? await started.catch(() => null)
-      if (g) await g.close().catch(() => { /* 尽力而为 */ })
+      if (g) {
+        // §29.4-2：先拆预算闸门再 drain——排水期新请求按 DRAIN 帧答而非预算拦
+        // （幂等：影子期/降级态从未安装时为无害 no-op）。
+        try { admissionGateIo.uninstall(g) } catch { /* 尽力而为 */ }
+        await g.close().catch(() => { /* 尽力而为 */ })
+      }
       try { bus.dispose() } catch { /* 忽略 */ }
     }
   })

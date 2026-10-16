@@ -177,6 +177,19 @@ export function localDayKey(ms: number): string {
   return d.getFullYear() + '-' + p2(d.getMonth() + 1) + '-' + p2(d.getDate());
 }
 
+/**
+ * 到下一次本地午夜日切的毫秒数（§29.4-2 预算窗重置点；与 localDayKey 同一口径
+ * ——本地时区 Date 字段，不用 UTC）。构造 Date(y, m, day+1, 0,0,0,0) 由 JS 自
+ * 动处理月/年进位与 DST；预算窗 = 本地日（唯一恢复路径是日切清零，见文件头
+ * 状态机），故 BUDGET_BLOCKED 的 Retry-After 按此值换算。调用方负责向上取整
+ * 与 ≥1000 地板（本函数只给原始毫秒，恒为正——恰在午夜瞬间可能得 0）。
+ */
+export function msUntilLocalDayReset(nowMs: number): number {
+  const d = new Date(nowMs);
+  const next = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1, 0, 0, 0, 0);
+  return next.getTime() - nowMs;
+}
+
 const defaultPersistIo: BudgetPersistIo = {
   existsSync: (p) => fsExistsSync(p),
   readFileSync: (p, enc) => fsReadFileSync(p, enc),
