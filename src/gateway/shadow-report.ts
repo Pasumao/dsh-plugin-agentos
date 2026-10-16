@@ -4,7 +4,7 @@
  * 审计定位：ShadowTelemetry.profile() 已产出 JSON 可序列化剖面，但「判据回答 /
  * 落盘 / 回写建议 / 聚合」四件全缺——本模块补齐，全部纯函数 + 一个周期落盘启动器。
  *
- * 四件套：
+ * 四件套 + ⑤序列聚合机检：
  *  ① judgeShadowSampleSize：样本量判据器。E15 判据原文（§27）＝「≥200 个有效请求
  *     样本且含 ≥20 个 fan-out ≥4 的并发高峰窗口——不足则延长采集」。剖面映射定案：
  *     - 有效样本 = prefixCollapse.samples（§9.1-② 到达口径：queued+backpressure 都算；
@@ -23,11 +23,22 @@
  *  ④ startShadowProfileDumping：周期快照落盘（logDir/shadow-profile.json，
  *     temp+rename 原子写，同 budget/pool 台账先例；含 ts/timestamps/profile 快照/
  *     judge 结果；失败 fail-open 只 stderr 告警）。gateway.ts 仅 shadow 态挂载。
+ *  ⑤ aggregateShadowDumps / judgeShadowSequence / readShadowDumpSequence：E15
+ *     累计判据的 dump 序列聚合机检（v0.9.0 shadow-seq 批）——单拍剖面答不了
+ *     「累计攒够没有」（高峰窗判据在单点上最多个位数）：跨拍聚合（高峰拍逐拍
+ *     累计，保守下界）+ 跨重启分段（profileCollectedAt 回退三信号）+ 连续性
+ *     缺口只报告不否决。操作面 CLI = scripts/shadow-judge.mjs（退出码 0/1/2
+ *     供真机门脚本机判）；口径拍板与保守性论证见 docs/shadow-seq-notes.md。
  *
  * 纪律：零运行时依赖（只 import type + node: 内置）；fs/时钟全注入（可测性，
  * 同 budget.ts BudgetPersistIo 先例）；纯函数不触碰模块级状态；绝不修改输入剖面。
  */
-import { mkdirSync as fsMkdirSync, renameSync as fsRenameSync, writeFileSync as fsWriteFileSync } from 'node:fs'
+import {
+  mkdirSync as fsMkdirSync,
+  readFileSync as fsReadFileSync,
+  renameSync as fsRenameSync,
+  writeFileSync as fsWriteFileSync,
+} from 'node:fs'
 import { join } from 'node:path'
 import type { GatewayEventMap, GatewayEventType, Status429EventPayload, UsageEventPayload } from './events.js'
 import type { ShadowProfile, ShadowTelemetry } from './shadow-telemetry.js'
@@ -381,4 +392,248 @@ export function startShadowProfileDumping(opts: ShadowProfileDumpOptions): Shado
       clearInterval(timer)
     },
   }
+}
+
+// ---------- ⑤ E15 累计判据：dump 序列聚合机检（跨拍 / 跨重启） ----------
+
+/** 重启分段：同一 dumper 进程生命周期内连续采集的一段（重启识别见 aggregateShadowDumps）。 */
+export interface ShadowSequenceSegment {
+  /** 段内首拍 ts（升序后最小者）。 */
+  firstTs: number
+  /** 段内末拍 ts（升序后最大者）。 */
+  lastTs: number
+  /** 段内拍数。 */
+  dumps: number
+  /** 段内末拍 prefixCollapse.samples（该进程运行至末拍的累计到达下界；段内单调不减）。 */
+  endSamples: number
+}
+
+/** dump 序列聚合（E15 累计判据的序列面）。纯数据、JSON 可序列化。 */
+export interface ShadowSequenceAggregate {
+  /** 聚合计入的采样拍总数（形状合法 + 完全同拍去重后）。 */
+  dumps: number
+  /**
+   * 跨拍有效样本 = 序列 max(profile.prefixCollapse.samples)。滚动 256 窗只进不出 ⇒
+   * 单拍值 = 该进程启动以来累计到达的下界（饱和 256），重启清零 ⇒ 序列 max 保证
+   * 「至少一个进程段攒够下界」——跨重启的 200 下界由分段（segments）+ max 补证：
+   * 200 必须是单一进程段内的连续观测（两段各 120 拼不成一段 200，观测连续性语义）。
+   */
+  validSamples: number
+  /**
+   * 高峰拍累计 = 每拍 ('5-9'+'10+') 直方和 >0 计 1 拍。
+   * **语义：观察到 fan-out≥5 高峰的采样拍数**——与单点判据 fanout4Windows
+   * （「当前 5s 滑窗内的 identityKey 数」点值）单位不同且方向保守：60s 采样拍
+   * 只观察 ≤5s 滑窗（≈≤8.3% 时间覆盖），拍间高峰不可见 ⇒ 该累计恒为真实高峰
+   * 窗数的下界；桶界决定被计拍必然 fan-out≥5 ≥ 4，永不虚报。
+   */
+  peakWindows: number
+  /** 重启分段（升序后逐拍识别；≥1 段——空序列为 []）。 */
+  segments: ShadowSequenceSegment[]
+  /** 拍间连续性（段内相邻拍 ts 间距；**只报告不否决**——E15 判据原文只有两条样本判据）。 */
+  continuity: {
+    /** 超过 gap 阈值（intervalMs×3，缺省 180000ms）的缺口数。 */
+    gaps: number
+    /** 最长缺口 ms（无缺口为 0）。 */
+    longestGapMs: number
+  }
+}
+
+/** 聚合选项（全可缺省）。 */
+export interface ShadowSequenceAggregateOptions {
+  /** 拍间隔 ms（缺省 = SHADOW_DUMP_INTERVAL_MS 60000）；gap 阈值 = ×3。非有限/≤0 回退缺省。 */
+  intervalMs?: number
+}
+
+/** dump 形状防御校验（readShadowDumpSequence / aggregateShadowDumps 共用；宁缺不错，同基线聚合纪律）。 */
+function isDumpShaped(d: unknown): d is ShadowProfileDumpFile {
+  if (typeof d !== 'object' || d === null) return false
+  const o = d as Partial<ShadowProfileDumpFile>
+  const t = o.timestamps
+  const prof = o.profile
+  return (
+    typeof o.ts === 'number' &&
+    t !== undefined &&
+    typeof t.profileCollectedAt === 'number' &&
+    typeof t.firstDumpAt === 'number' &&
+    typeof t.dumpCount === 'number' &&
+    prof !== undefined &&
+    typeof prof.prefixCollapse.samples === 'number' &&
+    typeof prof.fanout.histogram['5-9'] === 'number' &&
+    typeof prof.fanout.histogram['10+'] === 'number'
+  )
+}
+
+/**
+ * dump 序列聚合：一串快照拍 → E15 累计判据面（样本 max / 高峰拍累计 / 分段 / 连续性）。
+ * 纯函数：不修改输入、JSON 可序列化；乱序输入按 ts 升序**稳定**排序后处理；
+ * 形状不符条目防御跳过（宁缺不错）；完全同拍（ts/dumpCount/profileCollectedAt/
+ * firstDumpAt 四元组全等）折叠一拍——快照器同文件双采防御，防判据虚增。
+ *
+ * 重启分段三信号（升序后逐拍对前一拍比对，任一命中即新段）：
+ *  ① `timestamps.profileCollectedAt` 回退——规格定案主信号（时钟重置/乱序修正形态）；
+ *  ② `timestamps.dumpCount` 回退——新进程从 1 重数（同进程恒 +1）；真机 wall clock
+ *     重启 collectedAt 不回退，实际检测由本信号承载；
+ *  ③ `timestamps.firstDumpAt` 变化——同进程恒定 = 进程指纹。
+ * 段间大空档是进程停机不是拍间漏采，**不计**连续性缺口（停机已由分段如实呈现）。
+ */
+export function aggregateShadowDumps(
+  dumps: readonly ShadowProfileDumpFile[],
+  opts?: ShadowSequenceAggregateOptions,
+): ShadowSequenceAggregate {
+  const intervalMs =
+    typeof opts?.intervalMs === 'number' && Number.isFinite(opts.intervalMs) && opts.intervalMs > 0
+      ? opts.intervalMs
+      : SHADOW_DUMP_INTERVAL_MS
+  const gapThresholdMs = intervalMs * 3
+
+  // 稳定排序（同 ts 保输入序）+ 完全同拍去重（排序后重复项必相邻）。
+  const sorted = dumps.filter(isDumpShaped).sort((a, b) => a.ts - b.ts)
+  const kept: ShadowProfileDumpFile[] = []
+  for (const d of sorted) {
+    const prev = kept[kept.length - 1]
+    if (
+      prev !== undefined &&
+      prev.ts === d.ts &&
+      prev.timestamps.dumpCount === d.timestamps.dumpCount &&
+      prev.timestamps.profileCollectedAt === d.timestamps.profileCollectedAt &&
+      prev.timestamps.firstDumpAt === d.timestamps.firstDumpAt
+    ) {
+      continue // 同一快照被采两次：只计一拍（对判据只可能防虚增，方向保守）
+    }
+    kept.push(d)
+  }
+
+  const segments: ShadowSequenceSegment[] = []
+  let validSamples = 0
+  let peakWindows = 0
+  let gaps = 0
+  let longestGapMs = 0
+  let prev: ShadowProfileDumpFile | undefined
+
+  for (const d of kept) {
+    const samples = d.profile.prefixCollapse.samples
+    // 重启分段三信号（任一命中即新段；首拍必开新段）：
+    //  ① profileCollectedAt 回退——规格定案主信号（时钟重置/乱序修正形态）；
+    //  ② dumpCount 回退——新进程从 1 重数（同进程恒 +1）；真机 wall clock 重启
+    //     collectedAt 不回退，实际检测由本信号承载；
+    //  ③ firstDumpAt 变化——同进程恒定 = 进程指纹。
+    if (
+      prev === undefined ||
+      d.timestamps.profileCollectedAt < prev.timestamps.profileCollectedAt ||
+      d.timestamps.dumpCount < prev.timestamps.dumpCount ||
+      d.timestamps.firstDumpAt !== prev.timestamps.firstDumpAt
+    ) {
+      segments.push({ firstTs: d.ts, lastTs: d.ts, dumps: 1, endSamples: samples })
+    } else {
+      const seg = segments[segments.length - 1]
+      if (seg !== undefined) {
+        seg.lastTs = d.ts
+        seg.dumps += 1
+        seg.endSamples = samples
+      }
+      const gapMs = d.ts - prev.ts
+      if (gapMs > gapThresholdMs) {
+        gaps += 1
+        if (gapMs > longestGapMs) longestGapMs = gapMs
+      }
+    }
+    if (samples > validSamples) validSamples = samples // NaN 不入 max（宁缺不错）
+    if (d.profile.fanout.histogram['5-9'] + d.profile.fanout.histogram['10+'] > 0) peakWindows += 1
+    prev = d
+  }
+
+  return { dumps: kept.length, validSamples, peakWindows, segments, continuity: { gaps, longestGapMs } }
+}
+
+/** E15 判据的序列版结果（聚合 + 判定 + 人读中文明细；JSON 可序列化，随报告落盘）。 */
+export interface ShadowSequenceJudgement {
+  /** 有效样本（序列 max 口径）。 */
+  validSamples: number
+  /** 高峰拍累计（观察到高峰的采样拍数，保守下界）。 */
+  peakWindows: number
+  /** 重启分段数。 */
+  segments: number
+  /** 连续性缺口数（只报告不否决）。 */
+  gaps: number
+  /** 最长缺口 ms（无缺口为 0）。 */
+  longestGapMs: number
+  /** 双判据同时达标（缺口不参与判定）。 */
+  pass: boolean
+  /** 人读中文明细（含两判据数值、分段数、最长 gap 与缺口指认）。 */
+  detail: string
+}
+
+/**
+ * 序列版判据器：聚合面 → E15 采集是否足够的回答。纯函数，阈值缺省复用
+ * SHADOW_JUDGE_DEFAULTS（§27-E15 判据原文数值单一事实源）。边界语义同单点版：
+ * 恰 minValidSamples / 恰 minFanout4Windows 即达标（≥ 语义）；连续性缺口**只报告
+ * 不否决**——判据原文只有两条样本判据，缺口提示操作者检查快照采集/停机，决定权在人。
+ */
+export function judgeShadowSequence(
+  agg: ShadowSequenceAggregate,
+  thresholds?: ShadowJudgeThresholds,
+): ShadowSequenceJudgement {
+  const minSamples = pickThreshold(thresholds?.minValidSamples, SHADOW_JUDGE_DEFAULTS.minValidSamples)
+  const minFanout = pickThreshold(thresholds?.minFanout4Windows, SHADOW_JUDGE_DEFAULTS.minFanout4Windows)
+  const missing: string[] = []
+  if (agg.validSamples < minSamples) missing.push(`缺有效样本（${agg.validSamples}<${minSamples}）`)
+  if (agg.peakWindows < minFanout) missing.push(`缺高峰拍（${agg.peakWindows}<${minFanout}）`)
+  const pass = missing.length === 0
+  const detail =
+    `有效样本 ${agg.validSamples}/${minSamples}` +
+    `（dump 序列 max 口径：滚动窗饱和下界、跨重启由 ${agg.segments.length} 段分段补证）；` +
+    `高峰拍 ${agg.peakWindows}/${minFanout}（观察到 fan-out≥5 高峰的采样拍累计，60s 拍≈保守下界）；` +
+    `分段 ${agg.segments.length} 段、gap ${agg.continuity.gaps} 处、最长缺口 ${agg.continuity.longestGapMs}ms` +
+    (pass ? ' → 判据达标' : ` → 未达标：${missing.join('、')}（缺口只报告不否决）`)
+  return {
+    validSamples: agg.validSamples,
+    peakWindows: agg.peakWindows,
+    segments: agg.segments.length,
+    gaps: agg.continuity.gaps,
+    longestGapMs: agg.continuity.longestGapMs,
+    pass,
+    detail,
+  }
+}
+
+/** 读侧 io 注入面（缺省 node:fs 同步 readFileSync；照 ShadowFsIo 先例）。 */
+export interface ShadowDumpReadIo {
+  readFileSync(path: string, encoding: 'utf8'): string
+}
+
+const defaultReadIo: ShadowDumpReadIo = {
+  readFileSync: (p, enc) => fsReadFileSync(p, enc),
+}
+
+/**
+ * 读 dump 序列：逐路径读文件 + 形状校验，好文件按传入序返回，坏文件跳过并记
+ * warning（fail-open 不抛，照落盘面同款纪律；缺省 warning 写 stderr 一行）。
+ * 调用方决定传哪些路径（目录展开/去重是 CLI 侧职责）；测试注入 io + onWarning。
+ */
+export function readShadowDumpSequence(
+  paths: readonly string[],
+  io?: ShadowDumpReadIo,
+  onWarning?: (path: string, reason: string) => void,
+): ShadowProfileDumpFile[] {
+  const reader = io ?? defaultReadIo
+  const warn =
+    onWarning ??
+    ((path: string, reason: string): void => {
+      process.stderr.write(`agentos shadow-report: dump 读取跳过 ${path}（${reason}；fail-open 继续）\n`)
+    })
+  const out: ShadowProfileDumpFile[] = []
+  for (const p of paths) {
+    try {
+      const doc: unknown = JSON.parse(reader.readFileSync(p, 'utf8'))
+      if (!isDumpShaped(doc)) {
+        warn(p, '形状不符（ts/timestamps/profile 缺失或缺字段）')
+        continue
+      }
+      out.push(doc)
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err)
+      warn(p, msg) // JSON 解析失败 / io 异常：跳过不抛
+    }
+  }
+  return out
 }

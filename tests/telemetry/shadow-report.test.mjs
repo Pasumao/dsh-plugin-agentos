@@ -11,7 +11,14 @@
  *    ttft 分位、空输入、无关事件忽略；
  *  - startShadowProfileDumping：原子写调用序（mkdir→write tmp→rename）、启动即落、
  *    周期写、stop 后不再写、写失败 fail-open 不抛、logDir 缺省 no-op、
- *    文件形状（kind/version/ts/timestamps/profile/judge）。
+ *    文件形状（kind/version/ts/timestamps/profile/judge）；
+ *  - ⑤序列聚合机检（v0.9.0 shadow-seq 批）：aggregateShadowDumps 两段重启分段
+ *    （profileCollectedAt 回退 + dumpCount/firstDumpAt 真机 wall clock 重启形态）、
+ *    peakWindows 逐拍累计恰 20 达标 / 19 不达、validSamples max 口径（后段饱和 256）、
+ *    乱序稳定排序 + 纯函数 + 完全同拍去重、gap 阈值边界（恰 3×interval 不计）且
+ *    gap 不影响 pass（只报告不否决）、空序列/单拍序列、形状不符防御跳过、
+ *    intervalMs 注入缩放 gap 阈值；judgeShadowSequence detail 中文非空含数值；
+ *    readShadowDumpSequence 坏 JSON/形状不符跳过记 warning（fail-open 不抛）。
  * 判据器/建议器/聚合全程纯函数直喂合成剖面；落盘循环注入 fsImpl + nowImpl + 短 interval。
  */
 import test from 'node:test';
@@ -22,6 +29,9 @@ import {
   suggestConfigTuning,
   summarizeShadowBaseline,
   startShadowProfileDumping,
+  aggregateShadowDumps,
+  judgeShadowSequence,
+  readShadowDumpSequence,
   SHADOW_DUMP_INTERVAL_MS,
 } from '../../dist/gateway/shadow-report.js';
 import { ShadowTelemetry } from '../../dist/gateway/shadow-telemetry.js';
@@ -383,4 +393,235 @@ test('dump: 每拍重取剖面并重跑判据——telemetry.profile() 逐拍调
     await sleep(80);
     assert.ok(reads >= 2, '初始拍 + 周期拍各自重取剖面（实得 ' + reads + '）');
   } finally { dumper.stop(); }
+});
+
+// ---------- ⑤ E15 累计判据：dump 序列聚合机检 ----------
+
+const MIN = 60_000;
+
+/** 合成 dump 工厂（ShadowProfileDumpFile 全字段；collectedAt 缺省 = ts）。 */
+function makeDump(over = {}) {
+  const {
+    ts = 0,
+    collectedAt,            // 缺省 = ts（剖面时刻随拍钟）
+    samples = 0,
+    peak = false,           // '5-9':1 快捷——该拍观察到一次高峰
+    histo,                  // 完整直方覆盖（胜过 peak 快捷）
+    dumpCount = 1,
+    firstDumpAt = 0,
+  } = over;
+  return {
+    kind: 'agentos-shadow-profile',
+    version: 1,
+    ts,
+    timestamps: { profileCollectedAt: collectedAt ?? ts, firstDumpAt, dumpCount },
+    profile: makeProfile({
+      prefixCollapse: { windowSize: 256, samples, distinctPfxKeys: 0, collapseRate: 0 },
+      fanout: histo ?? {
+        windowMs: 5000,
+        activeWindows: peak ? 1 : 0,
+        histogram: peak ? { '1': 0, '2-4': 0, '5-9': 1, '10+': 0 } : { '1': 0, '2-4': 0, '5-9': 0, '10+': 0 },
+      },
+    }),
+    judge: { validSamples: samples, fanout4Windows: 0, pass: false, detail: '合成 dump 不携带真判据' },
+  };
+}
+
+test('seq/aggregate: 两段重启序列——profileCollectedAt 回退识别分段，段字段齐备', () => {
+  // 段1：collectedAt 随拍递增；段2 首拍 collectedAt 回退到小值（时钟重置形态），
+  // 同时 dumpCount 重数、firstDumpAt 变——三信号同炸的规格定案形态。
+  const dumps = [
+    makeDump({ ts: 0, collectedAt: 1000, samples: 30, dumpCount: 1, firstDumpAt: 0 }),
+    makeDump({ ts: MIN, collectedAt: 61_000, samples: 90, dumpCount: 2, firstDumpAt: 0 }),
+    makeDump({ ts: 2 * MIN, collectedAt: 121_000, samples: 120, dumpCount: 3, firstDumpAt: 0 }),
+    makeDump({ ts: 10 * MIN, collectedAt: 500, samples: 10, dumpCount: 1, firstDumpAt: 10 * MIN }),
+    makeDump({ ts: 11 * MIN, collectedAt: 61_500, samples: 60, dumpCount: 2, firstDumpAt: 10 * MIN }),
+  ];
+  const agg = aggregateShadowDumps(dumps);
+  assert.equal(agg.dumps, 5);
+  assert.equal(agg.segments.length, 2);
+  assert.deepEqual(agg.segments[0], { firstTs: 0, lastTs: 2 * MIN, dumps: 3, endSamples: 120 });
+  assert.deepEqual(agg.segments[1], { firstTs: 10 * MIN, lastTs: 11 * MIN, dumps: 2, endSamples: 60 });
+  assert.equal(agg.validSamples, 120, 'max 口径取段1峰值');
+  assert.equal(agg.continuity.gaps, 0, '段间大空档是重启停机，不计拍间缺口');
+});
+
+test('seq/aggregate: 真机 wall clock 重启（collectedAt 单调不回退）——dumpCount 重数 + firstDumpAt 指纹仍分段', () => {
+  const dumps = [
+    makeDump({ ts: 0, collectedAt: 0, samples: 256, dumpCount: 300, firstDumpAt: -300 * MIN }),
+    makeDump({ ts: MIN, collectedAt: MIN, samples: 1, dumpCount: 1, firstDumpAt: MIN }),
+    makeDump({ ts: 2 * MIN, collectedAt: 2 * MIN, samples: 2, dumpCount: 2, firstDumpAt: MIN }),
+  ];
+  const agg = aggregateShadowDumps(dumps);
+  assert.equal(agg.segments.length, 2, 'collectedAt 单调增也必须分段——靠 dumpCount 回退 + firstDumpAt 变化');
+  assert.deepEqual(agg.segments[1], { firstTs: MIN, lastTs: 2 * MIN, dumps: 2, endSamples: 2 });
+  assert.equal(agg.validSamples, 256, 'max 口径不受分段影响');
+  assert.equal(agg.continuity.gaps, 0, '段间空档不计缺口');
+});
+
+test('seq/judge: peakWindows 逐拍累计边界——恰 20 拍达标 / 19 拍不达（样本同时压线 256≥200）', () => {
+  const build = (n) => {
+    const dumps = [];
+    for (let i = 0; i < 25; i++) {
+      dumps.push(makeDump({ ts: i * MIN, collectedAt: i * MIN, samples: 256, dumpCount: i + 1, firstDumpAt: 0, peak: i < n }));
+    }
+    return dumps;
+  };
+  const ok = judgeShadowSequence(aggregateShadowDumps(build(20)));
+  assert.equal(ok.peakWindows, 20);
+  assert.equal(ok.pass, true, '恰 20 拍压线达标（≥ 语义）');
+  assert.ok(ok.detail.includes('高峰拍 20/20'));
+  const bad = judgeShadowSequence(aggregateShadowDumps(build(19)));
+  assert.equal(bad.peakWindows, 19);
+  assert.equal(bad.pass, false, '19 拍差一拍不达');
+  assert.ok(bad.detail.includes('缺高峰拍（19<20）'));
+});
+
+test('seq/aggregate: validSamples 取序列 max——后段饱和 256、前段小值', () => {
+  const dumps = [
+    makeDump({ ts: 0, collectedAt: 0, samples: 30, dumpCount: 1, firstDumpAt: 0 }),
+    makeDump({ ts: MIN, collectedAt: MIN, samples: 90, dumpCount: 2, firstDumpAt: 0 }),
+    makeDump({ ts: 10 * MIN, collectedAt: 10 * MIN, samples: 1, dumpCount: 1, firstDumpAt: 10 * MIN }),
+    makeDump({ ts: 11 * MIN, collectedAt: 11 * MIN, samples: 256, dumpCount: 2, firstDumpAt: 10 * MIN }),
+  ];
+  const agg = aggregateShadowDumps(dumps);
+  assert.equal(agg.segments.length, 2);
+  assert.equal(agg.validSamples, 256, 'max 口径：后段饱和 256 胜出（跨重启由分段补证）');
+  assert.equal(judgeShadowSequence(agg).validSamples, 256);
+});
+
+test('seq/aggregate: 乱序输入稳定排序后处理——与升序输入全等；纯函数不修改输入', () => {
+  const ordered = [
+    makeDump({ ts: 0, collectedAt: 0, samples: 10, dumpCount: 1, firstDumpAt: 0 }),
+    makeDump({ ts: MIN, collectedAt: MIN, samples: 20, dumpCount: 2, firstDumpAt: 0 }),
+    makeDump({ ts: 2 * MIN, collectedAt: 2 * MIN, samples: 30, dumpCount: 3, firstDumpAt: 0 }),
+  ];
+  const shuffled = [ordered[2], ordered[0], ordered[1]];
+  const before = JSON.stringify(shuffled);
+  assert.deepEqual(aggregateShadowDumps(shuffled), aggregateShadowDumps(ordered), '乱序与升序结果全等');
+  assert.equal(JSON.stringify(shuffled), before, '输入未被修改');
+});
+
+test('seq/aggregate: 完全同拍重复条目折叠一拍（快照器双采防御，防判据虚增）', () => {
+  const d = makeDump({ ts: MIN, collectedAt: MIN, samples: 256, peak: true, dumpCount: 2, firstDumpAt: 0 });
+  const agg = aggregateShadowDumps([makeDump({ ts: 0, dumpCount: 1, firstDumpAt: 0 }), d, { ...d }]);
+  assert.equal(agg.dumps, 2, '同 (ts,dumpCount,profileCollectedAt,firstDumpAt) 四元组只计一拍');
+  assert.equal(agg.peakWindows, 1, '高峰拍不因重复条目虚增');
+});
+
+test('seq/aggregate: gap 阈值边界——恰 3×interval 不计、超 1ms 即计', () => {
+  const beats = (lastTs) => [
+    makeDump({ ts: 0, dumpCount: 1, firstDumpAt: 0 }),
+    makeDump({ ts: MIN, dumpCount: 2, firstDumpAt: 0 }),
+    makeDump({ ts: 2 * MIN, dumpCount: 3, firstDumpAt: 0 }),
+    makeDump({ ts: lastTs, dumpCount: 4, firstDumpAt: 0 }),
+  ];
+  const exact = aggregateShadowDumps(beats(5 * MIN)); // 末间隔恰 180000 = 3×60000
+  assert.equal(exact.continuity.gaps, 0, '恰 =3×interval 不算缺口（> 严格）');
+  const over = aggregateShadowDumps(beats(5 * MIN + 1)); // 180001
+  assert.equal(over.continuity.gaps, 1);
+  assert.equal(over.continuity.longestGapMs, 3 * MIN + 1);
+});
+
+test('seq/judge: gap 存在不否决——两条样本判据达标即 pass，缺口只报告', () => {
+  const JUMP = 3 * MIN + 180001; // 第 3→4 拍间隔 = JUMP−2×MIN = 240001ms，超阈缺口
+  const beats = [];
+  for (let i = 0; i < 22; i++) {
+    const ts = i <= 2 ? i * MIN : JUMP + (i - 3) * MIN;
+    beats.push(makeDump({ ts, collectedAt: ts, samples: 256, peak: true, dumpCount: i + 1, firstDumpAt: 0 }));
+  }
+  const agg = aggregateShadowDumps(beats);
+  assert.equal(agg.dumps, 22);
+  assert.equal(agg.continuity.gaps, 1);
+  assert.equal(agg.continuity.longestGapMs, 4 * MIN + 1);
+  const j = judgeShadowSequence(agg);
+  assert.equal(j.pass, true, '样本/高峰拍双达标即 pass——缺口不参与判定');
+  assert.ok(j.detail.includes('gap 1 处'), '缺口如实出现在明细');
+  assert.ok(j.detail.includes('判据达标'), '达标语义不被缺口改写');
+});
+
+test('seq: 空序列聚合全零、判据不达标；单拍序列一段一拍', () => {
+  const empty = aggregateShadowDumps([]);
+  assert.deepEqual(empty, { dumps: 0, validSamples: 0, peakWindows: 0, segments: [], continuity: { gaps: 0, longestGapMs: 0 } });
+  const jEmpty = judgeShadowSequence(empty);
+  assert.equal(jEmpty.pass, false);
+  assert.ok(jEmpty.detail.length > 0 && jEmpty.detail.includes('缺'), '空序列如实指认缺口');
+  const one = aggregateShadowDumps([makeDump({ ts: 5, collectedAt: 5, samples: 7, peak: true })]);
+  assert.deepEqual(one.segments, [{ firstTs: 5, lastTs: 5, dumps: 1, endSamples: 7 }]);
+  assert.equal(one.validSamples, 7);
+  assert.equal(one.peakWindows, 1);
+  assert.equal(one.continuity.gaps, 0);
+});
+
+test('seq/aggregate: 形状不符条目防御跳过（宁缺不错），不毒化聚合', () => {
+  const agg = aggregateShadowDumps([
+    null,
+    { kind: 'agentos-shadow-profile' },
+    makeDump({ ts: 0, collectedAt: 0, samples: 256, peak: true, dumpCount: 1, firstDumpAt: 0 }),
+  ]);
+  assert.equal(agg.dumps, 1);
+  assert.equal(agg.validSamples, 256);
+  assert.equal(agg.peakWindows, 1);
+});
+
+test('seq/aggregate: intervalMs 注入——gap 阈值随注入间隔缩放；非法值回退缺省 60000', () => {
+  assert.equal(SHADOW_DUMP_INTERVAL_MS, 60_000);
+  const beats = [
+    makeDump({ ts: 0, dumpCount: 1, firstDumpAt: 0 }),
+    makeDump({ ts: 7000, dumpCount: 2, firstDumpAt: 0 }),
+  ];
+  const tight = aggregateShadowDumps(beats, { intervalMs: 1000 });
+  assert.equal(tight.continuity.gaps, 1, '7000 > 3×1000 记缺口');
+  assert.equal(tight.continuity.longestGapMs, 7000);
+  assert.equal(aggregateShadowDumps(beats).continuity.gaps, 0, '缺省 60000：7000 不算缺口');
+  assert.equal(aggregateShadowDumps(beats, { intervalMs: Number.NaN }).continuity.gaps, 0, '非法回退缺省');
+});
+
+test('seq/judge: detail 中文非空、含两判据数值与分段/gap；结果 JSON 可序列化；阈值可注入', () => {
+  const agg = aggregateShadowDumps([
+    makeDump({ ts: 0, collectedAt: 0, samples: 256, peak: true, dumpCount: 1, firstDumpAt: 0 }),
+    makeDump({ ts: 10 * MIN, collectedAt: 10 * MIN, samples: 30, dumpCount: 1, firstDumpAt: 10 * MIN }),
+  ]);
+  const j = judgeShadowSequence(agg);
+  assert.equal(j.segments, 2);
+  assert.equal(j.validSamples, 256);
+  assert.equal(j.peakWindows, 1);
+  assert.ok(j.detail.includes('256/200'), '样本判据数值在场');
+  assert.ok(j.detail.includes('1/20'), '高峰拍判据数值在场');
+  assert.ok(j.detail.includes('2 段'), '分段数在场');
+  assert.ok(j.detail.length >= 20 && /[\u4e00-\u9fff]/.test(j.detail), '中文非空');
+  assert.deepEqual(JSON.parse(JSON.stringify(j)), j, 'JSON 可序列化无损');
+  assert.equal(judgeShadowSequence(agg, { minValidSamples: 0, minFanout4Windows: 0 }).pass, true, '0 阈值恒达标');
+});
+
+test('seq/read: 坏 JSON/形状不符跳过并逐个记 warning（fail-open 不抛）、好文件按传入序返回', () => {
+  const good = makeDump({ ts: 123, collectedAt: 123, samples: 5 });
+  const files = {
+    '/d/a.json': JSON.stringify(good),
+    '/d/bad.json': '{not json',
+    '/d/wrong.json': JSON.stringify({ kind: 'other', version: 1 }),
+    '/d/empty.json': '',
+  };
+  const io = {
+    readFileSync: (p) => {
+      const v = files[p];
+      if (v === undefined) throw new Error(`ENOENT: ${p}`);
+      return v;
+    },
+  };
+  const warnings = [];
+  const out = readShadowDumpSequence(
+    ['/d/a.json', '/d/bad.json', '/d/wrong.json', '/d/missing.json', '/d/empty.json'],
+    io,
+    (p, why) => warnings.push([p, why]),
+  );
+  assert.equal(out.length, 1, '只有好文件入列');
+  assert.equal(out[0].ts, 123);
+  assert.deepEqual(
+    warnings.map((w) => w[0]),
+    ['/d/bad.json', '/d/wrong.json', '/d/missing.json', '/d/empty.json'],
+    '按传入序逐个记 warning（解析失败/形状不符/io 异常三类）',
+  );
+  assert.ok(warnings.every((w) => typeof w[1] === 'string' && w[1].length > 0), '每条 warning 带原因');
+  assert.deepEqual(readShadowDumpSequence([], io), [], '空输入返回空序列');
 });
