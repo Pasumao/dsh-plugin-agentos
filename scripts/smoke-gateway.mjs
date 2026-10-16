@@ -157,7 +157,12 @@ try {
   section('C：恒 429 → 吸收 2 次后透传')
   {
     const mock = await makeMock({})
-    const { gw } = await makeGateway(mock)
+    // §19 三态协调（v0.9.0）：吸收预算耗尽后改按重入队水位裁决——需「重入队即满
+    // 水位」才能落到透传档 → gateway.queueMax=1（p2b-notes §3 拍板；TS 配置面键
+    // gateway.queueMax，缺省 64 行为不变）。既有断言形态不变。
+    const { gw } = await makeGateway(mock, {
+      gateway: { concurrency: 2, admissionTimeoutMs: 60000, deadlineMs: 600000, queueMax: 1 },
+    })
     cleanup.push(() => mock.server.close(), () => gw.close())
     mock.st.always429 = true
     const r = await postChat(gw.port)
@@ -165,7 +170,8 @@ try {
     check('C2 Retry-After 在场', typeof r.headers.get('retry-after') === 'string', `ra=${r.headers.get('retry-after')}`)
     const ms = await mockStats(mock)
     // 0.2.2 起 forwardWithRetry 对 429 立即返回（§5.13），上游实收 =
-    // 1 次原始 + 2 轮吸收重排队 = 3；透传时机由 C1/C2 保证。
+    // 1 次原始 + 2 轮吸收重排队 = 3；第 3 次 429 时预算耗尽 + 水位 (0+1)/1 满格
+    // → 透传（§19 passthrough）。透传时机由 C1/C2 保证。
     check('C3 吸收循环确有重触达上游（≥3 次）', ms.total >= 3, `total=${ms.total}`)
     check('C4 透传 429 未伪造网关码头', r.headers.get('x-agentos-mode') === null && r.headers.get('x-agentos-error') === null)
   }

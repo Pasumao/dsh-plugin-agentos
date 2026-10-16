@@ -40,6 +40,15 @@ section('normalizeConfig 默认值（§14）')
   assert.equal(cfg.gateway.drainMs, 30000)
   assert.equal(cfg.gateway.queueDeadlineMode, 'fixed', '§30-P2 恢复键：缺省 fixed = P1 现状行为')
   assert.equal(cfg.gateway.reserveSlotForHigh, false, '§18 恢复键：缺省 false 行为中性')
+  // §19 三态协调（v0.9.0）新键（并入本项机检，保持 15 项结构）：
+  assert.equal(cfg.gateway.queueFullRatio, 0.9, '§19 park 水位门：缺省 0.9')
+  assert.equal(cfg.gateway.queueMax, 64, '§19 排队上限：缺省 64 = v0.9.0 前硬编码值（行为零变化）')
+  assert.equal(
+    normalizeConfig({ gateway: { queueFullRatio: 1.5, queueMax: 0 } }).gateway.queueFullRatio,
+    0.9, '非法 queueFullRatio 归一层宽松回缺省（热切层才逐条拒绝）',
+  )
+  assert.equal(normalizeConfig({ gateway: { queueFullRatio: 1.5, queueMax: 0 } }).gateway.queueMax, 64, 'queueMax <1 回缺省')
+  assert.equal(normalizeConfig({ gateway: { queueFullRatio: 0.5, queueMax: 1 } }).gateway.queueMax, 1, '合法收紧值原样保留')
   ok('port/网关七项默认值')
 
   assert.equal(cfg.retry.gate1MaxAttempts, 2)
@@ -126,9 +135,14 @@ section('identityOf 三档')
     try {
       assert.equal(s.adminConfigSnapshot().queueDeadlineMode, 'adaptive', '配置初值进核')
       assert.equal(s.adminConfigSnapshot().reserveSlotForHigh, true)
+      assert.equal(s.adminConfigSnapshot().queueFullRatio, 0.9, '§19 水位门配置初值进核（构造 opts 缺省）')
       const appliers = new Map()
       s.registerAdminAppliers(appliers)
-      assert.deepEqual([...appliers.keys()].sort(), ['queueDeadlineMode', 'reserveSlotForHigh', 'rpm'], '§29.4-16 键白名单三件')
+      assert.deepEqual(
+        [...appliers.keys()].sort(),
+        ['queueDeadlineMode', 'queueFullRatio', 'reserveSlotForHigh', 'rpm'],
+        '§29.4-16 键白名单（v0.9.0 起 +queueFullRatio 共四件）',
+      )
       appliers.get('queueDeadlineMode')('fixed')
       assert.equal(s.adminConfigSnapshot().queueDeadlineMode, 'fixed', '热切回 fixed 生效')
       appliers.get('queueDeadlineMode')('adaptive')
@@ -136,10 +150,22 @@ section('identityOf 三档')
       assert.equal(s.adminConfigSnapshot().reserveSlotForHigh, false, '预留位热切生效')
       appliers.get('rpm')(600)
       assert.equal(s.statsSnapshot().upstreams['selfcheck-u'].bucket.rate, 10, 'rpm 热切直达桶（rate=rpm/60，与构造期同式）')
+      appliers.get('queueFullRatio')(0.5)
+      assert.equal(s.adminConfigSnapshot().queueFullRatio, 0.5, '§19 水位门热切生效')
       assert.throws(() => appliers.get('queueDeadlineMode')('bogus'), /fixed/)
       assert.throws(() => appliers.get('rpm')(-1))
       assert.throws(() => appliers.get('rpm')('600'))
       assert.throws(() => appliers.get('reserveSlotForHigh')('yes'))
+      assert.throws(() => appliers.get('queueFullRatio')(0), /\(0,1\]/, '§19 水位门 0 拒绝')
+      assert.throws(() => appliers.get('queueFullRatio')(1.5), /\(0,1\]/, '§19 水位门 >1 拒绝')
+      assert.throws(() => appliers.get('queueFullRatio')('0.5'), /\(0,1\]/, '§19 水位门非数值拒绝')
+      assert.equal(s.adminConfigSnapshot().queueFullRatio, 0.5, '非法值不误改现值')
+      // §19 三态 429 计数快照形状（缺省全 0，常驻挂载）
+      const snapStats = s.statsSnapshot().upstreams['selfcheck-u'].stats
+      assert.deepEqual(snapStats, { admitted: 0, completed: 0, rejected: 0, absorbed429: 0, parked429: 0, passthrough429: 0 }, 'stats 三态 429 计数常驻')
+      assert.equal(typeof s.circuitRemainingMs('selfcheck-u'), 'number', 'circuitRemainingMs 只读 accessor 在场（closed 态 0）')
+      assert.equal(s.circuitRemainingMs('selfcheck-u'), 0)
+      assert.equal(s.circuitRemainingMs('ghost'), 0, '未注册 upstream 返回 0')
       const disp = s.identityDispatchSnapshot()
       assert.deepEqual(Object.keys(disp).sort(), ['entries', 'total', 'truncated'], 'identityDispatch 形状')
       assert.equal(disp.total, 0)
@@ -148,7 +174,7 @@ section('identityOf 三档')
     } finally {
       s.dispose()
     }
-    ok('身份函数确定性 + 档位区分 + §30-P2 恢复件（两键进核/三 applier 热切/拒非法）')
+    ok('身份函数确定性 + 档位区分 + §30-P2 恢复件 + §19 三态协调件（键进核/四 applier 热切/拒非法）')
   }
 }
 
