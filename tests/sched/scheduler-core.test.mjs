@@ -22,7 +22,7 @@
  *   18 queueDeadlineMode 热切即时生效（fixed 中途切 adaptive；已豁免不回溯）  §29.4-16
  *   19 rpm 热切直达桶（rate=rpm/60 与构造期同式）+ per-upstream 覆盖跳过      §29.4-16/§14
  *   20 热切非法值逐条 throw（路由逐条拒绝 207 收敛）            §29.4-16
- *   21 缺省 adminConfigSnapshot={fixed,false} + identityDispatch 常驻空表      缺省行为零变化
+ *   21 缺省 adminConfigSnapshot={fixed,false,0.9} + identityDispatch 常驻空表      缺省行为零变化
  *   22 reserveSlotForHigh：拦 starve 强推 batch（busy≥sem−1 且 high 在等）     §18
  *   23 reserveSlotForHigh：high 队列空不扣留（batch 强推直达）                 §18 字面语义
  *   24 reserveSlotForHigh：空位充足（busy<sem−1）不拦截                        §18（只扣最后一档）
@@ -34,6 +34,11 @@
  *   30 absorb429 并发域吸收：sem 乘减（500ms 头 / 无头未触底保守并发）          §5.5 归因
  *   31 absorb429 速率域驻留：Retry-After 窗边界前排不转发、边界后恢复放行       §5.5/§19（scheduler 侧）
  *   32 absorb429 clamp：速率地板 1/60000 tokens/ms + 无头触底→速率域            §5.5-F13
+ *  —— §19 三态协调增补（v0.9.0 批次，33-36：notBefore 冷却门直接单测）——
+ *   33 notBefore 门：pump 跳过门内件、其它身份不被队首悬挂、门开按原序恢复      §19/§5.2
+ *   34 notBefore 门：parked 不吃 starve 强推、计数不被门内件扰动                §19/§5.2
+ *   35 notBefore 门：deadline/T1 照常兜底（门内件到点照杀 ADMISSION_TIMEOUT）   §19/§5.2
+ *   36 absorb429 三态判定：预算/水位/shadow 直通/park clamp/surfaced 熔断窗     §19/p2b §3
  *
  * 跑法：npm run build && node --test tests/sched/（或 npm run test:node 全量）。
  * 时钟全注入（opts.now）、队列全内存、零网络零真进程；250ms 真实 interval 与手动
@@ -67,6 +72,8 @@ function makeSched(ck, opts = {}) {
     ...(opts.perUpstreamRpm !== undefined ? { perUpstreamRpm: opts.perUpstreamRpm } : {}),
     ...(opts.queueDeadlineMode !== undefined ? { queueDeadlineMode: opts.queueDeadlineMode } : {}),
     ...(opts.reserveSlotForHigh !== undefined ? { reserveSlotForHigh: opts.reserveSlotForHigh } : {}),
+    ...(opts.queueFullRatio !== undefined ? { queueFullRatio: opts.queueFullRatio } : {}),
+    ...(opts.queueMax !== undefined ? { queueMax: opts.queueMax } : {}),
     aimd: QUIET_AIMD,
     now: ck.now,
   });
@@ -529,11 +536,12 @@ test('热切非法值逐条 throw（rpm 非正数/非数值、queueDeadlineMode 
   } finally { s.dispose(); }
 });
 
-test('缺省构造：adminConfigSnapshot = {fixed,false}，statsSnapshot 顶层 identityDispatch 常驻空表', () => {
+test('缺省构造：adminConfigSnapshot = {fixed,false,0.9}，statsSnapshot 顶层 identityDispatch 常驻空表', () => {
   const ck = makeClock();
   const s = makeSched(ck, { concurrency: 1 });
   try {
-    assert.deepEqual(s.adminConfigSnapshot(), { queueDeadlineMode: 'fixed', reserveSlotForHigh: false });
+    // §19（v0.9.0）：queueFullRatio 第三键进快照（缺省 0.9 = park 水位门缺省值）。
+    assert.deepEqual(s.adminConfigSnapshot(), { queueDeadlineMode: 'fixed', reserveSlotForHigh: false, queueFullRatio: 0.9 });
     const snap = s.statsSnapshot();
     assert.ok(snap.identityDispatch, 'identityDispatch 常驻（可选字段，空表形态）');
     assert.equal(snap.identityDispatch.total, 0);
@@ -782,5 +790,186 @@ test('absorb429 clamp：连续速率域罚被地板钳住（rate=rpm/60 ×0.5^k 
     s.absorb429('u1', null, { bucketBottomed: true }); // 无头 + 触底 → 速率域（不动 sem）
     assert.equal(s.statsSnapshot().upstreams.u1.aimd.current, semBefore, '速率域不乘减 sem');
     assert.ok(s.statsSnapshot().upstreams.u1.aimd.attributions >= 31, '归因决策全量留痕');
+  } finally { s.dispose(); }
+});
+
+// ---------- 33-35 §19 park 冷却门（notBefore）直接单测（v0.9.0 三态协调） ----------
+//
+// 语义锁定（p2b-notes §3 + rt3-notes §3）：门只推迟放行——不占资源、不队首悬挂
+// 其它身份（子队列队首门，popDrr 跳过门内子队列）、同身份不乱序、starve 强推与
+// dispatchesSinceBatch 采样不被门内件扰动、deadline/T1 watchdog 照常兜底真死。
+
+test('notBefore 门：pump 跳过门内件、其它身份不被队首悬挂、门开按原序恢复（同身份 FCFS 不乱序）', async () => {
+  const ck = makeClock();
+  const s = makeSched(ck, { concurrency: 1 });
+  try {
+    const blocker = tracked(s.acquire('u1', { identity: 'hdr:block', priority: 'normal', enqueueTs: ck.now() }));
+    await blocker;
+    // 同身份两件带门：P1 先到但门更晚（+7000），P2 后到门更早（+5000）
+    const pP1 = tracked(s.acquire('u1', { identity: 'hdr:park', priority: 'normal', enqueueTs: ck.now(), notBefore: ck.now() + 7000 }));
+    const pP2 = tracked(s.acquire('u1', { identity: 'hdr:park', priority: 'normal', enqueueTs: ck.now(), notBefore: ck.now() + 5000 }));
+    const flag1 = settledFlag(pP1);
+    const flag2 = settledFlag(pP2);
+    // 还掉 blocker（busy 0 < 1 有空位）：门内件仍不放行、不占资源
+    s.release('u1', 'ok', { identity: 'hdr:block' });
+    await flush();
+    assert.equal(flag1.settled, false, '门内件不放行（P1）');
+    assert.equal(flag2.settled, false, '门内件不放行（P2）');
+    // 其它身份不被队首悬挂：N 正常放行
+    const order = [];
+    await s.acquire('u1', { identity: 'hdr:next', priority: 'normal', enqueueTs: ck.now() }).then(() => order.push('N'));
+    s.release('u1', 'ok', { identity: 'hdr:next' });
+    ck.advance(5001); // P2 门开（+5000），但队首 P1（+7000）仍门内
+    s.onTick();
+    await flush();
+    assert.equal(flag2.settled, false, '队首门语义：P2 不越过门内的 P1（同身份 FCFS 原序）');
+    ck.advance(2000); // P1 门开（+7000）
+    s.onTick();
+    await pP1;
+    order.push('P1');
+    s.release('u1', 'ok', { identity: 'hdr:park' });
+    await pP2;
+    order.push('P2');
+    assert.deepEqual(order, ['N', 'P1', 'P2'], '门开按原序恢复（P1→P2），其它身份先放行');
+  } finally { s.dispose(); }
+});
+
+test('notBefore 门：parked batch 不吃 starve 强推、不挡其它身份，门开后强推兑现', async () => {
+  const ck = makeClock();
+  const s = makeSched(ck, { concurrency: 1 });
+  try {
+    await armStarve(s, ck); // dispatchesSinceBatch = 8 = starveN（强推已武装）
+    const pB = tracked(s.acquire('u1', { identity: 'hdr:bt', priority: 'batch', enqueueTs: ck.now(), notBefore: ck.now() + 5000 }));
+    await flush();
+    assert.equal(settledFlag(pB).settled, false, '门内 batch 不放行');
+    assert.equal(s.identityDispatchSnapshot().entries['batch|hdr|hdr:bt']?.queued, 1, '门内件在队');
+    assert.equal(s.identityDispatchSnapshot().entries['batch|hdr|hdr:bt']?.dispatched, 0, 'starve 强推不被门内件消费（未被放行）');
+    // 门内件不挡其它身份：normal N 正常放行（强推被跳过、计数未被清零）
+    await s.acquire('u1', { identity: 'hdr:n1', priority: 'normal', enqueueTs: ck.now() });
+    s.release('u1', 'ok', { identity: 'hdr:n1' });
+    assert.equal(s.identityDispatchSnapshot().entries['normal|hdr|hdr:n1'].dispatched, 1, 'N 未被 parked batch 悬挂');
+    ck.advance(5001); // 门开 → onTick 兜底唤醒 pump → starve 强推此刻兑现
+    s.onTick();
+    await pB;
+    s.release('u1', 'ok', { identity: 'hdr:bt' });
+    assert.equal(s.identityDispatchSnapshot().entries['batch|hdr|hdr:bt'].dispatched, 1, '门开后 batch 放行');
+  } finally { s.dispose(); }
+});
+
+test('notBefore 门：deadline/T1 照常兜底——门未开仍被杀（QUEUE_TIMEOUT 豁免一次后杀 / T1 硬顶 ADMISSION_TIMEOUT）', async () => {
+  // (a) deadline 到点：队首+满载豁免一次 +1000 后 QUEUE_TIMEOUT（门 60s 远未到）
+  {
+    const ck = makeClock();
+    const s = makeSched(ck, { concurrency: 1, admissionTimeoutMs: 10_000, deadlineMs: 600_000 });
+    try {
+      const blocker = tracked(s.acquire('u1', { identity: 'hdr:block', priority: 'normal', enqueueTs: ck.now() }));
+      await blocker;
+      const pP = tracked(s.acquire('u1', { identity: 'hdr:p', priority: 'normal', enqueueTs: ck.now(), notBefore: ck.now() + 60_000 }));
+      ck.advance(10_001);
+      s.onTick();
+      assert.equal(settledFlag(pP).settled, false, '豁免窗内不杀（门不改变豁免语义）');
+      ck.advance(1_001);
+      s.onTick();
+      await assert.rejects(pP, (e) => e.code === 'QUEUE_TIMEOUT' && e.context.waitedMs === 11_002, '门未开（60s）仍被 deadline 杀');
+    } finally { s.dispose(); }
+  }
+  // (b) T1 硬顶先于门到期：真死由 ADMISSION_TIMEOUT 收（门不豁免 T1）
+  {
+    const ck = makeClock();
+    const s = makeSched(ck, { concurrency: 1, admissionTimeoutMs: 10_000, deadlineMs: 20_000 });
+    try {
+      const blocker = tracked(s.acquire('u1', { identity: 'hdr:block', priority: 'normal', enqueueTs: ck.now() }));
+      await blocker;
+      const pP = tracked(s.acquire('u1', { identity: 'hdr:p', priority: 'normal', enqueueTs: ck.now(), notBefore: ck.now() + 60_000 }));
+      ck.advance(20_002);
+      s.onTick();
+      await assert.rejects(pP, (e) => e.code === 'ADMISSION_TIMEOUT' && e.context.waitedMs === 20_002, 'T1 硬顶先于门到期：真死照收');
+    } finally { s.dispose(); }
+  }
+});
+
+// ---------- 36-38 absorb429 三态裁决（§19/p2b-notes §3，v0.9.0 重写版） ----------
+
+test('absorb429 三态①absorb：预算内（attemptsUsed<absorbMax）即吸收；hint 缺省兼容旧两参数调用；domain 随归因上交', () => {
+  const ck = makeClock();
+  const s = makeSched(ck, { concurrency: 4 });
+  try {
+    const d1 = s.absorb429('u1', 500, { attemptsUsed: 0, absorbMax: 2 });
+    assert.deepEqual(
+      { action: d1.action, parkMs: d1.parkMs, surfaced: d1.surfacedRetryAfterMs, domain: d1.domain },
+      { action: 'absorb', parkMs: null, surfaced: null, domain: 'concurrency' },
+      '预算内 → absorb（500ms 头 ≤1500ms 阈 → 并发域归因）',
+    );
+    const d2 = s.absorb429('u1', 60_000); // 缺省 hint：attemptsUsed=0 < ∞ → 吸收（tests 30-32 旧调用形态兼容）
+    assert.equal(d2.action, 'absorb');
+    assert.equal(d2.domain, 'rate', '分钟级头 → 速率域归因（域随决策上交，gateway 事件消费）');
+    const ghost = s.absorb429('ghost', 500);
+    assert.equal(ghost.action, 'absorb', '未注册 upstream 沿用旧契约：静默忽略并回 absorb');
+  } finally { s.dispose(); }
+});
+
+test('absorb429 三态②park：预算耗尽且水位 (queueLen+1)/queueMax<queueFullRatio → park，clamp [500,30000]；shadow 永不 park；水位门热切改判', () => {
+  const ck = makeClock();
+  const s = makeSched(ck, { concurrency: 1, queueMax: 10 }); // 空队水位 = (0+1)/10 = 0.1
+  try {
+    const budget = { attemptsUsed: 2, absorbMax: 2 }; // 预算恰耗尽
+    const dCeil = s.absorb429('u1', 60_000, budget);
+    assert.equal(dCeil.action, 'park');
+    assert.equal(dCeil.parkMs, 30_000, '超长头 clamp 上限 30s');
+    assert.equal(dCeil.surfacedRetryAfterMs, 30_000, 'park 档 surfaced = parkMs');
+    const dPass = s.absorb429('u1', 1000, budget);
+    assert.deepEqual({ action: dPass.action, parkMs: dPass.parkMs }, { action: 'park', parkMs: 1000 }, '窗内头原样');
+    const dFloor = s.absorb429('u1', 100, budget);
+    assert.equal(dFloor.parkMs, 500, '过短头 clamp 地板 500ms');
+    const dNone = s.absorb429('u1', null, budget);
+    assert.equal(dNone.parkMs, 500, '无头取 500ms 地板（防热循环）');
+    // 水位门热切：0.1 ≥ 0.05 → 改判 passthrough（同时锁定分母 = 本 scheduler 的 queueMax=10）
+    const appliers = new Map();
+    s.registerAdminAppliers(appliers);
+    appliers.get('queueFullRatio')(0.05);
+    const dHot = s.absorb429('u1', 1000, budget);
+    assert.equal(dHot.action, 'passthrough', '热切后 0.1 ≥ 0.05 → 水位判满 → 透传');
+    assert.throws(() => appliers.get('queueFullRatio')(1.5), /\(0,1\]/, '非法值逐条拒绝');
+    assert.equal(s.adminConfigSnapshot().queueFullRatio, 0.05);
+  } finally { s.dispose(); }
+
+  // shadow（A2 纯代理）：预算耗尽直接透传、永不 park（两态行为与 v0.9.0 前一致）
+  const ck2 = makeClock();
+  const sh = makeSched(ck2, { concurrency: 1, mode: 'shadow' });
+  try {
+    const d = sh.absorb429('u1', 60_000, { attemptsUsed: 2, absorbMax: 2 });
+    assert.equal(d.action, 'passthrough', 'shadow 队列无界、排队消化前提不成立 → 不 park（显式拍板，rt3-notes §2）');
+  } finally { sh.dispose(); }
+});
+
+test('absorb429 三态③passthrough：surfaced = max(上游头, 熔断开闸剩余冷却)；两者皆缺 → null；三态计数快照在场', async () => {
+  const ck = makeClock();
+  const s = makeSched(ck, { concurrency: 4, queueMax: 1 }); // 空队水位 (0+1)/1 = 1 ≥ 0.9 → 预算耗尽即透传
+  try {
+    // 熔断未开：surfaced = 上游头；两者皆缺 → null（不带头，与既有透传形态一致）
+    const d1 = s.absorb429('u1', 2000, { attemptsUsed: 9, absorbMax: 2 });
+    assert.equal(d1.action, 'passthrough');
+    assert.equal(d1.surfacedRetryAfterMs, 2000, 'closed 态熔断剩余 0 → surfaced = 上游头');
+    const d2 = s.absorb429('u1', null, { attemptsUsed: 9, absorbMax: 2 });
+    assert.equal(d2.surfacedRetryAfterMs, null, '无头 + closed → null（不带响应头）');
+    // 驱动熔断开闸（5 次 upstream-5xx 终态 ≥ minSamplesToOpen 5 → failRate 1.0 > 0.5）
+    for (let i = 0; i < 5; i++) {
+      const id = `hdr:f${i}`;
+      await s.acquire('u1', { identity: id, priority: 'normal', enqueueTs: ck.now() });
+      s.release('u1', 'upstream-5xx', { identity: id });
+    }
+    assert.equal(s.circuitRemainingMs('u1'), 30_000, '开闸剩余 = openMs（closed/half-open 恒 0 的对照面）');
+    const d3 = s.absorb429('u1', null, { attemptsUsed: 9, absorbMax: 2 });
+    assert.equal(d3.surfacedRetryAfterMs, 30_000, 'surfaced ≥ 熔断剩余冷却（无头时由熔断窗供数，§19）');
+    assert.ok(d3.surfacedRetryAfterMs >= s.circuitRemainingMs('u1'));
+    const d4 = s.absorb429('u1', 45_000, { attemptsUsed: 9, absorbMax: 2 });
+    assert.equal(d4.surfacedRetryAfterMs, 45_000, 'max 语义：上游头更大时胜出');
+    // 三态计数快照（本 test 内 absorb 0 / park 0 / passthrough 4）
+    const st = s.statsSnapshot().upstreams.u1.stats;
+    assert.deepEqual(
+      { a: st.absorbed429, p: st.parked429, t: st.passthrough429 },
+      { a: 0, p: 0, t: 4 },
+      '三态计数：absorbed 只在 absorb、parked 只在 park、passthrough 只在 passthrough',
+    );
   } finally { s.dispose(); }
 });
