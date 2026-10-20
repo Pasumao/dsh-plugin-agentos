@@ -125,6 +125,44 @@ function fetchJson(port: number, path: string, token?: string, timeoutMs = 1500)
   })
 }
 
+// ---------- loop-lag 单项核对（sentinel 哨兵用，v0.10.0 换数据源） ----------
+
+/** loop-lag E8 阈值（health self.p95 上限，ms）——哨兵口径原样保留（本批只换数据源不换阈值）。 */
+export const LOOP_LAG_P95_MAX_MS = 250
+
+/**
+ * loop-lag 单项核对工厂（v0.10.0 审计欠账销账：旧实现读不存在的 `/scheduler/self`
+ * 恒 null → 恒报「loop lag unknown」→ E8 阈值告警永不出）。改读 health 端点
+ * （HEALTH_PATH，无需 token——壳层 gatewayHealth 项同款先例）：health 响应的
+ * `self` 字段 = SelfHealth snapshot（`p50/p95/p99` 直通，gateway.ts health 路由
+ * 既有形状）。语义：
+ *   - 网关缺席（portOf → null）→ ok（'gateway absent'，维持原口径）；
+ *   - 取到 p95 数 → 与 E8 阈值比对（超阈 ok:false「建议 standalone」）；
+ *   - 取不到（fetch 失败 / self 缺失 / p95 非有限数）→ **无法判定不误报**
+ *     （ok:true + unknown detail——沿用 instance-count 探活失败同款纪律）。
+ * fetch 注入 seam 供单测假件零网络；生产缺省壳层 fetchJson。
+ */
+export function createLoopLagCheck(deps: {
+  /** 取当前网关端口；null = 网关缺席（降级态）。 */
+  portOf: () => number | null
+  /** health JSON 拉取（缺省壳层 fetchJson；单测注入假件）。 */
+  fetch?: (port: number, path: string) => Promise<Record<string, unknown> | null>
+}): () => Promise<{ ok: boolean; detail: string }> {
+  const fetchJsonLike = deps.fetch ?? ((port: number, path: string) => fetchJson(port, path))
+  return async (): Promise<{ ok: boolean; detail: string }> => {
+    const port = deps.portOf()
+    if (port === null) return { ok: true, detail: 'gateway absent' }
+    const h = await fetchJsonLike(port, HEALTH_PATH)
+    const lag = (h?.['self'] as Record<string, unknown> | undefined)?.['p95']
+    if (typeof lag !== 'number' || !Number.isFinite(lag)) {
+      return { ok: true, detail: 'loop lag unknown (health self.p95 unavailable)' }
+    }
+    return lag <= LOOP_LAG_P95_MAX_MS
+      ? { ok: true, detail: `loop p95 ${lag.toFixed(1)}ms` }
+      : { ok: false, detail: `loop p95 ${lag.toFixed(1)}ms > ${LOOP_LAG_P95_MAX_MS}ms（E8 阈内建议 standalone）` }
+  }
+}
+
 // ---------- 宿主服务结构面（全部可选；ctx.get 探测） ----------
 
 interface ToolsService {
@@ -817,16 +855,7 @@ export function apply(ctx: HostContext, config: unknown): void {
           })
         },
         takeoverMap: async () => ({ ok: true, detail: 'not-taken-over（P3 接管前 provider 直连，无清单可核）' }),
-        loopLag: async () => {
-          const g = gw
-          if (g === null) return { ok: true, detail: 'gateway absent' }
-          const s = await fetchJson(g.port, '/scheduler/self', cfg.adminToken)
-          const lag = (s?.['loop'] as Record<string, unknown> | undefined)?.['p95'] ?? s?.['loopLagP95']
-          if (typeof lag !== 'number') return { ok: true, detail: 'loop lag unknown (self endpoint shape pending)' }
-          return lag <= 250
-            ? { ok: true, detail: `loop p95 ${lag.toFixed(1)}ms` }
-            : { ok: false, detail: `loop p95 ${lag.toFixed(1)}ms > 250ms（E8 阈内建议 standalone）` }
-        },
+        loopLag: createLoopLagCheck({ portOf: () => (gw === null ? null : gw.port) }),
         rssFd: async () => {
           const rss = process.memoryUsage().rss
           const handles = (process as unknown as { _getActiveHandles?: () => unknown[] })._getActiveHandles?.()?.length ?? 0
