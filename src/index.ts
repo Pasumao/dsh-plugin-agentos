@@ -186,7 +186,8 @@ export interface ParsedBudgetLimits {
  *     显式 null → 不限额（合法的显式关，不算 invalid）；≤0/NaN/Infinity/string/
  *     其他类型 → 忽略（=不限）+ 键名进 invalid（'1' 不做字符串数字化——同
  *     parseBudgetEnforce 拍板：配置手滑不该开出闸）；
- *   - weights：非对象（含 null/数组）→ 整组忽略 + 'weights' 进 invalid；逐键仅收
+ *   - weights：缺失/显式 null → 用默认权重（同 limits 的显式关语义，不算 invalid）；
+ *     非对象（含数组）→ 整组忽略 + 'weights' 进 invalid；逐键仅收
  *     DEFAULT_USAGE_WEIGHTS 四键中 number/有限/≥0 者（构造器同款合并语义），非法
  *     值与未知键都以 `weights.<key>` 进 invalid（构造器静默忽略未知键，配置层
  *     响亮忽略防拼写错静默走默认）。
@@ -251,6 +252,78 @@ export interface BudgetGateDeps {
 }
 
 /**
+ * 影子预算告警通道工厂（§29.4-2 影子态，v0.10.0 从 apply 内联闭包提取为导出件
+ * ——注入时钟的日切恢复/闩锁清除可直接单测，接线行为逐位不变）：超限**上升沿**
+ * 恰一次发 BUDGET_WARN 壳层审计 + stderr + bus 'budget':'near-limit'；日切回
+ * allowed 清闩后可再告（同一上升沿语义）；整体 try/catch fail-open（§12.4）。
+ */
+export interface ShadowBudgetCheckDeps {
+  /** 准入判定（壳层传 `budget.check` 的绑定——与 enforce 闸门同一 BudgetManager）。 */
+  budget: Pick<BudgetManager, 'check'>
+  /** 壳层审计（AuditLog 同形；测试用捕获桩）。 */
+  audit: { write(entry: Record<string, unknown>): void }
+  /** 总线出口（壳层传 bus.publish 绑定；测试用捕获桩）。 */
+  publish: (channel: 'budget', type: 'near-limit', data: unknown) => void
+  /** stderr 行出口（测试可静默捕获）。 */
+  log: (line: string) => void
+}
+
+export function createShadowBudgetCheck(deps: ShadowBudgetCheckDeps): (identityKey: string) => void {
+  let warnLatched = false
+  return (identityKey: string): void => {
+    try {
+      const r = deps.budget.check(identityKey)
+      if (r.allowed) {
+        warnLatched = false
+        return
+      }
+      if (warnLatched) return
+      warnLatched = true
+      const data = {
+        reason: r.reason ?? ('day-limit' as const),
+        day: r.day,
+        taskId: r.task.taskId,
+        task: r.task,
+      }
+      try { deps.audit.write({ event: 'BUDGET_WARN', ...data }) } catch { /* 审计失败不阻断（§12.4） */ }
+      deps.log(`budget near-limit (shadow, warn-only §29.4-2): ${JSON.stringify(data)}`)
+      deps.publish('budget', 'near-limit', data)
+    } catch (e: unknown) {
+      deps.log(`budget shadow check failed: ${String((e as Error)?.message ?? e)} (§12.4 fail-open)`)
+    }
+  }
+}
+
+/**
+ * budget 限额 admin 热切注册出口（§29.4-16 + StartedGateway.registerAdminApplier
+ * seam，v0.10.0）：注册 `budget.dayLimitTokens` / `budget.taskLimitTokens` 两键进
+ * /scheduler/admin/config 白名单（注册即入名单，拒绝文案为注册表实时清单）。
+ * 打包成对象与 admissionGateIo 同理由（ESM 导出绑定只读——tests 换间谍核调用；
+ * 生产只调用不重写成员）。`?.` 防 client 模式（无该 seam 静默跳过）。applier 值
+ * 语义：正有限 number → Math.floor 后 setLimits（热切值是运行时语义不回写配置
+ * 文件，seam 注释）；其余一律 throw（网关侧该键 207 rejected、原值不变）。
+ * weights 刻意不进热切：日中改记账口径毁当日台账单位、对账（§29.4-4）失真
+ * ——weights 只重启生效（架构师拍板）。「超预算降 batch」不做：暂停准入单路。
+ */
+export const budgetAdminIo = {
+  /** 注册两键（网关 primary 就绪后一次；与 budgetEnforce 无关恒注册——影子态也要能热调限额）。 */
+  register(g: StartedGateway, budget: Pick<BudgetManager, 'setLimits'>): void {
+    g.registerAdminApplier?.('budget.dayLimitTokens', (v: unknown) => {
+      if (typeof v !== 'number' || !Number.isFinite(v) || v <= 0) {
+        throw new Error('budget.dayLimitTokens must be a positive finite number')
+      }
+      budget.setLimits({ dayLimitTokens: Math.floor(v) })
+    })
+    g.registerAdminApplier?.('budget.taskLimitTokens', (v: unknown) => {
+      if (typeof v !== 'number' || !Number.isFinite(v) || v <= 0) {
+        throw new Error('budget.taskLimitTokens must be a positive finite number')
+      }
+      budget.setLimits({ taskLimitTokens: Math.floor(v) })
+    })
+  },
+}
+
+/**
  * 预算准入闸门工厂（§29.4-2「预算用尽即断流，宁停不超」的壳层执行件）：
  *   - allowed → undefined（放行，AdmissionGate 契约的省写形态）；
  *   - !allowed → { allowed:false, reason, retryAfterMs }，retryAfterMs = 到本地
@@ -298,6 +371,17 @@ export function apply(ctx: HostContext, config: unknown): void {
   // §29.4-2 预算 enforce 开关（缺省 false = 影子只告警不拦截，行为零变化）；
   // on 才向网关注入准入闸门（下文 §29.4-2 小节），off 时 setAdmissionGate 从不被调。
   const budgetEnforce = parseBudgetEnforce(config)
+  // v0.10.0 预算限额进配置：顶层 `budget` 组（与 budgetEnforce 平级；config 是
+  // unknown，取键前 object 防御）。invalid 非空逐键 stderr **响亮忽略不拒启**
+  // （§12.4：预算是保护性功能，配置手滑不限额而非炸插件——同 parseBudgetEnforce
+  // 「宁可不拦、不可误拦」哲学，stderr 兜住「配了限额却没拦」的静默失效）。
+  const budgetRaw = config !== null && typeof config === 'object' && !Array.isArray(config)
+    ? (config as Record<string, unknown>)['budget']
+    : undefined
+  const budgetLimits = parseBudgetLimits(budgetRaw)
+  if (budgetLimits.invalid.length > 0) {
+    stderr(`budget config invalid, ignored — unlimited: ${budgetLimits.invalid.join(', ')}`)
+  }
 
   // ============ 1) 网关内核（v1 原样） ============
   let gw: StartedGateway | null = null
@@ -318,11 +402,22 @@ export function apply(ctx: HostContext, config: unknown): void {
     cfg.logDir !== undefined ? { path: join(cfg.logDir, 'delivery.ndjson') } : {},
   )
   try { ledger.loadExisting() } catch { /* 损坏台账按内核语义空账，壳层不因恢复失败炸宿主 */ }
+  // v0.10.0 限额进配置：dayLimitTokens/taskLimitTokens/weights 来自 budget 配置组
+  // （有则传无则不传——exactOptionalPropertyTypes 条件展开）。persistPath =
+  // logDir/budget-day.json（同 DeliveryLedger 的 logDir 口径）——当日台账跨重启
+  // 延续，**关闭「重启清账绕限额」旁路**（重启后用量仍在，下一次 check 自然复闩；
+  // pause 恢复唯一路径仍是日切）。logDir 未配置 = 纯内存（与 ledger/shellAudit
+  // 「无配置不报错」口径一致）。
+  const budgetPersistPath = cfg.logDir !== undefined ? join(cfg.logDir, 'budget-day.json') : undefined
   const budget = new BudgetManager({
     onPause: (s) => {
       stderr(`budget pause: ${JSON.stringify(s)}`)
       bus.publish('budget', 'pause', s as unknown)
     },
+    ...(budgetLimits.dayLimitTokens !== undefined ? { dayLimitTokens: budgetLimits.dayLimitTokens } : {}),
+    ...(budgetLimits.taskLimitTokens !== undefined ? { taskLimitTokens: budgetLimits.taskLimitTokens } : {}),
+    ...(budgetLimits.weights !== undefined ? { weights: budgetLimits.weights } : {}),
+    ...(budgetPersistPath !== undefined ? { persistPath: budgetPersistPath } : {}),
   })
 
   // 壳层审计通道（AuditLog 同类复用）：落 BUDGET_WARN 等壳层事件行；独立文件
@@ -334,36 +429,20 @@ export function apply(ctx: HostContext, config: unknown): void {
   // （admission 已 commit / usage 已 record+deliver）对身份键调 budget.check；
   // BudgetManager 本无「near-limit」档（check 只判超限），故告警=超限上升沿：
   //   - 上升沿恰一次：check 判超限即闩锁 pause（trip 内 onPause 亦恰一次），此后
-  //     恒 allowed=false 且不再重复 trip——此处再以 budgetWarnLatched 只在
-  //     allowed→false 边界发一次 bus 'budget':'near-limit' + BUDGET_WARN 审计行
-  //     + stderr；日切自动复位（回 allowed 清闩）后再超限可再告（同一上升沿语义）；
+  //     恒 allowed=false 且不再重复 trip——闩锁只在 allowed→false 边界发一次
+  //     bus 'budget':'near-limit' + BUDGET_WARN 审计行 + stderr；日切自动复位
+  //     （回 allowed 清闩）后再超限可再告（同一上升沿语义）；
   //   - 防刷屏由 BudgetManager 既有 flag/pause 上升沿一次语义兜底，无独立定时器；
   //   - 整体 try/catch fail-open（§12.4）：影子核对任何失败只落 stderr，绝不反噬
   //     转发桥。限额未配置（缺省 dayLimit/taskLimit=null）时 check 恒 allowed，
-  //     本闸门零输出——缺省行为不变。
-  let budgetWarnLatched = false
-  const shadowBudgetCheck = (identityKey: string): void => {
-    try {
-      const r = budget.check(identityKey)
-      if (r.allowed) {
-        budgetWarnLatched = false
-        return
-      }
-      if (budgetWarnLatched) return
-      budgetWarnLatched = true
-      const data = {
-        reason: r.reason ?? ('day-limit' as const),
-        day: r.day,
-        taskId: r.task.taskId,
-        task: r.task,
-      }
-      try { shellAudit.write({ event: 'BUDGET_WARN', ...data }) } catch { /* 审计失败不阻断（§12.4） */ }
-      stderr(`budget near-limit (shadow, warn-only §29.4-2): ${JSON.stringify(data)}`)
-      bus.publish('budget', 'near-limit', data)
-    } catch (e: unknown) {
-      stderr(`budget shadow check failed: ${String((e as Error)?.message ?? e)} (§12.4 fail-open)`)
-    }
-  }
+  //     本闸门零输出——缺省行为不变。（v0.10.0：闭包提取为 createShadowBudgetCheck
+  //     导出件——注入时钟的日切恢复/闩锁清除可直接单测，接线逐位不变。）
+  const shadowBudgetCheck = createShadowBudgetCheck({
+    budget,
+    audit: shellAudit,
+    publish: (channel, type, data) => bus.publish(channel, type, data),
+    log: stderr,
+  })
 
   // ---- §29.4-2 预算准入闸门（v0.9.0 enforce 态）----
   // 网关准入前按身份键裁决（与影子闸门同一 BudgetManager、同一 identityKey 口径），
@@ -385,6 +464,22 @@ export function apply(ctx: HostContext, config: unknown): void {
       }
     })
   }
+
+  // ---- §29.4-16 budget 限额 admin 热切注册（v0.10.0）----
+  // 与 budgetEnforce **无关恒注册**——影子态也要能热调限额（E15 影子期调参通道）。
+  // 热切值是运行时语义不回写配置文件（seam 注释）；weights 只重启生效不进热切
+  // （日中改记账口径毁对账单位，架构师拍板）；「超预算降 batch」不做、暂停准入单路。
+  // 点号键 budget.dayLimitTokens/taskLimitTokens 与内置四键无路由冲突。client 模式
+  // （无 registerAdminApplier 方法）budgetAdminIo 内 `?.` 静默跳过。
+  void started.then((g) => {
+    if (g === null) return
+    try {
+      budgetAdminIo.register(g, budget)
+      stderr('budget admin hot-switch registered: budget.dayLimitTokens / budget.taskLimitTokens (POST /scheduler/admin/config; runtime-only, not persisted to config file)')
+    } catch (e: unknown) {
+      stderr(`budget admin hot-switch registration failed: ${String((e as Error)?.message ?? e)} (§12.4 fail-open)`)
+    }
+  })
 
   // mem 池注册表（§9.4：按 cwd 惰性建池；两内核互不 import，此处桥接）
   const memPools = new Map<string, MemPool>()
@@ -829,6 +924,7 @@ export function apply(ctx: HostContext, config: unknown): void {
         limits: s.limits,
         trips: s.trips,
         tasksTracked: s.tasks.length,
+        persist: s.persist, // v0.10.0 加字段（既有形状不动）：persistPath 接线可观测（enabled=true = 旁路已关）
       }
     } catch { return {} }
   }
