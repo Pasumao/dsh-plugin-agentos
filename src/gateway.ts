@@ -860,7 +860,9 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
       const rejected: Record<string, string> = {}
       for (const [k, v] of Object.entries(body)) {
         const fn = adminConfigAppliers.get(k)
-        if (fn === undefined) { rejected[k] = "not in whitelist or no applier registered（白名单：rpm/queueDeadlineMode/reserveSlotForHigh）"; continue }
+        // 拒绝文案 = 注册表实时清单（内置四键 + 壳层 registerAdminApplier 扩展键），
+        // 免得每加一个热切键这里再漂移一次（v0.9.0 文案漏 queueFullRatio 的教训）。
+        if (fn === undefined) { rejected[k] = `not in whitelist or no applier registered（白名单：${[...adminConfigAppliers.keys()].sort().join('/') || '（空）'}）`; continue }
         try { fn(v); applied.push(k) } catch (e) { rejected[k] = String((e as Error)?.message ?? e) }
       }
       audit.write({ event: 'ADMIN_CONFIG', applied, rejected })
@@ -1470,6 +1472,11 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
     // §29.4-2 预算准入闸门 seam（v0.9.0）：壳层注入/拆除身份级预算闸。
     setAdmissionGate(gate: AdmissionGate | undefined): void {
       admissionGate = gate
+    },
+    // §29.4-16 热切扩展 seam（v0.10.0 契约桩）：壳层注册自定义热切键——写同一
+    // 注册表，注册即入白名单（路由拒绝文案为注册表实时清单，不会漂移）。
+    registerAdminApplier(key: string, fn: (v: unknown) => void): void {
+      adminConfigAppliers.set(key, fn)
     },
   }
 }

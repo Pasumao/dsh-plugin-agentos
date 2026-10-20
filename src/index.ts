@@ -47,7 +47,8 @@ import { defaultConfig, HEALTH_PATH, normalizeConfig, PLUGIN_ID, startGateway, V
 import type { GatewayConfig, StartedGateway } from './types.js'
 import type { AdmissionGate, AdmissionGateContext, AdmissionGateVerdict } from './types.js'
 import { AgentosBus } from './events.js'
-import { BudgetManager, msUntilLocalDayReset } from './budget.js'
+import { BudgetManager, DEFAULT_USAGE_WEIGHTS, msUntilLocalDayReset } from './budget.js'
+import type { UsageWeights } from './budget.js'
 import { DeliveryLedger } from './reconcile.js'
 import { AuditLog } from './stats.js'
 import { MemPool } from './mem/pool.js'
@@ -164,6 +165,62 @@ export function parseBudgetEnforce(raw: unknown): boolean {
   if (raw === null || typeof raw !== 'object') return false
   const v = (raw as Record<string, unknown>)['budgetEnforce']
   return v === true || v === 'true'
+}
+
+/** parseBudgetLimits 解析结果：invalid 非空 = 有键被「响亮忽略」（apply 侧统一落 stderr）。 */
+export interface ParsedBudgetLimits {
+  dayLimitTokens?: number
+  taskLimitTokens?: number
+  weights?: Partial<UsageWeights>
+  invalid: string[]
+}
+
+/**
+ * budget.* 限额组解析（v0.10.0 契约桩）：顶层键 `budget`（与 budgetEnforce 平级），
+ * 形状 { dayLimitTokens?, taskLimitTokens?, weights? }——键名与 BudgetManagerOptions
+ * 逐字对齐，零转译。从宽忽略 + invalid 清单，**不拒启**：预算是保护性功能，配置
+ * 手滑炸掉插件（网关缺席）违背 §12.4；与 parseBudgetEnforce「宁可不拦、不可误拦」
+ * 同哲学（非法 = 不限额，响亮忽略——stderr 告警兜住「配了限额却没拦」的静默失效）。
+ *   - budget 缺失 / 非对象（含 null/数组）→ 全不限额，invalid 空（缺省静默零告警）；
+ *   - dayLimitTokens/taskLimitTokens：正有限 number → Math.floor（token 为整数）；
+ *     显式 null → 不限额（合法的显式关，不算 invalid）；≤0/NaN/Infinity/string/
+ *     其他类型 → 忽略（=不限）+ 键名进 invalid（'1' 不做字符串数字化——同
+ *     parseBudgetEnforce 拍板：配置手滑不该开出闸）；
+ *   - weights：非对象（含 null/数组）→ 整组忽略 + 'weights' 进 invalid；逐键仅收
+ *     DEFAULT_USAGE_WEIGHTS 四键中 number/有限/≥0 者（构造器同款合并语义），非法
+ *     值与未知键都以 `weights.<key>` 进 invalid（构造器静默忽略未知键，配置层
+ *     响亮忽略防拼写错静默走默认）。
+ */
+export function parseBudgetLimits(raw: unknown): ParsedBudgetLimits {
+  const out: ParsedBudgetLimits = { invalid: [] }
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return out
+  const o = raw as Record<string, unknown>
+  const numKey = (key: 'dayLimitTokens' | 'taskLimitTokens', v: unknown): void => {
+    if (v === undefined || v === null) return
+    if (typeof v === 'number' && Number.isFinite(v) && v > 0) {
+      out[key] = Math.floor(v)
+      return
+    }
+    out.invalid.push(key)
+  }
+  numKey('dayLimitTokens', o['dayLimitTokens'])
+  numKey('taskLimitTokens', o['taskLimitTokens'])
+  const w = o['weights']
+  if (w === undefined || w === null) return out
+  if (typeof w !== 'object' || Array.isArray(w)) {
+    out.invalid.push('weights')
+    return out
+  }
+  const collected: Partial<UsageWeights> = {}
+  for (const [k, v] of Object.entries(w as Record<string, unknown>)) {
+    if (typeof v === 'number' && Number.isFinite(v) && v >= 0 && k in DEFAULT_USAGE_WEIGHTS) {
+      collected[k as keyof UsageWeights] = v
+    } else {
+      out.invalid.push(`weights.${k}`)
+    }
+  }
+  if (Object.keys(collected).length > 0) out.weights = collected
+  return out
 }
 
 /**

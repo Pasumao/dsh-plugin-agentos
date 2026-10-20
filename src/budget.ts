@@ -208,8 +208,9 @@ const defaultPersistIo: BudgetPersistIo = {
  */
 export class BudgetManager {
   private readonly nowFn: () => number;
-  private readonly dayLimit: number | null;
-  private readonly taskLimit: number | null;
+  // 限额字段非 readonly：setLimits（v0.10.0 热切 seam）运行时可改；构造后缺省路径不写。
+  private dayLimit: number | null;
+  private taskLimit: number | null;
   private readonly weightsOpt: UsageWeights;
   private readonly onPauseFn: ((s: PauseInfo) => void) | null;
   private readonly persistPathOpt: string | null;
@@ -305,6 +306,20 @@ export class BudgetManager {
       weights: { ...this.weightsOpt },
       persist: { ...this.persistCounters },
     };
+  }
+
+  /**
+   * 热切限额（v0.10.0 契约桩；admin 热切 applier 与配置重读共用入口）：只改限额
+   * 字段，不触碰状态机——check() 是唯一判定入口：降额到已用以下不回溯闩锁，
+   * 下一次 check() 自然 trip；升额**不解除 pause**（唯一恢复路径仍是日切，见
+   * 文件头状态机）；trips 计数不清。null = 显式不限额；undefined 键 = 不改动
+   * 该侧限额；非法值（≤0/NaN/Infinity）按构造器同款 limitOrNull 兜底 = 不限额。
+   * snapshot().limits 立即反映新值。权重刻意不在本 seam 内——日中改记账口径会让
+   * 当日台账单位不一致、对账（§29.4-4）失真。热切值不落盘：重启后回到配置文件值。
+   */
+  setLimits(next: { dayLimitTokens?: number | null; taskLimitTokens?: number | null }): void {
+    if (next.dayLimitTokens !== undefined) this.dayLimit = next.dayLimitTokens === null ? null : limitOrNull(next.dayLimitTokens);
+    if (next.taskLimitTokens !== undefined) this.taskLimit = next.taskLimitTokens === null ? null : limitOrNull(next.taskLimitTokens);
   }
 
   // ---------- 内部 ----------

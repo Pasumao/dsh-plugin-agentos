@@ -441,6 +441,14 @@ export interface StartedGateway {
    * client 模式复用既有网关时缺省（调用侧用 `?.`）。缺省（未注入）= 无闸门直通。
    */
   setAdmissionGate?(gate: AdmissionGate | undefined): void;
+  /**
+   * §29.4-16 admin 热切扩展 seam（v0.10.0 契约桩）：壳层注册自定义热切键进
+   * /scheduler/admin/config 键白名单（如 budget.dayLimitTokens / budget.taskLimitTokens），
+   * 注册即入白名单（207 收敛 / ADMIN_CONFIG 审计行复用内置键纪律）；fn 抛错 =
+   * 该键逐条拒绝、其余不受影响。仅 primary 态实现；client 模式复用既有网关时
+   * 缺省（调用侧 `?.`）。热切值是运行时语义，不回写配置文件。
+   */
+  registerAdminApplier?(key: string, fn: (v: unknown) => void): void;
 }
 
 // ---------- 预算准入闸门 seam（§29.4-2，v0.9.0 契约桩） ----------
