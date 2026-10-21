@@ -297,6 +297,7 @@ E 用滚动平均请求时长估计；若长尾流下仍低估（E4 实验组仍
 消费者：DRR 公平（§5.2）、亲和绑定（§5.8）、任务管理器归因与选择性中断（§10）、per-session 记账（§11）。
 
 **工程卫生（HiveMind 实证同构，直接照抄）**：推断值一律哈希摘要（sha256[:16]）再入桶、按 credential 命名空间隔离、长度封顶（身份 128 字符 / hint 512 字符）防桶爆炸；显式/推断两通道用途分离（显式身份才进预算与台账，推断身份只进限速桶）；文档化残余局限并给显式头逃生门。
+> **v0.10.0 实现注记（预算/台账档位偏差，有意为之）**：现实现中预算记账（`budget.record`）与 B3 身份台账对 ext:/hdr:/pfx:/rt: **全档照记**——E15 影子期调度遥测需要全档数据，全档记账是采集优先的有意偏差；「显式身份才进预算与台账」的收窄**留待 P3 定版**（届时须拍板：推断键是否限额、pfx 前缀类塌缩误伤问题）。
 
 ### 5.4 优先级判定（nice 值从哪来）
 
@@ -664,7 +665,7 @@ OS 类比：任务管理器/进程表。**阶段 P5——内核+壳接线完成�
 ## 11. 可观测性（调度器的 top/htop）
 
 - `GET /scheduler/stats`：busy、各队列长度、`sem.current`（AIMD 轨迹）、熔断状态、P50/P95 排队时长、驱逐/换出统计、**identityOf 当前档位**。**字段 schema 已随 P1 定版**（`statsSnapshot()`：`upstreams.<id>.busy/sem/queues/...`；鉴权口径：只读遥测无鉴权（与 JS 版一致），写操作才 loopback+Bearer，见 gateway.ts 路由注释）——E2 断言按此收紧，不再需要"容错提取"。
-- `GET /scheduler/self`（模块 C9，P1 已实现）：loop lag 采样（setImmediate 链，P50/P95/P99）、RSS/fd、chunk 处理耗时 warn 计数；超标时产生"建议 standalone"事件。
+- **loop lag 自健康**（模块 C9；**v0.10.0 端点口径勘误——无独立 `/scheduler/self` HTTP 端点**，旧文系 JS 版旧形，与 §24.4 对齐）：loop lag 采样（SelfHealth 250ms 拍，P50/P95/P99）在进程内，经 health 端点 `self` 字段与 `/agentos/status` 暴露；C7 sentinel 的 loop-lag 核对自 v0.10.0 起读 health `self.p95`（旧实现读 `/scheduler/self` 恒 null → 恒 unknown → E8 阈值告警永不出的静默失效已修）；超标时产生"建议 standalone"事件。RSS/fd、chunk 处理耗时 warn 计数同进程内口径。
 - ndjson 审计日志（每请求一行：排队时长/优先级/身份档/结果/容量变化/usage 旁路值；批量写 + 背压，不落 key）可回放画出：在途请求数曲线（应恒 ≤ sem.current）、排队时间分布、429 发生率（目标 ≈0）、缓存命中率。
 - 缓存遥测（模块 C10）：per-upstream/per-identity-class 命中率与 CACHE_MIGRATE 计数时序；命中率骤降 = 亲和坏了或上游缓存策略变了（sentinel 告警源）。
 
@@ -798,6 +799,20 @@ dsh-plugin-agentos/
 ### 14.1 配置项全表
 
 物理载体为 dsh 插件 Config（`.volatile()` 整表标 volatile）；standalone CLI 另接受等价 JSON 文件。逻辑结构如下：
+
+> **v0.10.0 注记（键面勘误 + 预算键）**：本表停留在 JS 版键位，与 TS 版 `normalizeConfig`
+> 实际键面（`gateway.{concurrency,admissionTimeoutMs,deadlineMs,drainMs,queueDeadlineMode,reserveSlotForHigh,queueFullRatio,queueMax}`、`retry.{gate1MaxAttempts,maxTotalAttempts,absorb429Max}`、`dedup/cacheTelemetry/capacityProbe/adminToken/logDir` 等）大面积出入——**全表按 TS 键面重写属登记项**（须含「哪些只是常量无配置口」的明示）。本批新增**预算键**（顶层，与 `budgetEnforce` 平级；整组缺失 = 不限额，行为与 v0.9.0 逐位一致）：
+>
+> ```jsonc
+> "budgetEnforce": false,          // 既有键（v0.9.0）：true 才真拦（false = 影子只告警）
+> "budget": {                      // v0.10.0 限额组，键名与 BudgetManagerOptions 逐字对齐
+>   "dayLimitTokens": 2000000,     // 全局日限额（加权 tokens：input×1+output×1+cacheRead×0.1+cacheWrite×1.25）
+>   "taskLimitTokens": 500000,     // per-identityKey 当日限额（触发即全局闩锁 pause——拉闸不是熔丝）
+>   "weights": { }                 // 可选 §17 权重覆盖（逐键合并缺省表；只重启生效，不进热切）
+> }
+> ```
+>
+> 非法值**响亮忽略不拒启**（stderr 逐键告警 + invalid 清单；显式 null = 显式关不算非法）；当日台账自动落 `logDir/budget-day.json`（重启续账，「重启清账绕限额」旁路已关）；admin 热切键 `budget.dayLimitTokens`/`budget.taskLimitTokens`（POST /scheduler/admin/config，运行时语义不回写配置文件）。超限行为拍板：**暂停准入单路**（「降 batch」不做，见 §29.4-2）。
 
 ```jsonc
 {
@@ -1265,7 +1280,7 @@ node assert.mjs --exp E2-a --mock http://127.0.0.1:9001 --report <绝对路径>/
 |---|---|---|
 | C7 `agentos-sentinel` 持续哨兵 | 定时（60s）核对：网关健康、实例数=1、接管清单 vs 实际 provider 配置、loop lag、RSS/fd；异常经 dsh-notify 通道告警。**不加自愈**（自动改 baseURL 风险大于收益） | ◐ **内核+壳已落地（2026-10-11，`sentinel.ts`：防抖/去重/恢复语义 + gatewayHealthCheck/rssBudgetCheck，壳层 60s 挂载告警走 stderr+总线 `agentos.alert`；接管清单核对与 dsh-notify 通道随 P3 接管之日接线）** |
 | C8 进程台账与孤儿收割 | shell/job PID 台账、启动收割、retention 调度、归档阻塞窗执行器 | ✅ **P4 内核已实现（2026-10-10，`console/ledger.ts` shells.json 原子写 + bootId 陈旧判定 + `reclaimOrphans` 启动收割，插件壳启动即执行；真 dsh 收割验证随 E13）** |
-| C9 网关自健康（self-health） | loop lag 采样器、RSS/fd 预算、请求体上限 16MB、ndjson 写盘背压；`/scheduler/self`；超标产生"建议 standalone"事件 | ✅ **P1 已实现**（stats.js） |
+| C9 网关自健康（self-health） | loop lag 采样器、RSS/fd 预算、请求体上限 16MB、ndjson 写盘背压；`/scheduler/self`；超标产生"建议 standalone"事件 | ✅ **P1 已实现**（stats.js）**（v0.10.0 端点口径勘误：无 `/scheduler/self` HTTP 端点——自健康在进程内，经 health `self` 字段与 `/agentos/status` 暴露；C7 loop-lag 核对已改读 health `self.p95`，见 §11）** |
 | C10 缓存遥测 | per-upstream/per-identity-class 命中率与迁移计数时序；命中率骤降告警 | ✅ **采集面已提前落地（2026-10-10，`cache-telemetry.ts`：10s×30 桶环形命中率 + 骤降告警 `CACHE_DROP_ALERT`）**；**迁移计数与 P2.5 亲和验收消费已落地（2026-10-10：cache_migrate 事件→per-pool 计数/≤32 环形时序/CACHE_CHURN 告警 + CACHE_MIGRATE/CACHE_CHURN 审计行，E6 实证）** |
 
 ### 29.4 设计书既有盘点项（P0/P1/P2 完善度）
@@ -1273,7 +1288,7 @@ node assert.mjs --exp E2-a --mock http://127.0.0.1:9001 --report <绝对路径>/
 | # | 机制 | OS 类比 | 落点 |
 |---|---|---|---|
 | 1 | 统一事件总线 `agentos.events`（中断向量表）：收拢网关 pendingSignal、console notify、mem 回收通知 | 中断向量表 | ✅ **P8 内核已实现（2026-10-10，`events.ts` AgentosBus：7 频道注册表/通配订阅/有界重放环/慢消费者隔离不反噬发布方；壳层 emit 桥接已通 console.*、mem.reclaim 与网关 admission 限流事件（2026-10-11 壳后半落地））** |
-| 2 | 预算管理：每日/每任务 token 预算，超预算降 batch 或暂停准入；数据源 = tap 的 usage 汇总 | 电源管理 | ✅ **P8 内核已实现（2026-10-10，`budget.ts` BudgetManager：日/任务双限额、§17 计费口径权重可配、日切本地时区可注入时钟、flag/pause 两态、当日台账持久化；供数桥接已落 gateway usage 事件（2026-10-11 壳后半：usage→record；llm-stream chunk 通道留 P3 交叉验证））**；**✅ 准入 enforce 闸门已备（2026-10-16，v0.9.0 批次）：壳层 `budgetEnforce` 开关（缺省 false=影子只告警）→ `StartedGateway.setAdmissionGate` 注入网关准入前单次裁决，allowed=false → 503 `BUDGET_BLOCKED` 契约帧（Retry-After=本地日切剩余）+ BUDGET_BLOCK 壳层审计行，fail-open 双保险（gate 抛错/undefined 一律放行，§12.4）；⚠️ 当前壳层 BudgetManager 未接限额配置（limit=null 恒放行）——开关 on 也不实际拦截，限额进配置属后续批** |
+| 2 | 预算管理：每日/每任务 token 预算，超预算降 batch 或暂停准入；数据源 = tap 的 usage 汇总 | 电源管理 | ✅ **P8 内核已实现（2026-10-10，`budget.ts` BudgetManager：日/任务双限额、§17 计费口径权重可配、日切本地时区可注入时钟、flag/pause 两态、当日台账持久化；供数桥接已落 gateway usage 事件（2026-10-11 壳后半：usage→record；llm-stream chunk 通道留 P3 交叉验证））**；**✅ 准入 enforce 闸门已备（2026-10-16，v0.9.0 批次）：壳层 `budgetEnforce` 开关（缺省 false=影子只告警）→ `StartedGateway.setAdmissionGate` 注入网关准入前单次裁决，allowed=false → 503 `BUDGET_BLOCKED` 契约帧（Retry-After=本地日切剩余）+ BUDGET_BLOCK 壳层审计行，fail-open 双保险（gate 抛错/undefined 一律放行，§12.4）；⚠️ 当前壳层 BudgetManager 未接限额配置（limit=null 恒放行）——开关 on 也不实际拦截，限额进配置属后续批**；**✅ 限额进配置（2026-10-21，v0.10.0 批次，登记项①清零）：顶层 `budget.{dayLimitTokens,taskLimitTokens,weights}`（键名与 BudgetManagerOptions 逐字对齐；非法值响亮忽略不拒启）→ 构造直传；当日台账 `logDir/budget-day.json` 自动落盘（重启清账绕限额旁路关闭）；admin 热切两键 `budget.dayLimitTokens`/`budget.taskLimitTokens`（`StartedGateway.registerAdminApplier` seam 恒注册、运行时语义不回写配置；weights 只重启生效——日中改记账口径毁对账单位）；`BudgetManager.setLimits` 只改限额不触碰状态机（降额不回溯闩锁、升额不解除 pause、trips 不清）；enforce 与限额正交：只配限额不开 enforce = 影子告警不拦；**超限行为拍板 = 暂停准入单路**（「降 batch」不做——准入闸门是 allow/deny 单点裁决，降 batch 属调度优先级域需 echo 类机制，E15 影子数据可再议）** |
 | 3 | 审计日志（syslog）：所有"系统调用"统一结构化流水，可回放可检索 | journalctl | ✅ P1 已实现（AuditLog ndjson） |
 | 4 | usage 对账（记账员）：网关重启/断流残余"上游已计费但 dsh 没收到结果"逐条对账（请求 id × 上游 usage × 交付状态） | 内核审计 | ✅ **P8 内核已实现（2026-10-10，`reconcile.ts` DeliveryLedger：commit/deliver/break 三事实行 append-only ndjson、崩溃残余 stale 标记、按 upstream 对账报告；字段名对齐审计行（id/t）可 join 交叉验证；埋点已落壳层事件桥（2026-10-11：admission admitted→commit / usage→deliver / left broken→break；proxy 直埋点不做了——事件桥同效且零 gateway 改动），插件壳已挂 loadExisting）** |
 | 5 | 用户与组（多 preset 隔离）：per-preset 配额（并发份额/mem/预算），挂 `dsh-agent-preset-registry` 记账 | cgroup | P9 |

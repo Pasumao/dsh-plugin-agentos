@@ -221,7 +221,7 @@ export interface ShadowBaselineSummary {
   streamRatio: number
   /** TTFT 基线（ttftMs 非 null 的 usage 样本；L_target 校准数据源，无样本时 p 值为 null）。 */
   ttft: { samples: number; p50Ms: number | null; p90Ms: number | null }
-  /** 429 三态计数。现行 events.ts 契约仅 absorbed/passthrough 两态；parked 为三态语义预留位（现行恒 0）。 */
+  /** 429 三态计数。events.ts 契约三态（absorbed/parked/passthrough），parked 自 v0.9.0 真实上报。 */
   status429: { absorbed: number; parked: number; passthrough: number }
 }
 

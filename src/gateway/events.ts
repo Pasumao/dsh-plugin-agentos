@@ -13,7 +13,7 @@
  * 事件清单（§2.2）：
  *  - usage        每 ok 请求恰一条（scheduler _leaveEvent）
  *  - admission    enter/_timeout/_leaveEvent：queued/admitted/timeout/backpressure/left
- *  - status429    absorb429 三态（absorbed/passthrough）
+ *  - status429    absorb429 三态（absorbed/parked/passthrough；parked 自 v0.9.0 真实上报）
  *  - circuit      熔断三态迁移
  *  - dedup        去重窗口合并（§29.4-14；类型先于生产者定版）
  *  - cache        CacheTelemetry：observe / alert（CACHE_DROP_ALERT）

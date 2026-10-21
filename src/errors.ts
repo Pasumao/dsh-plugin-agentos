@@ -10,8 +10,10 @@
  * - BACKPRESSURE 用 429 + 大 Retry-After 的理由不变：dsh retry 只尊重
  *   ≤ maxDelayMs（默认 10s）的 Retry-After，超过即放弃，结构化错误直达模型促分批。
  *
- * 总尝试不变量（§5.12）：(retry.maxRetries+1) × (retry.dshMaxRetries+1) ≤ 6，
- * 由 normalizeConfig 机检（gateway 模块），本文件只承载分类学。
+ * 总尝试不变量（§5.12，v0.10.0 注释勘误——TS 键面无 maxRetries/dshMaxRetries）：
+ * retry.gate1MaxAttempts（Gate1 域单上游总尝试上限，含首次）× 上游数 ≤
+ * retry.maxTotalAttempts（缺省 6），由 normalizeConfig 机检（gateway 模块），
+ * 本文件只承载分类学。
  *
  * 零依赖：仅 node: 内置模块类型，不 import 任何运行时包。
  */

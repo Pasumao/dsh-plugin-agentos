@@ -1,5 +1,38 @@
 # Changelog
 
+## 0.10.0（预算限额进配置 + sentinel 数据源修复：对照审计首批 + 登记项①清零）
+
+> 子智能体 C（worktree feat/budget-limits）+ 架构师契约桩预提交（master=5361233：
+> setLimits / registerAdminApplier seam / parseBudgetLimits / admin 路由白名单文案动态化）
+> + 文档与版本收口。本批同时完成 **DESIGN v2.3 ↔ src/ 全量对照审计**（22 条欠账：高×2/
+> 中×9/低×11），修 4 条、登记其余（登记簿见 设计说明.md v0.10.0 节）。回归 selfcheck 15 +
+> smoke 29 + shellcheck 17 + node:test **672 全绿**（0.9.0 基线 643 → +29）。
+
+- **预算限额进配置（v0.9.0 登记项①清零，25 用例）**：顶层 `budget.{dayLimitTokens,taskLimitTokens,weights}`
+  （`parseBudgetLimits` 非法值响亮忽略不拒启、显式 null = 显式关、`'1'` 不做字符串数字化）
+  → BudgetManager 构造直传；**persistPath = logDir/budget-day.json 自动接线**（「重启清账
+  绕限额」旁路关闭）；admin 热切两键 `budget.dayLimitTokens`/`budget.taskLimitTokens`
+  （`StartedGateway.registerAdminApplier` seam + `budgetAdminIo`，与 budgetEnforce 解耦
+  恒注册——影子态即 E15 调参通道；非法值 207 逐键拒绝原值不变）；`BudgetManager.setLimits`
+  （只改限额不触碰状态机：降额不回溯闩锁、升额不解除 pause、trips 不清、权重刻意不在
+  seam、热切值不落盘）；status 视图加 `budget.persist` 字段。**超限行为拍板：暂停准入
+  单路（「降 batch」不做）**。
+- **sentinel loop-lag 静默失效修复（4 用例）**：旧实现读不存在的 `/scheduler/self` 恒
+  unknown → E8 阈值告警永不出；改读 health 端点 `self.p95`（`createLoopLagCheck` 工厂 +
+  fetch 注入 seam，`LOOP_LAG_P95_MAX_MS=250`），取不到数不误报口径原样。
+- **影子告警可测化**：内联闭包提取为 `createShadowBudgetCheck` 导出工厂（接线行为逐位
+  不变，注入时钟直驱单测）。
+- **文档勘误**：DESIGN §5.3（预算/台账全档照记 = E15 影子期有意偏差，收窄留 P3）/§11+
+  §24.4-C9（`/scheduler/self` 口径统一）/§14.1（预算键条目 + TS 键面勘误横幅）/§29.4-2
+  （限额进配置定版注 + 超限拍板）；retry.ts/errors.ts 尝试数语义注释（TS 实况：
+  gate1MaxAttempts = Gate1 域**总尝试上限**，非「重试次数」——行为统一连 E11 格7 判据
+  属登记项）；events.ts/shadow-report.ts 两处「两态」旧注释改三态；cordis.patch.yml 预算
+  配置说明注释块（config 块本身零改动）。
+- **已知勘误登记**：VERSION 文件 v0.9.0 发版时漏升（0.8.0 → 本批直跳 0.10.0）；壳层
+  AuditLog 实际落盘 `<logDir>/agentos-shell.ndjson/scheduler.ndjson`（目录名带后缀的既有
+  怪相——语义无害但与文档「独立文件」不符，修法动 stats.ts 构造语义待拍板，见
+  docs/budget-limits-notes.md §7）。
+
 ## 0.9.0（§19 三态协调 + E15 序列聚合 + 预算 enforce：登记项清零批）
 
 > 三并行子智能体（worktree 隔离：feat/rt3-gateway / feat/shadow-seq / feat/budget-enforce）
