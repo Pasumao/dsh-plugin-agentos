@@ -23,9 +23,12 @@
   网关启动失败降级（g=null）无对象可装，闸门随 §12.4 一并缺席。
 - dispose 顺序：ctx.effect 清理链在**网关 drain 之前** `setAdmissionGate(undefined)`
   拆除——排水期新请求按 DRAIN 帧答而非预算拦（幂等：从未安装时为无害 no-op）。
-- 当前壳层 BudgetManager 未接限额配置（dayLimit/taskLimit 缺省 null → check 恒
-  allowed），故**本批开关 on 也不会实际拦截**——拦截生效还差限额进配置（后续批）；
-  本批交付的是开关 + 闸门 + seam 接线与全部机检（测试用注入时钟/直驱闸门实证）。
+- ~~当前壳层 BudgetManager 未接限额配置（dayLimit/taskLimit 缺省 null → check 恒
+  allowed），故**本批开关 on 也不会实际拦截**——拦截生效还差限额进配置（后续批）~~
+  **已销账（v0.10.0，`feat/budget-limits`）**：`budget` 组（dayLimitTokens/
+  taskLimitTokens/weights）已进配置直连 BudgetManager 构造，enforce 全链路真实
+  生效；且带 persistPath=logDir/budget-day.json（重启清账绕限额旁路已关）。见
+  `docs/budget-limits-notes.md`。
 
 ## 2. fail-open 双保险（§12.4）
 
@@ -89,8 +92,11 @@ retryAfterMs 无该头；抛错 gate 照常走完；`setAdmissionGate(undefined)
 
 ## 7. 已知边界（给后续批）
 
-- 限额未进配置（见 §1 末条）——enforce 全链路要真实生效需后续批把
-  dayLimit/taskLimit 接进壳层配置（BudgetManager 构造参数已备好）。
+- ~~限额未进配置（见 §1 末条）——enforce 全链路要真实生效需后续批把
+  dayLimit/taskLimit 接进壳层配置（BudgetManager 构造参数已备好）~~
+  **已销账（v0.10.0）**：`budget` 组进配置 + admin 热切两键
+  （budget.dayLimitTokens/taskLimitTokens）+ persistPath，见
+  `docs/budget-limits-notes.md`。
 - 网关侧 seam 位于 dedup 在途合并**之后**：dedup leader 命中后再被闸门拦时，
   该指纹的 leader 不 settle（窗口 2s 惰性过期，follower 等 admission 超时后
   fallback 重走闸门同样被拦）——冻结区行为，实际影响仅「同指纹重试多等一拍」，
