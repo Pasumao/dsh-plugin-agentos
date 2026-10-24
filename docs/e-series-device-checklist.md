@@ -30,9 +30,9 @@
 | # | 注入手法 | 网关错误 | 预期 dsh 行为 | 特别断言 |
 |---|---|---|---|---|
 | 1 | mock `--hang-rate 1.0` + 网关 `admissionTimeoutMs=5000` | 503 `QUEUE_TIMEOUT` | 自动重发（retryableCodes 含 TIMEOUT） | 指纹回声提级在审计可见（echo） |
-| 2 | 排队深度 > deadline（多请求并发 + 全 hang） | 503 `ADMISSION_TIMEOUT` | 同上 | Retry-After 头在场 |
+| 2 | 排队深度超 admission 预算（8 并发全 hang，并发 2） | 503 `QUEUE_TIMEOUT`（判据修正 2026-10-21：normalizeConfig 强制 deadline ≥ admission ⇒ 网关 race 恒先杀；`ADMISSION_TIMEOUT` 待高-2 批「race 交还调度核裁决」落地后恢复） | 同上 | Retry-After 头在场（admission race 帧 retryAfterMs=1000） |
 | 3 | 先打满 queueMax（64）再发 1 条 | 429 `BACKPRESSURE` | **不被无脑重试**；结构化错误到模型（模型促分批） | mock 收到该请求次数 = 注入次数（无放大） |
-| 4 | mock `--fail-rate 0.8` 触发熔断 open | 503 `CIRCUIT_OPEN` | 按 Retry-After（=openMs 剩余）等待后重试 | open 窗内 mock 收到请求 ≈0 |
+| 4 | mock `--fail-rate 0.8` 触发熔断 open | 503 `QUEUE_TIMEOUT`（判据修正 2026-10-21 真机首跑：§5.7 方向差异定版「open 期间排队不转发、fail-open 于用户」（circuit.ts 头注/E3-d 验收原文「open 期间排队不转发而非 503 砸脸」）；open 态排队者由 admission 预算收成 QUEUE_TIMEOUT，`CIRCUIT_OPEN` 契约行在准入路径不可达（全树无 throw 点）——与 `ADMISSION_TIMEOUT` 同族死契约行，回收/取舍归高-2 关联批仲裁） | 自动重发（QUEUE_TIMEOUT 同族） | open 窗内 mock 收到请求 ≈0（排队不转发实证） |
 | 5 | 网关 admin/drain 后立刻发请求 | 503 `DRAIN` | 退避自然对齐重启窗 | Retry-After ≥ 剩余排水秒数 |
 | 6 | mock capacity 429 + `absorb429Max` 用尽 | 429 + Retry-After | 按头等待重试 | 吸收次数 ≤2（审计 429_ABSORB） |
 | 7 | mock `--fail-rate 1.0`（持续 5xx） | 末个上游 5xx **原样透传**（2026-10-15 定版：返回形态不发合成帧，保留上游错误体；抛出形态【传输层耗尽】才发 502 `GATE1_EXHAUSTED`） | dsh 按 5xx 自身 retryableCodes 重发或放弃，**不终结会话** | **总尝试 ≤6**（mock 自报：Gate1 3 次 × dsh ≤2 次） |

@@ -42,6 +42,10 @@
     - id: dsh-plugin-agentos
       name: dsh-plugin-agentos
       config:
+        # logDir（2026-10-21 E15 开窗）：审计/台账/shadow 快照统一落此（scheduler.ndjson /
+        # agentos-shell.ndjson / budget-day.json / shadow-profile.json）。缺省不配 = 纯内存，
+        # E15 影子序列无从采样——故挂载态显式指定（= 0.9.0 时代 scheduler.ndjson 的既有位置）。
+        logDir: DSH_HOME\agentos
         port: 8391
         upstreams:
           glm-main:

@@ -85,12 +85,17 @@ export interface WebServerService {
   register(route: WebRoute): () => void
 }
 
-/** cordis Context 消费面：effect + get（可选服务探测）+ on（事件订阅）。 */
+/** cordis Context 消费面：effect + get（可选服务探测）+ on（事件订阅）+ inject（晚激活等挂）。 */
 export interface HostContext {
   effect(callback: () => void | Promise<void> | (() => unknown) | Promise<() => unknown>): unknown
   get(name: string): unknown
   /** cordis 事件订阅（返回退荐函数；事件不属于服务，无需 inject——dsh-notify 先例）。 */
   on(event: string, listener: (payload: unknown) => unknown): unknown
+  /**
+   * cordis 运行时注入（ephemeral fiber）：deps 全部可用后回调一次；服务一直缺席
+   * 则回调永不执行（不炸宿主）。用于「服务晚于本壳激活」的急挂型子系统。
+   */
+  inject?(deps: readonly string[], callback: () => void): unknown
 }
 
 /** 诊断端点路径（宿主 webServer 侧；不在 dsh 认证墙内，自行限定只读）。 */
@@ -549,16 +554,45 @@ export function apply(ctx: HostContext, config: unknown): void {
   // 红灯板（§29.4-18 判据在桥接处；板与 publisher 共享）
   const redBoard = new RedLightBoard()
 
-  // ============ 3) 宿主服务探测（全部可选） ============
-  const toolsSvc = ctx.get('tools') as ToolsService | undefined
-  const agentsSvc = ctx.get('agents') as AgentsService | undefined
-  const spSvc = ctx.get('systemPrompt') as SystemPromptService | undefined
-  const sessionQuerySvc = ctx.get('sessionQuery') as SessionQueryService | undefined
+  // ============ 3) 宿主服务探测（全部可选；晚激活兼容） ============
+  // 2026-10-21 真机修正（E14 D1/D2 404）：desktop 启动时序下宿主服务（webServer/
+  // tools/systemPrompt/…）可能晚于本壳激活——apply 时刻 ctx.get 得 undefined 时
+  // 「缺席」与「尚未到场」不可区分。读取型用途改惰性 getter（用时现取）；急挂型
+  // 用途（工具注册/路由挂载/纪律段）走 mountOnService：已在则立即挂、缺席则
+  // ctx.inject 等到场再挂、真缺席维持跳过（§12.4 fail-open 语义不变）。
+  const agentsSvc = (): AgentsService | undefined => ctx.get('agents') as AgentsService | undefined
+  const sessionQuerySvc = (): SessionQueryService | undefined => ctx.get('sessionQuery') as SessionQueryService | undefined
+  const mountOnService = (svcName: string, label: string, mount: (instance: unknown) => void): void => {
+    let mounted = false
+    const run = (): void => {
+      const s = ctx.get(svcName)
+      if (s === undefined || s === null || mounted) return
+      mounted = true // 一次性：服务重建的再挂接交给宿主重载插件（重复注册会撞具名路由契约）
+      try { mount(s) } catch (e: unknown) {
+        stderr(`${label} failed: ${String((e as Error)?.message ?? e)} (§12.4 fail-open)`)
+      }
+    }
+    run()
+    if (mounted) return
+    // ctx.inject 经代理访问可能抛 without-inject（假宿主/受限宿主）——探测本身要安全。
+    let injectFn: ((deps: readonly string[], cb: () => void) => unknown) | undefined
+    try {
+      const v = (ctx as { inject?: unknown }).inject
+      if (typeof v === 'function') injectFn = v.bind(ctx)
+    } catch { /* inject 属性不可访问（未进名单的宿主形态）→ 维持缺席跳过 */ }
+    if (injectFn !== undefined) {
+      try { injectFn([svcName], run) } catch (e: unknown) {
+        stderr(`${label}: ctx.inject rejected — not mounted (${String((e as Error)?.message ?? e)})`)
+      }
+    } else {
+      stderr(`no ${svcName} service — ${label} not mounted (host?)`)
+    }
+  }
 
   // ============ 4) steer 回投（§8.3；console 完成回调的出口） ============
   const agentsFace = {
     get: (id: string) => {
-      try { return agentsSvc?.get(id) } catch { return undefined }
+      try { return agentsSvc()?.get(id) } catch { return undefined }
     },
   }
   const onConsoleNotify = (payload: unknown): void => {
@@ -677,24 +711,23 @@ export function apply(ctx: HostContext, config: unknown): void {
   }
 
   // ============ 6) 工具注册（§9.2 mem＿＊ 九件；console＿＊ 随 P4） ============
-  if (toolsSvc !== undefined && typeof toolsSvc.register === 'function') {
-    try {
-      const memTools = createMemTools({ memPoolFor: (cwd) => memPoolFor(cwd), onSessionSeen })
-      for (const def of memTools) toolsSvc.register(def)
-      if (trackedConsoleHost !== null) {
-        const consoleTools = createConsoleTools({
-          consoleHost: trackedConsoleHost,
-          onNotify: onConsoleNotify,
-          onSessionSeen,
-        })
-        for (const def of consoleTools) toolsSvc.register(def)
-      }
-    } catch (e: unknown) {
-      stderr(`tools registration failed: ${String((e as Error)?.message ?? e)} (§12.4 fail-open)`)
+  mountOnService('tools', 'tools registration', (svcInstance) => {
+    const toolsSvc = svcInstance as ToolsService
+    if (typeof toolsSvc.register !== 'function') {
+      stderr('tools service has no register — mem＿＊/console＿＊ tools not mounted')
+      return
     }
-  } else {
-    stderr('no tools service — mem＿＊/console＿＊ tools not mounted (desktop host?)')
-  }
+    const memTools = createMemTools({ memPoolFor: (cwd) => memPoolFor(cwd), onSessionSeen })
+    for (const def of memTools) toolsSvc.register(def)
+    if (trackedConsoleHost !== null) {
+      const consoleTools = createConsoleTools({
+        consoleHost: trackedConsoleHost,
+        onNotify: onConsoleNotify,
+        onSessionSeen,
+      })
+      for (const def of consoleTools) toolsSvc.register(def)
+    }
+  })
 
   // ============ 7) 任务管理器（§10：六源 + tick + 三路由） ============
   const taskmgrOffs: Array<() => void> = []
@@ -704,7 +737,7 @@ export function apply(ctx: HostContext, config: unknown): void {
         const rows: TaskSessionSeed[] = []
         const live = new Map<string, 'running' | 'idle'>()
         try {
-          const list = agentsSvc?.list?.() ?? []
+          const list = agentsSvc()?.list?.() ?? []
           for (const a of list) {
             const sid = sessionIdLike(a.session ?? a)
             if (sid === null) continue
@@ -712,7 +745,7 @@ export function apply(ctx: HostContext, config: unknown): void {
           }
         } catch { /* agents 不可用 → ghost 推导 */ }
         try {
-          const records = (await sessionQuerySvc?.listSessions()) ?? []
+          const records = (await sessionQuerySvc()?.listSessions()) ?? []
           const childrenOf = new Map<string, number>()
           for (const rec of records) {
             const header = rec.header as Record<string, unknown> | undefined
@@ -806,8 +839,12 @@ export function apply(ctx: HostContext, config: unknown): void {
       // exactOptionalPropertyTypes：token 仅在配置时落键
       cfg.adminToken !== undefined ? { token: cfg.adminToken } : {},
     )
-    const ws = ctx.get('webServer') as WebServerService | undefined
-    if (ws !== undefined && typeof ws.register === 'function') {
+    const wsRegisterRoutes = (svcInstance: unknown): void => {
+      const ws = svcInstance as WebServerService
+      if (typeof ws.register !== 'function') {
+        stderr('webServer service has no register — taskmgr routes not mounted')
+        return
+      }
       for (const r of taskRoutes.routes) {
         try { taskmgrOffs.push(ws.register(r)) } catch (e: unknown) {
           stderr(`taskmgr route register failed (${String(r.path)}): ${String((e as Error)?.message ?? e)}`)
@@ -815,6 +852,7 @@ export function apply(ctx: HostContext, config: unknown): void {
       }
       stderr(`taskmgr routes mounted: ${TASKS_PATH} ${TASKS_STREAM_PATH} ${TASKS_ACTION_PATH}`)
     }
+    mountOnService('webServer', 'taskmgr route register', wsRegisterRoutes)
     // 1s tick（无订阅者 5s 降频，§10.2）；unref 不阻停机
     let tickCount = 0
     const tick = setInterval(() => {
@@ -888,10 +926,13 @@ export function apply(ctx: HostContext, config: unknown): void {
       mode: cfg.gateway.mode,
       upstreamNames: Object.keys(cfg.upstreams),
     })
-    if (section !== null && spSvc !== undefined && typeof spSvc.section === 'function') {
-      spSvc.section(section)
-      stderr(`discipline section injected (mode=${cfg.gateway.mode})`)
-    }
+    mountOnService('systemPrompt', 'discipline section', (svcInstance) => {
+      const spSvc = svcInstance as SystemPromptService
+      if (section !== null && typeof spSvc.section === 'function') {
+        spSvc.section(section)
+        stderr(`discipline section injected (mode=${cfg.gateway.mode})`)
+      }
+    })
   } catch (e: unknown) {
     stderr(`discipline section failed: ${String((e as Error)?.message ?? e)} (§12.4 fail-open)`)
   }
@@ -961,12 +1002,12 @@ export function apply(ctx: HostContext, config: unknown): void {
   const ledgerReconcileView = (): Record<string, unknown> => {
     try { return { reconcile: ledger.reconcileReport().totals } } catch { return {} }
   }
-  const ws = ctx.get('webServer') as WebServerService | undefined
-  if (!ws) {
-    stderr('no webServer service (desktop host) — /agentos/status not mounted; diagnostics at gateway endpoints instead')
-  }
-  const unregister: (() => void) | null = ws
-    ? ws.register({
+  // 晚激活兼容（2026-10-21 真机修正）：webServer 可能晚于本壳激活，经
+  // mountOnService 等到场再挂；真缺席维持不挂（诊断改走网关端点）。
+  let statusUnregister: (() => void) | null = null
+  mountOnService('webServer', '/agentos/status register', (svcInstance) => {
+    const ws = svcInstance as WebServerService
+    statusUnregister = ws.register({
     kind: 'exact',
     path: STATUS_PATH,
     handler: async (_req, res) => {
@@ -997,14 +1038,16 @@ export function apply(ctx: HostContext, config: unknown): void {
           ledger: { mounted: true, ...(cfg.logDir !== undefined ? { path: join(cfg.logDir, 'delivery.ndjson') } : {}), ...ledgerReconcileView() },
           memPools: memPools.size,
           console: { mounted: consoleHost !== null, activeJobs: consoleJobIndex.size },
-          taskmgr: { mounted: taskmgrOffs.length > 0, reds: redBoard.list().length },
+          // auth：taskmgr 鉴权是否启用（配置显式 adminToken 才启用；生成态网关
+          // token 不回灌 taskmgr——E14 D2 据此判 SKIP 而非 FAIL，e-gates.md §D2）。
+          taskmgr: { mounted: taskmgrOffs.length > 0, auth: typeof cfg.adminToken === 'string' && cfg.adminToken !== '', reds: redBoard.list().length },
           sentinel: { mounted: sentinel !== null, active: sentinel?.activeItems() ?? [], alerts: sentinelAlerts.length },
           discipline: cfg.gateway.mode,
         },
       })
     },
   })
-  : null
+  })
 
   // ============ 12) effect 生命周期（依赖序手工逆排） ============
   ctx.effect(() => {
@@ -1018,7 +1061,7 @@ export function apply(ctx: HostContext, config: unknown): void {
       if (offUsage) { try { offUsage() } catch { /* 忽略 */ } }
       for (const off of taskmgrOffs) { try { off() } catch { /* 忽略 */ } }
       if (consoleHost !== null) { try { consoleHost.dispose() } catch { /* 尽力而为 */ } }
-      if (unregister) { try { unregister() } catch { /* 已被宿主先行卸载 */ } }
+      if (statusUnregister) { try { statusUnregister() } catch { /* 已被宿主先行卸载 */ } }
       const g = gw ?? await started.catch(() => null)
       if (g) {
         // §29.4-2：先拆预算闸门再 drain——排水期新请求按 DRAIN 帧答而非预算拦

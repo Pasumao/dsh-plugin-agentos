@@ -45,11 +45,14 @@ async function settle(audit) {
 async function waitForFile(file, turns = 200) {
   for (let i = 0; i < turns; i++) {
     try {
-      return await readFile(file, 'utf8');
+      const s = await readFile(file, 'utf8');
+      // appendFile 的 open('a') 与 write 之间可能被并发 readFile 捕到空文件
+      // （2026-10-21 真机环境磁盘时序下实证）——只对非空内容返回，空则继续轮询。
+      if (s.trim() !== '') return s;
     } catch (e) {
       if (e?.code !== 'ENOENT') throw e;
-      await new Promise((r) => setImmediate(r));
     }
+    await new Promise((r) => setImmediate(r));
   }
   throw new Error('waitForFile: 自动冲刷超时（微任务 flush 未落盘）');
 }

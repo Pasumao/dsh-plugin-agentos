@@ -33,10 +33,14 @@ const check = (name, ok, detail = '') => {
 function fakeHost({ withWebServer = true } = {}) {
   const cleanups = []
   const routes = new Map()
-  const webServer = { register(route) { routes.set(route.path, route); return () => routes.delete(route.path) } }
+  const services = new Map(withWebServer
+    ? [['webServer', { register(route) { routes.set(route.path, route); return () => routes.delete(route.path) } }]]
+    : [])
+  const deferred = [] // [deps, cb]——cordis ctx.inject 语义：deps 全部可用的时刻回调
   const base = {
     effect(cb) { const r = cb(); if (typeof r === 'function') cleanups.push(r); else if (r && typeof r.then === 'function') r.then((f) => { if (typeof f === 'function') cleanups.push(f) }) },
-    get(name) { return name === 'webServer' && withWebServer ? webServer : undefined },
+    get(name) { return services.get(name) },
+    inject(deps, cb) { deferred.push([deps, cb]) },
   }
   const ctx = new Proxy(base, {
     get(target, prop) {
@@ -44,7 +48,14 @@ function fakeHost({ withWebServer = true } = {}) {
       throw new Error(`cannot get property "${String(prop)}" without inject`)
     },
   })
-  return { cleanups, routes, ctx }
+  /** 模拟宿主服务晚激活（2026-10-21 真机时序：webServer 晚于插件壳 apply）。 */
+  const provide = (svcName, svc) => {
+    services.set(svcName, svc)
+    for (let i = deferred.length - 1; i >= 0; i--) {
+      if (deferred[i][0].every((d) => services.has(d))) { const [, cb] = deferred.splice(i, 1)[0]; cb() }
+    }
+  }
+  return { cleanups, routes, ctx, provide }
 }
 
 const freePort = async () => {
@@ -130,6 +141,21 @@ console.log('shell-check（插件壳宿主接入）')
   await host.cleanups[0]()
   await new Promise((r) => setTimeout(r, 80))
   check('S4d effect 停机', !(await portOpen(port)))
+}
+
+// ---- S6：服务晚激活（2026-10-21 desktop 真机时序）→ ctx.inject 等到场再挂 ----
+{
+  const port = await freePort()
+  const host = fakeHost({ withWebServer: false })
+  mod.apply(host.ctx, { port, upstreams: { t: { baseUrl: 'http://127.0.0.1:1', apiKeyEnv: 'NOPE' } } })
+  await new Promise((r) => setTimeout(r, 60))
+  check('S6a apply 时刻无服务 → 路由未注册', !host.routes.has('/agentos/status'))
+  host.provide('webServer', { register(route) { host.routes.set(route.path, route); return () => host.routes.delete(route.path) } })
+  check('S6b 服务到场 → /agentos/status 补挂', host.routes.has('/agentos/status'))
+  check('S6c 服务到场 → /agentos/tasks 三路由补挂', host.routes.has('/agentos/tasks'))
+  await host.cleanups[0]()
+  await new Promise((r) => setTimeout(r, 80))
+  check('S6d effect 停机', !(await portOpen(port)))
 }
 
 // ---- S5：端口被异己占用 → 降级不炸 ----

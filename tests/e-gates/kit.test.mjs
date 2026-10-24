@@ -60,14 +60,16 @@ test('格 1：mock --hang-rate 1.0 + admissionTimeoutMs=5000 → 503 QUEUE_TIMEO
   assert.equal(c.traffic.kind, 'echo-resend');
 });
 
-test('格 2：深队列全 hang（并发 2 / 准入 5s / deadline 6.5s）→ 503 ADMISSION_TIMEOUT + Retry-After 在场（行 2）', () => {
+test('格 2：深队列全 hang（并发 2 / admission 5s / T1 60s）→ 503 QUEUE_TIMEOUT + Retry-After 在场（行 2；判据修正 2026-10-21）', () => {
   const c = cellById(2);
   assert.deepEqual(c.mockArgs, ['--hang-rate', '1.0']);
   assert.equal(c.gatewayOverrides.gateway.concurrency, 2);
   assert.equal(c.gatewayOverrides.gateway.admissionTimeoutMs, 5000);
-  assert.equal(c.gatewayOverrides.gateway.deadlineMs, 6500);
+  // deadlineMs ≥ admissionTimeoutMs 是 normalizeConfig 硬机检（§5.2）——race 输给
+  // 调度核 T1 在当前架构不可配置；ADMISSION_TIMEOUT 帧待高-2 批后恢复预期。
+  assert.equal(c.gatewayOverrides.gateway.deadlineMs, 60000);
   assert.equal(c.expected.http, 503);
-  assert.equal(c.expected.code, 'ADMISSION_TIMEOUT');
+  assert.equal(c.expected.code, 'QUEUE_TIMEOUT');
   assert.match(c.expected.specialAssert, /Retry-After/);
   assert.ok(c.traffic.fanout >= 8, '深队列需多请求并发');
 });
@@ -83,7 +85,7 @@ test('格 3：打满 queueMax(64) 再发 1 条 → 429 BACKPRESSURE 无放大（
   assert.match(c.expected.specialAssert, /无放大/);
 });
 
-test('格 4：mock --fail-rate 0.8 熔断 open（窗 10s / openMs 15s / gate1=1）→ 503 CIRCUIT_OPEN（行 4）', () => {
+test('格 4：mock --fail-rate 0.8 熔断 open（窗 10s / openMs 15s / gate1=1）→ 503 QUEUE_TIMEOUT（行 4；判据修正 2026-10-21：§5.7 定版「open 排队不转发」）', () => {
   const c = cellById(4);
   assert.deepEqual(c.mockArgs, ['--fail-rate', '0.8']);
   assert.equal(c.gatewayOverrides.circuit.windowMs, 10000);
@@ -91,7 +93,10 @@ test('格 4：mock --fail-rate 0.8 熔断 open（窗 10s / openMs 15s / gate1=1�
   assert.equal(c.gatewayOverrides.circuit.failRatio, 0.5);
   assert.equal(c.gatewayOverrides.retry.gate1MaxAttempts, 1, 'gate1=1 让每请求快速失败入窗');
   assert.equal(c.expected.http, 503);
-  assert.equal(c.expected.code, 'CIRCUIT_OPEN');
+  // §5.7 定版：open 期间排队不转发（E3-d「open 期间排队不转发而非 503 砸脸」）——
+  // CIRCUIT_OPEN 契约行准入路径不可达（全树无 throw 点），open 态排队者由 admission
+  // 预算收成 QUEUE_TIMEOUT；死契约行回收/取舍归高-2 关联批仲裁。
+  assert.equal(c.expected.code, 'QUEUE_TIMEOUT');
   assert.match(c.expected.specialAssert, /open 窗内.*≈0|≈0/);
   assert.equal(c.traffic.kind, 'trip-circuit');
 });
@@ -150,9 +155,9 @@ test('矩阵不变量：每格 deadline ≥ admission、gate1 ≤ maxTotal ≤ 6
 test('矩阵：预期码与执行单 §1「网关错误」列逐格一致', () => {
   const expect = {
     1: [503, 'QUEUE_TIMEOUT'],
-    2: [503, 'ADMISSION_TIMEOUT'],
+    2: [503, 'QUEUE_TIMEOUT'],
     3: [429, 'BACKPRESSURE'],
-    4: [503, 'CIRCUIT_OPEN'],
+    4: [503, 'QUEUE_TIMEOUT'],
     5: [503, 'DRAIN'],
     6: [429, null],
     7: [500, null],
@@ -262,7 +267,7 @@ test('doctor：全绿形态（status ok / tasks 匿名 401 带 token 200 / stats
     ['http://x/agentos/tasks', (init) => ({ status: init.headers?.authorization ? 200 : 401, body: init.headers?.authorization ? { ok: true } : { ok: false } })],
     ['http://x/scheduler/stats', () => ({ status: 200, body: { scheduler: { upstreams: { 'glm-main': { busy: 0 } } } } })],
   ]);
-  const { rows, pass } = await runDoctor({ fetchImpl: f, base: 'http://x', token: 'tok' });
+  const { rows, pass } = await runDoctor({ fetchImpl: f, base: 'http://x', gatewayBase: 'http://x', token: 'tok' });
   assert.equal(pass, true);
   assert.equal(rows.filter((r) => r.status === 'PASS').length, rows.length);
   const d2 = rows.find((r) => r.id === 'D2');
@@ -272,7 +277,7 @@ test('doctor：全绿形态（status ok / tasks 匿名 401 带 token 200 / stats
 
 test('doctor：status 不可达 → D1 FAIL 且 D1b SKIP，整体 FAIL', async () => {
   const f = fakeFetch([]);
-  const { rows, pass } = await runDoctor({ fetchImpl: f, base: 'http://x', token: '' });
+  const { rows, pass } = await runDoctor({ fetchImpl: f, base: 'http://x', gatewayBase: 'http://x', token: '' });
   assert.equal(pass, false);
   assert.equal(rows.find((r) => r.id === 'D1').status, 'FAIL');
   assert.equal(rows.find((r) => r.id === 'D1b').status, 'SKIP');
@@ -285,7 +290,7 @@ test('doctor：doctor 视图回显工具名且重名 → D1b FAIL（duplicate）
     ['http://x/agentos/tasks', (init) => ({ status: init.headers?.authorization ? 200 : 401, body: {} })],
     ['http://x/scheduler/stats', () => ({ status: 200, body: { upstreams: { 'glm-main': {} } } })],
   ]);
-  const { rows, pass } = await runDoctor({ fetchImpl: f, base: 'http://x', token: 't' });
+  const { rows, pass } = await runDoctor({ fetchImpl: f, base: 'http://x', gatewayBase: 'http://x', token: 't' });
   const d1b = rows.find((r) => r.id === 'D1b');
   assert.equal(d1b.status, 'FAIL');
   assert.match(d1b.detail, /duplicate:mem_alloc/);
@@ -312,9 +317,48 @@ test('doctor：无 token 且匿名 200 → D2 SKIP（鉴权未启用形态），
     ['http://x/agentos/tasks', () => ({ status: 200, body: { ok: true } })],
     ['http://x/scheduler/stats', () => ({ status: 200, body: { upstreams: { 'glm-main': {} } } })],
   ]);
-  const { rows, pass } = await runDoctor({ fetchImpl: f, base: 'http://x', token: '' });
+  const { rows, pass } = await runDoctor({ fetchImpl: f, base: 'http://x', gatewayBase: 'http://x', token: '' });
   assert.equal(rows.find((r) => r.id === 'D2').status, 'SKIP');
   assert.equal(pass, true);
+});
+
+test('doctor：双基址（2026-10-21 真机修正）——D1/D2 走 base、D3 走 gatewayBase，互不串门', async () => {
+  const f = fakeFetch([
+    ['http://gui/agentos/status', () => ({ status: 200, body: OK_STATUS_BODY })],
+    ['http://gui/agentos/tasks', (init) => ({ status: init.headers?.authorization ? 200 : 401, body: {} })],
+    ['http://gw/scheduler/stats', () => ({ status: 200, body: { upstreams: { 'glm-main': {} } } })],
+    // 反向陷阱：gui 上若有 /scheduler/stats 也必须不被采用（D3 只认 gatewayBase）
+    ['http://gui/scheduler/stats', () => ({ status: 200, body: { upstreams: { trap: {} } } })],
+  ]);
+  const { rows, pass } = await runDoctor({ fetchImpl: f, base: 'http://gui', gatewayBase: 'http://gw', token: 'tok' });
+  assert.equal(pass, true);
+  assert.equal(rows.find((r) => r.id === 'D3').status, 'PASS');
+});
+
+test('doctor：taskmgr 鉴权未启用（status 自报 auth:false）→ D2 SKIP 并注明设计允许，不判 FAIL', async () => {
+  const body = { ...OK_STATUS_BODY, subsystems: { ...OK_STATUS_BODY.subsystems, taskmgr: { mounted: true, auth: false, reds: 0 } } };
+  const f = fakeFetch([
+    ['http://x/agentos/status', () => ({ status: 200, body })],
+    ['http://x/agentos/tasks', () => ({ status: 200, body: { ok: true } })],
+    ['http://x/scheduler/stats', () => ({ status: 200, body: { upstreams: { 'glm-main': {} } } })],
+  ]);
+  const { rows, pass } = await runDoctor({ fetchImpl: f, base: 'http://x', gatewayBase: 'http://x', token: 'whatever' });
+  const d2 = rows.find((r) => r.id === 'D2');
+  assert.equal(d2.status, 'SKIP');
+  assert.match(d2.detail, /鉴权未启用/);
+  assert.equal(pass, true);
+});
+
+test('doctor：taskmgr 鉴权启用（auth:true）但匿名 200 → D2 FAIL（闸门失效不是 SKIP）', async () => {
+  const body = { ...OK_STATUS_BODY, subsystems: { ...OK_STATUS_BODY.subsystems, taskmgr: { mounted: true, auth: true, reds: 0 } } };
+  const f = fakeFetch([
+    ['http://x/agentos/status', () => ({ status: 200, body })],
+    ['http://x/agentos/tasks', () => ({ status: 200, body: { ok: true } })],
+    ['http://x/scheduler/stats', () => ({ status: 200, body: { upstreams: { 'glm-main': {} } } })],
+  ]);
+  const { rows, pass } = await runDoctor({ fetchImpl: f, base: 'http://x', gatewayBase: 'http://x', token: 't' });
+  assert.equal(rows.find((r) => r.id === 'D2').status, 'FAIL');
+  assert.equal(pass, false);
 });
 
 test('doctor：stats 缺 glm-main → D3 FAIL 并点名实际 keys', async () => {
@@ -323,7 +367,7 @@ test('doctor：stats 缺 glm-main → D3 FAIL 并点名实际 keys', async () =>
     ['http://x/agentos/tasks', (init) => ({ status: init.headers?.authorization ? 200 : 401, body: {} })],
     ['http://x/scheduler/stats', () => ({ status: 200, body: { scheduler: { upstreams: { 'other': {} } } } })],
   ]);
-  const { rows, pass } = await runDoctor({ fetchImpl: f, base: 'http://x', token: 't' });
+  const { rows, pass } = await runDoctor({ fetchImpl: f, base: 'http://x', gatewayBase: 'http://x', token: 't' });
   const d3 = rows.find((r) => r.id === 'D3');
   assert.equal(d3.status, 'FAIL');
   assert.match(d3.detail, /other/);

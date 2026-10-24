@@ -30,6 +30,13 @@ export const AGENTOS_KNOWN_TOOLS = Object.freeze([
 export const DEFAULT_BASE = 'http://127.0.0.1:8391';
 
 /**
+ * 网关基址缺省（2026-10-21 真机修正）：D1/D2 的 /agentos/* 路由挂在宿主
+ * webServer（desktop GUI 端口，doctor 须 --base 指过去），D3 的 /scheduler/stats
+ * 在网关端口（插件恒 8391）——两者分开缺省，双基址各自独立传参。
+ */
+export const DEFAULT_GATEWAY_BASE = 'http://127.0.0.1:8391';
+
+/**
  * 从 status 载荷提取「doctor 视图工具名列表」（约定位置逐个探；缺席 → null）。
  * 兼容三种形态：string[]、{name}[]、{ names: string[] }。
  */
@@ -102,7 +109,7 @@ export async function fetchJson(fetchImpl, url, headers = {}) {
  * 跑全部 E14 判定。fetchImpl 注入（缺省全局 fetch）；token 可空（= 鉴权未配置形态）。
  * 返回 { rows, pass }：rows = [{ id, title, status: 'PASS'|'FAIL'|'SKIP', detail }]。
  */
-export async function runDoctor({ fetchImpl = globalThis.fetch, base = DEFAULT_BASE, token = '', upstreamAlias = 'glm-main' } = {}) {
+export async function runDoctor({ fetchImpl = globalThis.fetch, base = DEFAULT_BASE, gatewayBase = DEFAULT_GATEWAY_BASE, token = '', upstreamAlias = 'glm-main' } = {}) {
   const authHeaders = token !== '' ? { authorization: `Bearer ${token}` } : {};
   const rows = [];
 
@@ -136,9 +143,18 @@ export async function runDoctor({ fetchImpl = globalThis.fetch, base = DEFAULT_B
   }
 
   // ---- D2 /agentos/tasks Bearer 探活 ----
+  // taskmgr 鉴权态以 status 自报为准（subsystems.taskmgr.auth：配置显式
+  // adminToken 才启用；生成态网关 token 不回灌 taskmgr）——未启用时匿名 200
+  // 属设计允许（e-gates.md §D2），该项 SKIP 并注明而非 FAIL。
+  const authRaw = statusOk && statusPayload !== null && typeof statusPayload === 'object'
+    ? /** @type {any} */ (statusPayload).subsystems?.taskmgr?.auth
+    : undefined;
+  const taskmgrAuth = authRaw === true || authRaw === false ? authRaw : null; // 缺席 = 未知 → 走原判据
   const tasksPath = `${base}/agentos/tasks`;
   const anon = await fetchJson(fetchImpl, tasksPath, {});
-  if (token === '') {
+  if (taskmgrAuth === false) {
+    rows.push(row('D2', '/agentos/tasks Bearer 探活', 'SKIP', 'taskmgr 鉴权未启用（配置未设 adminToken，匿名 200 属设计允许——e-gates.md §D2）；需鉴权判据时在挂载配置设 adminToken 后复跑'));
+  } else if (token === '') {
     if (!anon.ok) rows.push(row('D2', '/agentos/tasks Bearer 探活', 'SKIP', `不可达：${anon.error}`));
     else if (anon.status === 200) rows.push(row('D2', '/agentos/tasks 路由探活', 'SKIP', '网关未配置 adminToken → 鉴权未启用（匿名 200）。需鉴权判据时在网关配置 adminToken 后复跑'));
     else rows.push(row('D2', '/agentos/tasks Bearer 探活', 'FAIL', `无 token 配置时预期 200（鉴权未启用），实际 HTTP ${anon.status}`));
@@ -154,8 +170,8 @@ export async function runDoctor({ fetchImpl = globalThis.fetch, base = DEFAULT_B
     }
   }
 
-  // ---- D3 /scheduler/stats + upstreams 在场 ----
-  const stats = await fetchJson(fetchImpl, `${base}/scheduler/stats`, {});
+  // ---- D3 /scheduler/stats + upstreams 在场（网关端口基址） ----
+  const stats = await fetchJson(fetchImpl, `${gatewayBase}/scheduler/stats`, {});
   const upstreams = stats.ok && stats.body !== null && typeof stats.body === 'object'
     ? /** @type {any} */ (stats.body)?.scheduler?.upstreams ?? /** @type {any} */ (stats.body)?.upstreams
     : undefined;

@@ -90,20 +90,27 @@ export const E11_CELLS = [
   {
     id: 2,
     key: 'admission-timeout-deep-queue',
-    injection: '排队深度 > deadline（多请求并发 + 全 hang）',
+    injection: '排队深度超 admission 预算（8 并发全 hang，并发 2）',
     mockArgs: ['--hang-rate', '1.0'],
-    gatewayOverrides: { gateway: { concurrency: 2, admissionTimeoutMs: 5000, deadlineMs: 6500 } },
+    gatewayOverrides: { gateway: { concurrency: 2, admissionTimeoutMs: 5000, deadlineMs: 60000 } },
     expected: {
       http: 503,
-      code: 'ADMISSION_TIMEOUT',
+      // 判据修正（2026-10-21，v0.10.0 审计复核）：normalizeConfig 强制
+      // deadlineMs ≥ admissionTimeoutMs（gateway.ts §5.2 机检），网关侧 admission
+      // race（admissionTimeoutMs）恒早于调度核 T1 硬顶（deadlineMs）——客户端
+      // 可见结局恒为 QUEUE_TIMEOUT（gateway.ts onAdmissionTimeout 帧，
+      // retryAfterMs=1000 ⇒ Retry-After 在场）。ADMISSION_TIMEOUT 帧当前仅
+      // 16MB 请求体路径例外可达；「race 超时交还调度核裁决」属高-2 专项批，
+      // 落地后本格预期应恢复 ADMISSION_TIMEOUT。
+      code: 'QUEUE_TIMEOUT',
       dshBehavior: '自动重发（同格 1）',
-      specialAssert: 'Retry-After 头在场',
+      specialAssert: 'Retry-After 头在场（网关 admission race 帧 retryAfterMs=1000）',
     },
     manualSteps: [
-      '在 dsh 侧短窗内并发多条消息制造深队列，观察 dsh 对 503 的重发节奏（不是立即放弃）',
+      '在 dsh 侧短窗内并发多条消息制造深队列（2 占槽挂死 + 6 排队），观察 dsh 对 503 的重发节奏（不是立即放弃）',
       '确认响应头 retry-after 在场（装配器已自动记录该头，此处核对 dsh 是否按头等待）',
     ],
-    traffic: { kind: 'fanout-hang', fanout: 8, note: '8 并发全 hang：2 占槽挂死 + 6 排队，deadlineMs 收紧到 6.5s 逼近硬顶' },
+    traffic: { kind: 'fanout-hang', fanout: 8, note: '8 并发全 hang：2 占槽挂死 + 6 排队，admissionTimeoutMs=5000 在网关侧 race 先杀 → 503 QUEUE_TIMEOUT（T1 deadlineMs 保持默认 60s 不参与客户端结局）' },
   },
   {
     id: 3,
@@ -132,13 +139,19 @@ export const E11_CELLS = [
     gatewayOverrides: { circuit: { windowMs: 10000, failRatio: 0.5, openMs: 15000 }, retry: { gate1MaxAttempts: 1, maxTotalAttempts: 6, absorb429Max: 3 } },
     expected: {
       http: 503,
-      code: 'CIRCUIT_OPEN',
-      dshBehavior: '按 Retry-After（=openMs 剩余）等待后重试',
-      specialAssert: 'open 窗内 mock 收到请求 ≈0',
+      // 判据修正（2026-10-21 真机 E11 首跑）：§5.7 方向差异定版——open 期间
+      // 「排队不转发，fail-open 于用户」（circuit.ts 头注 / E3-d 验收原文
+      // 「open 期间排队不转发而非 503 砸脸」）。§5.12 的 CIRCUIT_OPEN 契约行
+      // 在准入路径不可达（全树无 throw 点；open 态排队者由 admission race
+      // 收成 QUEUE_TIMEOUT）——与 ADMISSION_TIMEOUT 同族的死契约行，
+      // 契约行回收/取舍归高-2 关联批仲裁。
+      code: 'QUEUE_TIMEOUT',
+      dshBehavior: '自动重发（QUEUE_TIMEOUT 同族；open 窗内请求不被 503 砸脸，排队等半开探针）',
+      specialAssert: 'open 窗内 mock 收到请求 ≈0（排队不转发，§5.7 定版/E3-d）',
     },
     manualSteps: [
-      '熔断 open 后（客户端收 503 CIRCUIT_OPEN），核对 dsh 的重试落在 open 窗到期之后而非窗内空转',
-      '对 mock /__stats：open 窗内 received 计数不增长（装配器已采 open 窗前后两个快照）',
+      '熔断 open 后排队请求不吃 CIRCUIT_OPEN 即时 503（§5.7 定版：排队不转发）；open 态排队者在 admission 预算耗尽收 503 QUEUE_TIMEOUT，核对 dsh 对其自动重发',
+      '对 mock /__stats：open 窗内 received 计数不增长（装配器已采 open 窗前后两个快照——排队不转发的实证）',
     ],
     traffic: { kind: 'trip-circuit', maxBurst: 12, openWindowProbes: 2, note: 'gate1MaxAttempts=1 让每请求快速失败入窗，连发至熔断 open' },
   },

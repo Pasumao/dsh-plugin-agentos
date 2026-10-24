@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.10.1（真机验收修正批：E11/E14 判据修正 + 晚激活兼容 + E15 影子开窗）
+
+> 2026-10-21 真机首跑（desktop E 门验收）暴露的判据与时序问题修正 + E15 影子采集开窗。
+> 回归 selfcheck 15 + smoke 29 + shellcheck 21 + node:test **675 全绿**（0.10.0 基线 672 → +3）。
+
+- **晚激活兼容（真机修正 E14 D1/D2 404 根因）**：desktop 启动时序下宿主服务
+  （webServer/tools/systemPrompt/…）可能晚于本壳激活，apply 时刻 `ctx.get` 得 undefined
+  时「缺席」与「尚未到场」不可区分。`HostContext` 增可选 `inject`（deps 全可用后回调
+  一次，服务恒缺席则回调不执行——不炸宿主）；读取型用途改惰性 getter（用时现取），
+  急挂型用途（工具注册/路由挂载/纪律段/status 路由）统一走 `mountOnService`：已在则
+  立即挂、缺席则 `ctx.inject` 等到场再挂、真缺席维持跳过（§12.4 fail-open 语义不变；
+  一次性挂载，服务重建交宿主重载；inject 不可访问/被拒时响亮 stderr 并维持不挂）。
+- **E11 判据修正（死契约行回收，docs/e-gates.md）**：格 2 判据改 503 QUEUE_TIMEOUT +
+  Retry-After（normalizeConfig 强制 `deadlineMs ≥ admissionTimeoutMs`，§5.2 机检下
+  ADMISSION_TIMEOUT 出场窗结构性不存在——原「意外格」注记不成立）；格 4 依 §5.7 定版
+  「open 排队不转发、fail-closed 于上游 / fail-open 于用户」改判 503 QUEUE_TIMEOUT +
+  「open 窗内 mock ≈0」实证（全树无 throw CIRCUIT_OPEN 路径）。`CIRCUIT_OPEN` /
+  `ADMISSION_TIMEOUT` 两条死契约行的回收/实现取舍归高-2 专项批仲裁。
+- **E14 doctor 双基址**：`--base` 改指宿主 webServer（desktop = GUI 端口，D1/D2 的
+  `/agentos/*` 路由在宿主侧）、`--gateway-base`（缺省 8391）指插件网关（D3
+  `/scheduler/stats`）；旧单基址形态在 desktop 上 D1/D2 恒 404。D2 改按 status
+  `subsystems.taskmgr.auth` 自报判定，匿名 200 不再误判 FAIL。
+- **E15 影子开窗**：新增 `scripts/shadow-capture.mjs`（shadow-profile.json 单拍幂等
+  采样器，60s 一拍由 schtasks 调度，`--keep` 滚动保留，源缺席静默容忍）；挂载态
+  cordis.patch.yml 显式配 `logDir`（审计/台账/shadow 快照统一落盘，缺省纯内存时
+  影子序列无从采样）。
+- **版本勘误沿用登记**：VERSION 文件三件套本批随批升 0.10.0 → 0.10.1。
+
 ## 0.10.0（预算限额进配置 + sentinel 数据源修复：对照审计首批 + 登记项①清零）
 
 > 子智能体 C（worktree feat/budget-limits）+ 架构师契约桩预提交（master=5361233：

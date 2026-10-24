@@ -26,7 +26,7 @@
 2. （如需 M3/M8-live）重启 desktop 前：改完 live 配置、确认 rollback/restore.mjs 可用
 3. 重启 desktop；启动时逐条看 stderr：
    无 "skipping profile bundle"、无 "duplicate loader entry id"（E14 人工判据 ①）
-4. node scripts/e-gates/e14-doctor.mjs         # E14 机判三项
+4. node scripts/e-gates/e14-doctor.mjs --base http://127.0.0.1:<GUI端口>   # E14 机判（GUI端口=desktop webServer；D3 自动走网关 8391）
 5. node scripts/e-gates/e11-cell.mjs --list    # 过一遍八格矩阵
    node scripts/e-gates/e11-cell.mjs --cell 1  # 逐格跑；脚本会停在你面前等人工观察
    ... --cell 8
@@ -82,9 +82,9 @@ node scripts/e-gates/e11-cell.mjs --cell <1..8> [--gateway <dist/gateway/index.j
 | # | 注入 | 预期 | 自动驱动 |
 |---|---|---|---|
 | 1 | mock `--hang-rate 1.0` + 准入 5s | 503 QUEUE_TIMEOUT，同指纹回声提级 | 同 identity 两连发（body 逐发变化避开 dedup 窗） |
-| 2 | 深队列全 hang（并发 2/准入 5s/deadline 6.5s） | 503 ADMISSION_TIMEOUT + Retry-After | 8 并发 fan-out |
+| 2 | 深队列全 hang（并发 2/准入 5s/T1 60s） | 503 QUEUE_TIMEOUT + Retry-After（判据修正 2026-10-21，见下方实现者注） | 8 并发 fan-out |
 | 3 | 打满 queueMax(64) 再发 1 条 | 429 BACKPRESSURE 无放大 | 65 发填充 + 探针恰 1 发 |
-| 4 | mock `--fail-rate 0.8` 熔断 | 503 CIRCUIT_OPEN，open 窗 mock ≈0 | 连发至 open + 窗内探针（前后 /__stats 差值） |
+| 4 | mock `--fail-rate 0.8` 熔断 | 503 QUEUE_TIMEOUT（判据修正 2026-10-21：§5.7 定版「open 排队不转发」，见实现者注），open 窗 mock ≈0 | 连发至 open + 窗内探针（前后 /__stats 差值） |
 | 5 | admin/drain 后探针 | 503 DRAIN，Retry-After ≥ 剩余排水 | 慢请求占在途 → POST /drain → 探针 |
 | 6 | mock capacity 429 + 吸收用尽 | 429 透传 + Retry-After，429_ABSORB ≤上限 | 3 并发打容量 1 |
 | 7 | mock `--fail-rate 1.0` | 末个上游 5xx 原样透传（定版），总尝试 ≤6 | 单发（mock received 应 = 3） |
@@ -101,8 +101,20 @@ node scripts/e-gates/e11-cell.mjs --cell <1..8> [--gateway <dist/gateway/index.j
   通过判据不变：mock 自报 received=3 + 端到端总尝试 ≤6（与响应形态无关）。
 - **格 2**：v1 standalone 的排队等待者由请求级准入竞时（admissionTimeoutMs）先收
   QUEUE_TIMEOUT，调度器硬顶 ADMISSION_TIMEOUT 在 deadlineMs≈admissionTimeoutMs 时才
-  有出场窗——故把 deadlineMs 收到 6.5s 逼近硬顶。真机若仍只见 QUEUE_TIMEOUT，
-  属「意外格」记录进附表（这正是 E11 要抓的映射语义差异）。
+  有出场窗——但 normalizeConfig 强制 `deadlineMs ≥ admissionTimeoutMs`（§5.2 机检），
+  该出场窗在合法配置下**结构性不存在**（2026-10-21 v0.10.0 审计复核定论；原文
+  「真机若仍只见 QUEUE_TIMEOUT 属意外格」不成立——恒见 QUEUE_TIMEOUT 不是意外而是
+  必然）。判据已按当前架构修正为 503 QUEUE_TIMEOUT + Retry-After 在场（admission
+  race 帧 retryAfterMs=1000）；`ADMISSION_TIMEOUT` 客户端可见须待高-2 专项批
+  「race 超时交还调度核裁决」落地后恢复。
+- **格 4**：执行单原预期「503 CIRCUIT_OPEN + Retry-After」。**2026-10-21 真机首跑
+  定论**：与格 2 同族的死契约行——§5.7 方向差异定版明确「open 期间**排队不转发**、
+  fail-closed 于上游 / fail-open 于用户」（circuit.ts 头注；E3-d 验收原文「open 期间
+  排队不转发而非 503 砸脸」），全树无任何 throw `CIRCUIT_OPEN` 的代码路径，open 态
+  排队者由 admission 预算收成 QUEUE_TIMEOUT（真机实测：open 时刻起 mock received
+  零增长，排队请求 10s 后 503 QUEUE_TIMEOUT）。判据修正为 503 QUEUE_TIMEOUT +
+  「open 窗内 mock ≈0」实证；`CIRCUIT_OPEN`/`ADMISSION_TIMEOUT` 两条死契约行的
+  回收或实现取舍归高-2 关联批仲裁。
 - **格 5**：DRAIN 帧的 Retry-After = 全量 drainMs（≥ 剩余排水秒数），与执行单断言
   「≥ 剩余」相容；mock 用 `--latency-ms 8000` 占住在途，防止 0 在途时排水提前收摊、
   探针打在已关闭的监听上。
@@ -114,18 +126,25 @@ node scripts/e-gates/e11-cell.mjs --cell <1..8> [--gateway <dist/gateway/index.j
 ## e14-doctor.mjs（§4 E14 机判子集）
 
 ```powershell
-node scripts/e-gates/e14-doctor.mjs [--base http://127.0.0.1:8391] [--token <t>] [--upstream glm-main]
+node scripts/e-gates/e14-doctor.mjs --base http://127.0.0.1:<GUI端口> [--gateway-base http://127.0.0.1:8391] [--token <t>] [--upstream glm-main]
 ```
 
 token 来源：`--token` > 环境变量 `AGENTOS_ADMIN_TOKEN` > 仓库根 `gateway-token.txt`。
+
+> **双基址（2026-10-21 真机修正）**：`--base` 是宿主 webServer（desktop = GUI 端口，
+> 即本会话浏览器地址的 origin）——D1/D2 的 `/agentos/*` 路由挂在宿主 webServer 上；
+> `--gateway-base`（缺省 8391）是插件网关——D3 的 `/scheduler/stats` 在那里。旧单基址
+> 形态在 desktop 上 D1/D2 恒 404，勿再用 8391 当 `--base`。
 
 - **D1** `/agentos/status` 可达且 `ok=true`（带 Bearer）；
 - **D1b** doctor 视图工具重名检测为空（E14 判据）：status 若回显工具名视图则对它做
   duplicate/collision 检测；v0.7.0 的 status 未回显工具名 → 退化为「插件已知工具面
   （mem 九件 + console 两件）内部零重名」+ 注明外部撞名转人工（启动日志无
   `duplicate loader entry id` / `tools registration failed`）；
-- **D2** `/agentos/tasks` Bearer 探活：无 token 401 / 有 token 200；网关未配置
-  adminToken 时鉴权未启用（匿名 200）→ 该项 SKIP 并注明；
+- **D2** `/agentos/tasks` Bearer 探活：无 token 401 / 有 token 200；taskmgr 鉴权未启用
+  （status `subsystems.taskmgr.auth:false`——配置未显式设 adminToken；生成态网关 token
+  刻意不回灌 taskmgr，因客户端面板 token 走配置注入）→ 该项 SKIP 并注明（2026-10-21
+  起按 status 自报判定，匿名 200 不再误判 FAIL）；
 - **D3** `/scheduler/stats` 可读且 `upstreams.glm-main` 在场。
 
 **E14 人工清单**（机判之外，缺一不可）：
