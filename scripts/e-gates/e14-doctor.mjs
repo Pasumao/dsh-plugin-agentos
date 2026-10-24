@@ -6,7 +6,8 @@
  * 启动日志无 skipping / 无 duplicate loader entry id、context-trim 门控、
  * 五插件功能冒烟——见 docs/e-gates.md 的人工清单）：
  *   D1 GET /agentos/status（带 Bearer）可达且 ok=true
- *   D1b doctor 视图工具重名检测为空（E14 判据；逻辑在 lib/doctor-core.mjs）
+ *   D1b doctor 视图工具重名检测为空（E14 判据；逻辑在 lib/doctor-core.mjs；
+ *      v0.11 中批⑪起消费 status 的 doctor.toolNames 视图真核对，视图缺席判 FAIL）
  *   D2 /agentos/tasks 路由 Bearer 探活：无 token 401 / 有 token 200
  *      （taskmgr 鉴权未启用时匿名 200 → SKIP 并注明，e-gates.md §D2）
  *   D3 /scheduler/stats 可读且 upstreams.glm-main 在场（网关端口）

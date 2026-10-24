@@ -182,8 +182,10 @@ try {
     const mock = await makeMock({})
     const { gw } = await makeGateway(mock, { gateway: { concurrency: 1, admissionTimeoutMs: 400, deadlineMs: 600000 } })
     cleanup.push(() => mock.server.close(), () => gw.close())
-    mock.st.hangMs = 1500
-    const r1 = postChat(gw.port) // 占住唯一 slot（hang 1.5s）
+    // 高-2 批后排队者由调度核 watchdog 收（队首豁免窗 = 准入预算 +1000ms ≈1.55s）——
+    // hang 须显著长于豁免窗，否则 slot 在击杀前释放、第二请求照常放行（原 1.5s 恰卡界）。
+    mock.st.hangMs = 4000
+    const r1 = postChat(gw.port) // 占住唯一 slot（hang 4s）
     await wait(150) // 等 r1 拿到 slot
     const r2 = await postChat(gw.port)
     check('D1 第二请求 503 QUEUE_TIMEOUT', r2.status === 503, `status=${r2.status}`)

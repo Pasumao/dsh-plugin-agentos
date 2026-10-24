@@ -8,7 +8,7 @@
  *
  * P1 参数决策（设计说明.md P1 参数决策表，原样保留）：
  *   - watchdog 豁免窗（队首 + 满载时豁免一次）：固定 +1000ms（fixed 态保留为对照模式）
- *   - 指纹回声窗口：60s；凡 QUEUE_TIMEOUT 即记
+ *   - 指纹回声窗口：60s；凡排队超时（QUEUE_TIMEOUT / ADMISSION_TIMEOUT）即记
  *   - E[service] 冷启动估计：30s（滚动窗口 32 的成功样本很快替代）
  *   - DRR：子队列放行后重插 Map 尾（保持 items 引用不变，插入序即轮询序）
  *   - starveN = 8 / agingPromoteMs = 30000（batch 防饿死双参数，§5.2）
@@ -18,10 +18,11 @@
  * §30-P2 丢失件恢复（v0.8.0 批次，2026-10-15；历史依据 docs/p2b-notes.md §4/§5/§3）：
  *   - queueDeadlineMode（缺省 'fixed'）：fixed = P1 现状（队首+满载豁免恰一次 +1000ms，
  *     行为逐位不变，E4 对照口径）；adaptive = 精细豁免 waiveExtensionMs（位置感知
- *     waves × 在途剩余 E[service]，仍豁免一次、T1（deadlineMs，从到达起算）封顶——
- *     p2b 原文记 `min(deadline+ext, arrivedAt+admissionTimeoutMs)`，legacy 的
- *     admissionTimeoutMs 即 T1 硬顶；TS 侧 T1 键 = deadlineMs（normalizeConfig 保证
- *     deadlineMs ≥ admissionTimeoutMs），豁免窗落在 [deadline, arrivedAt+deadlineMs) 内）。
+ *     waves × 在途剩余 E[service]，仍豁免一次、T1（queueHardCapMs，从到达起算）
+ *     封顶——p2b 原文记 `min(deadline+ext, arrivedAt+admissionTimeoutMs)`，legacy 的
+ *     admissionTimeoutMs 即 T1 硬顶；TS 侧 T1 键 = queueHardCapMs（高-2 批由双义键
+ *     deadlineMs 拆分更名；normalizeConfig 保证 queueHardCapMs ≥ admissionTimeoutMs），
+ *     豁免窗落在 [deadline, arrivedAt+queueHardCapMs) 内）。
  *   - reserveSlotForHigh（缺省 false，§18）：pump 拦截 starveN 强推的 batch 候选——
  *     只剩最后一档空位（busy ≥ sem−1）且 high 在等时扣留该空位给 high。
  *   - identityDispatchSnapshot()：per-identity 轮询核对视图（键 `prio|mode|identityKey`、
@@ -158,7 +159,7 @@ function promote(prio: Priority): Priority {
  *
  * 「剩余估计」= 当前波次在途剩余（E − 已耗均长）+ 后续波次按整 E（保守）；
  * 下限 1000ms（P1 保底：估计趋 0 不得立即再杀）。T1 封顶（不越过
- * arrivedAt + deadlineMs）在调用方（onTick）做——本函数只出未封顶值。
+ * arrivedAt + queueHardCapMs）在调用方（onTick）做——本函数只出未封顶值。
  * 纯函数导出：位置/在途两通道的数量行为直接单测（tests/sched/）。
  */
 export function waiveExtensionMs(params: {
@@ -377,7 +378,7 @@ export class Unit {
 
   /**
    * 自适应 deadline（§5.2）：arrivedAt + admissionTimeoutMs（基项）+
-   * (queueAhead / sem) × E[service]。不越 T1 硬顶（onTick 另判 deadlineMs）。
+   * (queueAhead / sem) × E[service]。不越 T1 硬顶（onTick 另判 queueHardCapMs）。
    */
   computeDeadline(item: QItem, admissionTimeoutMs: number, defaultServiceMs: number): number {
     const e = this.meanServiceMs(defaultServiceMs);
@@ -395,8 +396,11 @@ export class Unit {
 export interface SchedulerOptions {
   mode: 'shadow' | 'enforce';
   admissionTimeoutMs: number;
-  /** T1 硬顶 watchdog（watchdog，从到达起算；不覆盖 T2 在途——T2 由 proxy killAfterMs 管）。 */
-  deadlineMs: number;
+  /**
+   * T1 准入硬顶 ms（从到达起算；§5.2）。高-2 批由 deadlineMs 拆分更名
+   * （queueHardCapMs）；本核内语义不变——watchdog 触顶出 ADMISSION_TIMEOUT。
+   */
+  queueHardCapMs: number;
   /** §5.6 令牌桶：per-upstream RPM；null = 停用（P2 起默认 240，§14）。 */
   rpm?: number | null;
   /** §5.6 burst；缺省派生 concurrency。 */
@@ -427,6 +431,15 @@ export interface SchedulerOptions {
    * smoke/测试经 gateway.queueMax 收紧构造「重入队即满水位」。
    */
   queueMax?: number;
+  /**
+   * §14.1（v0.11 中批④）：per-upstream 初始并发覆盖（id → 值；未列出的 upstream
+   * 回退构造参数 concurrency）。域合法性（≥1、界内）由 normalizeConfig 负责。
+   */
+  perUpstreamConcurrency?: Record<string, number>;
+  /** §5.5（v0.11 中批⑧）：AIMD 并发下界，缺省 1（原硬编码值，行为零变化）。 */
+  minConcurrency?: number;
+  /** §5.5（v0.11 中批⑧）：AIMD 并发上界，缺省 max(2, 2×base)（原硬编码式）。 */
+  maxConcurrency?: number;
   /**
    * B3 身份台账（statsSnapshot 挂载 identities 段；实例由 gateway 注入并自行
    * attach 到 events。结构化注入：本模块不 import 实现类，测试可注入 fake）。
@@ -509,10 +522,6 @@ export class LlmScheduler {
     // §19：水位门缺省 0.9、排队上限缺省 64（= v0.9.0 前硬编码值，缺省行为零变化）。
     this.queueFullRatio = opts.queueFullRatio ?? 0.9;
     this.queueMax = opts.queueMax ?? 64;
-    // minC/maxC 决策：契约只传基础并发，TS 版按 1 / 2×base 定界（JS 版来自
-    // normalizeConfig 的 minConcurrency/maxConcurrency，语义等价：AIMD 在界内逼近）。
-    const minC = 1;
-    const maxC = Math.max(2, concurrency * 2);
     const p2 = {
       rpm: opts.rpm ?? null,
       rpmBurst: opts.rpmBurst ?? null,
@@ -520,11 +529,18 @@ export class LlmScheduler {
       aimd: opts.aimd ?? { successStreak: 20, latencyTargetMs: 350, settlementMs: 5_000 },
     };
     const hooks = { onBucketAvailable: (unit: Unit) => this.pump(unit), now: this.now };
+    // §5.5（v0.11 中批⑧）：AIMD 并发界可配——min 缺省 1、max 缺省按 base 派生
+    // max(2, 2×base)（原硬编码式，缺省行为零变化）。per-upstream baseConcurrency
+    //（v0.11 中批④）覆盖该 upstream 的 AIMD 起点；其 base 高于全局 max 时不钳死
+    // AIMD 上界（maxC 取两者较大——显式覆盖的容量意图优先于全局界）。
+    const minC = opts.minConcurrency ?? 1;
     for (const id of upstreams) {
       const ov = opts.perUpstreamRpm?.[id];
       if (ov !== undefined) this.rpmOverridden.add(id);
+      const c0 = opts.perUpstreamConcurrency?.[id] ?? concurrency;
+      const maxC = Math.max(opts.maxConcurrency ?? Math.max(2, c0 * 2), c0);
       const uP2 = ov ? { ...p2, rpm: ov.rpm, rpmBurst: ov.rpmBurst } : p2;
-      this.units.set(id, new Unit(id, opts.mode, concurrency, minC, maxC, uP2, hooks));
+      this.units.set(id, new Unit(id, opts.mode, c0, minC, maxC, uP2, hooks));
     }
     this.tickTimer = setInterval(() => this.onTick(), 250);
     this.tickTimer.unref?.();
@@ -941,7 +957,10 @@ export class LlmScheduler {
           this.events.emit('circuit', { upstream: unit.id, from: prev, to: cs, why: circuitWhy(prev, cs) });
         }
       }
-      // watchdog：自适应 deadline 与 deadlineMs 硬顶（T1，从到达起算；§5.2/§18）。
+      // watchdog：自适应 deadline 与 queueHardCapMs 硬顶（T1，从到达起算；§5.2/§18）。
+      // 高-2 批注：本 watchdog 的结算（QUEUE_TIMEOUT / ADMISSION_TIMEOUT）自
+      // 「准入超时裁决交还调度核」起经网关 acquire 拒绝帧真实可达（E11 格 2），
+      // 不再只是单测面——网关不再自设 admission race 先杀。
       // §19：parked item（notBefore 门）照常受扫——真死仍由 ADMISSION/QUEUE_TIMEOUT
       // 收（门只推迟放行，不豁免 deadline/T1）。
       let gateExpired = false; // §19：本拍内发现「门已到期」→ 拍末兜底唤醒 pump
@@ -951,22 +970,23 @@ export class LlmScheduler {
         for (const items of [...qMap.values()]) {
           for (const item of items) {
             if (item.notBefore !== undefined && item.notBefore <= now) gateExpired = true;
-            const hardDeadline = item.arrivedAt + this.opts.deadlineMs;
+            const hardDeadline = item.arrivedAt + this.opts.queueHardCapMs;
             if (now > hardDeadline) { this.timeout(unit, item, 'ADMISSION_TIMEOUT'); continue; }
             if (now > item.deadline) {
               // 队首且满载 → 豁免一次（§5.2）。对照开关（§30-P2 恢复，缺省 fixed）：
               //   fixed    = P1 现状：固定 +1000ms，无封顶（行为逐位不变，E4 对照口径）；
               //   adaptive = 精细豁免 waiveExtensionMs（位置感知 waves × 在途剩余
               //              E[service]，仍豁免一次），T1 封顶——豁免只在
-              //              [deadline, arrivedAt+deadlineMs) 内伸展，「真死」仍由
+              //              [deadline, arrivedAt+queueHardCapMs) 内伸展，「真死」仍由
               //              ADMISSION_TIMEOUT 杀得出（E4 双向验收）。legacy p2b 的
               //              「min(deadline+ext, arrivedAt+admissionTimeoutMs)」中
-              //              admissionTimeoutMs 即其 T1 键；TS 侧 T1 键 = deadlineMs。
+              //              admissionTimeoutMs 即其 T1 键；TS 侧 T1 键 =
+              //              queueHardCapMs（高-2 批由 deadlineMs 拆分更名）。
               //              豁免绝不缩短既有 deadline（已越过 T1 的估计保持原判）。
               if (!item.deadlineWaived && this.isHeadOfQueue(unit, item) && unit.busy >= this.effectiveSemLimit(unit)) {
                 item.deadlineWaived = true;
                 if (this.deadlineMode === 'adaptive') {
-                  const t1 = item.arrivedAt + this.opts.deadlineMs;
+                  const t1 = item.arrivedAt + this.opts.queueHardCapMs;
                   const ext = waiveExtensionMs({
                     eServiceMs: unit.meanServiceMs(this.defaultServiceMs),
                     elapsedMs: unit.meanElapsedMs(now),
@@ -1052,7 +1072,11 @@ export class LlmScheduler {
     }
     const waited = this.now() - item.arrivedAt;
     item.result = 'error';
+    // §5.12 契约：ADMISSION_TIMEOUT → 503 + Retry-After（T1 硬顶真死；值取 1000ms
+    // 同旧准入 race 帧，dsh 自动重发语义不变）。高-2 批起本路径经网关交还裁决真实
+    // 可达（E11 格 2），Retry-After 契约行自此兑现。
     item.rejectGate(new GatewayError(code, `queued request timed out (waited ${waited}ms)`, {
+      ...(code === 'ADMISSION_TIMEOUT' ? { retryAfterMs: 1000 } : {}),
       context: { waitedMs: waited, queueLen: unit.queueLen() },
     }));
   }
@@ -1135,7 +1159,6 @@ export class LlmScheduler {
       if (cu !== undefined) view.cache = cu;
       upstreams[id] = view;
     }
-    void this.queuedSamples; // P50/P95 明细由 stats 模块（C9）消费，见 AuditLog/SelfHealth
     void this.startedAt;
     // ---- §5.1 顶层段（只增不减：identities/identityModes/usage/cache/identityDispatch）----
     const out: SchedulerStats = { upstreams };
@@ -1145,6 +1168,15 @@ export class LlmScheduler {
       out.identities = this.opts.identityLedger.snapshot((key) => this.queuedCountOf(key));
     }
     if (cacheSnap !== null) out.cache = cacheSnap;
+    // ---- §5.2（v0.11 中批⑦）：排队耗时分位段（queuedSamples 接上消费；
+    // 分位公式与 SelfHealth.pct 同式：floor(n·p) 夹末位；无样本 = 0/0/0）----
+    if (this.queuedSamples.length > 0) {
+      const sorted = [...this.queuedSamples].sort((a, b) => a - b);
+      const qof = (p: number): number => sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * p))] ?? 0;
+      out.queue = { samples: this.queuedSamples.length, p50Ms: qof(0.5), p95Ms: qof(0.95) };
+    } else {
+      out.queue = { samples: 0, p50Ms: 0, p95Ms: 0 };
+    }
     out.identityDispatch = this.identityDispatchSnapshot(); // §30-P2 恢复（v0.8.0）
     return out;
   }

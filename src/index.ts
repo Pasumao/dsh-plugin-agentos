@@ -711,6 +711,9 @@ export function apply(ctx: HostContext, config: unknown): void {
   }
 
   // ============ 6) 工具注册（§9.2 mem＿＊ 九件；console＿＊ 随 P4） ============
+  // E14 D1b（v0.11 中批⑪）：注册工具名收集——/agentos/status 的 doctor.toolNames
+  // 视图数据源，doctor 重名检测从「退化常真断言」升级为真核对。
+  const registeredToolNames: string[] = []
   mountOnService('tools', 'tools registration', (svcInstance) => {
     const toolsSvc = svcInstance as ToolsService
     if (typeof toolsSvc.register !== 'function') {
@@ -718,14 +721,14 @@ export function apply(ctx: HostContext, config: unknown): void {
       return
     }
     const memTools = createMemTools({ memPoolFor: (cwd) => memPoolFor(cwd), onSessionSeen })
-    for (const def of memTools) toolsSvc.register(def)
+    for (const def of memTools) { toolsSvc.register(def); registeredToolNames.push(def.name) }
     if (trackedConsoleHost !== null) {
       const consoleTools = createConsoleTools({
         consoleHost: trackedConsoleHost,
         onNotify: onConsoleNotify,
         onSessionSeen,
       })
-      for (const def of consoleTools) toolsSvc.register(def)
+      for (const def of consoleTools) { toolsSvc.register(def); registeredToolNames.push(def.name) }
     }
   })
 
@@ -1032,6 +1035,9 @@ export function apply(ctx: HostContext, config: unknown): void {
         version: VERSION,
         shellMode: g.mode,
         gateway: health,
+        // E14 D1b（v0.11 中批⑪）：doctor 视图工具名回显（注册清单原样，重复
+        // 本身就是 doctor 要抓的信号——不在这里去重）。
+        doctor: { toolNames: [...registeredToolNames] },
         subsystems: {
           bus: bus.snapshot(),
           budget: { mounted: true, ...budgetStatusView() },

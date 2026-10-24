@@ -42,7 +42,7 @@ export function baseGatewayConfig({ port = 8397, logDir } = {}) {
       mode: 'enforce',
       concurrency: 4,
       admissionTimeoutMs: 10000,
-      deadlineMs: 60000,
+      queueHardCapMs: 60000,
       drainMs: 5000,
     },
     retry: { gate1MaxAttempts: 3, maxTotalAttempts: 6, absorb429Max: 3 },
@@ -92,32 +92,30 @@ export const E11_CELLS = [
     key: 'admission-timeout-deep-queue',
     injection: '排队深度超 admission 预算（8 并发全 hang，并发 2）',
     mockArgs: ['--hang-rate', '1.0'],
-    gatewayOverrides: { gateway: { concurrency: 2, admissionTimeoutMs: 5000, deadlineMs: 60000 } },
+    gatewayOverrides: { gateway: { concurrency: 2, admissionTimeoutMs: 5000, queueHardCapMs: 60000 } },
     expected: {
       http: 503,
-      // 判据修正（2026-10-21，v0.10.0 审计复核）：normalizeConfig 强制
-      // deadlineMs ≥ admissionTimeoutMs（gateway.ts §5.2 机检），网关侧 admission
-      // race（admissionTimeoutMs）恒早于调度核 T1 硬顶（deadlineMs）——客户端
-      // 可见结局恒为 QUEUE_TIMEOUT（gateway.ts onAdmissionTimeout 帧，
-      // retryAfterMs=1000 ⇒ Retry-After 在场）。ADMISSION_TIMEOUT 帧当前仅
-      // 16MB 请求体路径例外可达；「race 超时交还调度核裁决」属高-2 专项批，
-      // 落地后本格预期应恢复 ADMISSION_TIMEOUT。
-      code: 'QUEUE_TIMEOUT',
+      // 高-2 专项批（2026-10-24）落地「race 超时交还调度核裁决」：网关不再自设
+      // admission race 先杀，超时判决权在调度核 watchdog——深队列成员的自适应
+      // deadline 估计（queueAhead/sem × E[service]）越 T1（queueHardCapMs=60s）
+      // → ADMISSION_TIMEOUT（503 + Retry-After=1s）契约行自此真实可达（恢复
+      // §5.12 原契约）。队首豁免窗内件可能先收 QUEUE_TIMEOUT（同族两码并存）。
+      code: 'ADMISSION_TIMEOUT',
       dshBehavior: '自动重发（同格 1）',
-      specialAssert: 'Retry-After 头在场（网关 admission race 帧 retryAfterMs=1000）',
+      specialAssert: 'Retry-After 头在场（调度核 timeout 帧 retryAfterMs=1000）；audit 出现 action=timeout code=ADMISSION_TIMEOUT 行',
     },
     manualSteps: [
       '在 dsh 侧短窗内并发多条消息制造深队列（2 占槽挂死 + 6 排队），观察 dsh 对 503 的重发节奏（不是立即放弃）',
       '确认响应头 retry-after 在场（装配器已自动记录该头，此处核对 dsh 是否按头等待）',
     ],
-    traffic: { kind: 'fanout-hang', fanout: 8, note: '8 并发全 hang：2 占槽挂死 + 6 排队，admissionTimeoutMs=5000 在网关侧 race 先杀 → 503 QUEUE_TIMEOUT（T1 deadlineMs 保持默认 60s 不参与客户端结局）' },
+    traffic: { kind: 'fanout-hang', fanout: 8, note: '8 并发全 hang：2 占槽挂死 + 6 排队；准入超时裁决交还调度核（高-2），深队列成员越 T1（queueHardCapMs=60s）→ 503 ADMISSION_TIMEOUT' },
   },
   {
     id: 3,
     key: 'backpressure-queue-full',
     injection: '先打满 queueMax（64）再发 1 条',
     mockArgs: ['--hang-rate', '1.0'],
-    gatewayOverrides: { gateway: { concurrency: 1, admissionTimeoutMs: 30000, deadlineMs: 60000 } },
+    gatewayOverrides: { gateway: { concurrency: 1, admissionTimeoutMs: 30000, queueHardCapMs: 60000 } },
     expected: {
       http: 429,
       code: 'BACKPRESSURE',
@@ -139,12 +137,12 @@ export const E11_CELLS = [
     gatewayOverrides: { circuit: { windowMs: 10000, failRatio: 0.5, openMs: 15000 }, retry: { gate1MaxAttempts: 1, maxTotalAttempts: 6, absorb429Max: 3 } },
     expected: {
       http: 503,
-      // 判据修正（2026-10-21 真机 E11 首跑）：§5.7 方向差异定版——open 期间
+      // 判据定版回收（2026-10-24，高-2 专项批）：§5.7 方向差异定版——open 期间
       // 「排队不转发，fail-open 于用户」（circuit.ts 头注 / E3-d 验收原文
       // 「open 期间排队不转发而非 503 砸脸」）。§5.12 的 CIRCUIT_OPEN 契约行
-      // 在准入路径不可达（全树无 throw 点；open 态排队者由 admission race
-      // 收成 QUEUE_TIMEOUT）——与 ADMISSION_TIMEOUT 同族的死契约行，
-      // 契约行回收/取舍归高-2 关联批仲裁。
+      // 正式定版回收：全树无 throw 点、不新造 throw 路径；open 态排队者由
+      // 调度核 watchdog 收成 QUEUE_TIMEOUT/ADMISSION_TIMEOUT（高-2 起 race
+      // 交还裁决，帧码随等待时长而定）。
       code: 'QUEUE_TIMEOUT',
       dshBehavior: '自动重发（QUEUE_TIMEOUT 同族；open 窗内请求不被 503 砸脸，排队等半开探针）',
       specialAssert: 'open 窗内 mock 收到请求 ≈0（排队不转发，§5.7 定版/E3-d）',
@@ -221,7 +219,7 @@ export const E11_CELLS = [
     key: 'queue-timeout-loop-cap',
     injection: '持续 QUEUE_TIMEOUT 循环（全 hang + 客户端自动重发脚本）',
     mockArgs: ['--hang-rate', '1.0'],
-    gatewayOverrides: { gateway: { concurrency: 1, admissionTimeoutMs: 2000, deadlineMs: 60000 } },
+    gatewayOverrides: { gateway: { concurrency: 1, admissionTimeoutMs: 2000, queueHardCapMs: 60000 } },
     expected: {
       http: 503,
       code: 'QUEUE_TIMEOUT',

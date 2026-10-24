@@ -46,8 +46,9 @@
  *
  * 术语对齐注（p2b-notes §4 → TS 侧）：legacy「min(deadline+ext, arrivedAt+
  * admissionTimeoutMs)」中的 admissionTimeoutMs 是 legacy 的 T1 硬顶键；TS 侧 T1
- * 键 = deadlineMs（normalizeConfig 机检 deadlineMs ≥ admissionTimeoutMs），故
- * TS 封顶写 arrivedAt + deadlineMs——语义同源，键名随 TS 配置面（§30-P2 恢复注）。
+ * 键 = queueHardCapMs（高-2 批由双义键 deadlineMs 拆分更名；normalizeConfig 机检
+ * queueHardCapMs ≥ admissionTimeoutMs），故 TS 封顶写 arrivedAt + queueHardCapMs
+ * ——语义同源，键名随 TS 配置面（§30-P2 恢复注 + 高-2 拆键注）。
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -67,7 +68,7 @@ function makeSched(ck, opts = {}) {
   return new LlmScheduler(opts.upstreams ?? ['u1'], opts.concurrency ?? 1, {
     mode: opts.mode ?? 'enforce',
     admissionTimeoutMs: opts.admissionTimeoutMs ?? 10_000,
-    deadlineMs: opts.deadlineMs ?? 600_000,
+    queueHardCapMs: opts.queueHardCapMs ?? opts.deadlineMs ?? 600_000,
     rpm: opts.rpm ?? null,
     ...(opts.perUpstreamRpm !== undefined ? { perUpstreamRpm: opts.perUpstreamRpm } : {}),
     ...(opts.queueDeadlineMode !== undefined ? { queueDeadlineMode: opts.queueDeadlineMode } : {}),

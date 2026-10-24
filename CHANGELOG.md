@@ -1,5 +1,38 @@
 # Changelog
 
+## 0.11.0（三线并行批合入：高-1 流式透传红线 + 高-2 调度核集成路径 + 中批 ④⑦⑧⑪）
+
+> 架构师切分三专项批并行实现（文件面互斥 + types.ts 错峰调度），主会话集成收口。
+> 回归 selfcheck 15 + smoke 29 + shellcheck 21 + node:test **700 全绿**（0.10.1 基线 675 → +25，
+> 含 poolpersist B2 一次已核实的 debounce 计时环境 flake，单跑 17/17 绿，非批次引入）。
+> **两份登记簿高严重度欠账（①②）本批全部清零**。
+
+- **高-1 流式透传红线（拍板方向：isSse 真 pipe + 字节上限，6 用例）**：`forwardOnce` 双形态——
+  isSse+2xx+onChunk 逐块 pipe（首字节=上游首块、不落内存、piped 后不可 Gate1 重试、断流=Gate2
+  流内 PRIMITIVE_BROKEN 单帧；超限 destroy 上游 + 流内 KILLED_OVERSIZE 中止帧 + [DONE]，码头
+  不可回补故机器口径走审计行）；非 SSE 逐位旧行为；`gateway.maxResponseBytes` 缺省 50MB、
+  非法 warnConfig 响亮忽略；`ERROR_CONTRACT.KILLED_OVERSIZE=502`/无 Retry-After/retryable=false；
+  AIMD 归因 gate2-broken 不喂拥塞通道；修 settled 后 destroy 二次附帧 bug；DESIGN §5.2/§18 +
+  e-gates.md E7 双口径回写。
+- **高-2 调度核集成路径（死代码复活，4 用例）**：网关准入 race 删除、排队超时裁决交还调度核
+  watchdog——QUEUE_TIMEOUT（自适应 deadline 触顶）与 ADMISSION_TIMEOUT（T1 硬顶）经 acquire
+  拒绝帧真实可达（ADMISSION_TIMEOUT 补 Retry-After=1000ms 兑现 §5.12 契约）；echo 记入随调度核
+  `timeout()` 统一路径生效（同身份重发提级 e2e）；`deadlineMs` 双义键拆分：`gateway.queueHardCapMs`
+  （T1 准入硬顶，缺省 600000，机检 ≥ admissionTimeoutMs 拒启）/ `gateway.watchdogMs`（T2 在途
+  看门狗，缺省 600000；per-upstream killAfterMs 覆盖），旧键兼容映射两键 + 响亮告警；
+  **E11 定版**：格 2 = 503 ADMISSION_TIMEOUT + Retry-After（豁免窗内件可能先收 QUEUE_TIMEOUT，
+  主判据 ADMISSION_TIMEOUT）；格 4 `CIRCUIT_OPEN` 行定版回收（open 排队不转发，不新造 throw 路径）。
+- **中批 ④⑦⑧⑪（13 用例）**：④ per-upstream `baseConcurrency`/`killAfterMs`/`drainMs` 进
+  normalizeConfig 并真实消费（AIMD 起点 / watchdog 回退 watchdogMs / 停机窗 max(全局,各值)；
+  非法/越界响亮忽略回退全局，绝不拒启）；⑦ `queuedSamples` 接上——`statsSnapshot.queue
+  {samples,p50Ms,p95Ms}`（SelfHealth 同式）+ `/scheduler/stats` 顶层直读 + REQUEST 审计行补
+  priority（全行）/queuedMs（acquire 后）；⑧ `gateway.minConcurrency`（缺省 1）/`maxConcurrency`
+  （缺省派生 max(2,2×C)）配置化，**拍板 min>max 拒启**（机检⑤）；⑪ status 增 `doctor.toolNames`
+  注册清单视图（不去重——重复即信号），D1b 去退化（视图缺席 FAIL；collision 判据更替为
+  duplicate+missing，自回显必含已知名单故旧判据恒误报）。
+- **文档与配套**：e-series-device-checklist.md 格 2/格 4 判据定版同步；smoke D 场景 hangMs
+  1500→4000（豁免窗下原值卡界）；selfcheck 增新键缺省/映射/机检断言。
+
 ## 0.10.1（真机验收修正批：E11/E14 判据修正 + 晚激活兼容 + E15 影子开窗）
 
 > 2026-10-21 真机首跑（desktop E 门验收）暴露的判据与时序问题修正 + E15 影子采集开窗。

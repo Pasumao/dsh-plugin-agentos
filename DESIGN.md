@@ -259,6 +259,19 @@ class LlmScheduler {
 - **事件驱动**：release 时显式唤醒对应优先级队首（`pump()`），tick 只做 watchdog 扫描。
 - **队列间固定优先级、队列内 identity 轮询**（复合序，E5 判据依赖）：请求先按优先级入 high/normal/batch，**同级队列内按 identityOf 轮询（DRR）**。batch 级防饿死双参数：`starveN`（默认 8——每放行 8 个更高优先级请求即强制放行 1 个 batch，若在等）+ `agingPromoteMs`（默认 30s——batch 等待超时提升为 normal）。不搞 MLFQ 动态降级（三级固定优先级已够，动态升降级是引入难调试行为的经典陷阱）。
 - **流式透传**：`stream:true` 拿到 slot 后直接 pipe，不缓冲整响应。
+  > **✅ 实现注记（高-1 专项批，2026-10-24）**：`src/proxy.ts` `forwardOnce` 双形态落地——
+  > **isSse（上游 `content-type: text/event-stream` 且 2xx）真 pipe**：经 `args.onChunk`
+  > 逐块透出，首字节随上游首块可见（客户端空闲钟自此按 chunk 重置，dsh
+  > `streamIdleTimeoutMs=300s` 口径恢复设计前提）；piped 后不可 Gate1 重试（客户端已见
+  > 部分响应），中途断流按 Gate2 已提交语义出 `PRIMITIVE_BROKEN` 流内单帧终态。
+  > **非 SSE 路径维持全量缓冲**（旧行为逐位不变，Gate1 重试语义原样）；fail-open 直通
+  > 不传 `onChunk`，恒缓冲。**响应字节上限** `gateway.maxResponseBytes`（缺省 50MB，
+  > §15-7）：SSE 按流累计、非 SSE 按体累计，超限即 destroy 上游产出 `KILLED_OVERSIZE`
+  > （502/retryable=false 资源保护非中断）——SSE 路径 = 已透出部分 + 流内中止帧
+  > （`data: {"error":{"code":"KILLED_OVERSIZE",…}}` + `data: [DONE]`，响应头已透出
+  > 不可回补，机器可读口径走审计行 `outcome=KILLED_OVERSIZE`）；缓冲路径 = 直接 502
+  > `KILLED_OVERSIZE` 错误帧（§5.12 统一码头）。piped 形态响应体不落内存（§15-7
+  > 「pipe 直转不落内存」），字节账在 `tap.bytes`。
 - **透传红线（F2 精确化）**：由"字节级透传"精确化为"**messages 字段冻结 + 顶层字段白名单注入（且仅限流式请求）**"——M2 实测注入 `stream_options.include_usage` 后缓存热命中完全不变（§16）。白名单内容与启用条件见 §5.11。
 - **slot 覆盖范围与不变量**：sem 只覆盖 **upstream 调用窗口**——占 slot ⇒ 已放行转发；令牌桶等待与排队等待都在 sem 之外（dispatch 原子双条件，见上方生命周期）；Gate1 重试退避期**保持 slot**（§5.13，保公平位）⇒ `busy ≥ 在途上游数`（退避窗内保守空转，方向安全）。核心不变量：**在途上游请求数 ≤ sem.current 恒成立**（E2-a 以 mock 自报验收）；AIMD 的 sem 是**准入上限**而非在途测量值——在途信号以 429/TTFT 为准，二者不混淆。
 - **准入硬顶**：`admissionTimeoutMs`（默认 120s，与 HiveMind admission acquire 超时对齐）= **T1（排队等待）的硬上限，即"从到达起算、到原语放行前的总等待"**——自适应 deadline 可在其内伸展但不得越过它；触顶返回 typed 503 + Retry-After（进 §5.12 映射表）。它同时封顶令牌桶等待（桶等待发生在排队中，不另计时）。**它不覆盖 T2（已放行后的在途执行，由 `killAfterMs` 管，§6/§18）**——两个时限正交，不叠加。配套的最坏墙钟预算表见 §18；客户端侧前提（dsh 愿意等多久）见 M8 与 §18。
@@ -273,11 +286,11 @@ E 用滚动平均请求时长估计；若长尾流下仍低估（E4 实验组仍
 
 > **✅ 恢复注记（2026-10-15，v0.8.0 批次）**：P2 丢失的精细豁免已回树（`src/scheduler.ts` `waiveExtensionMs`）：
 > `ext = max(1000, (waves−1)×E + max(0, E−elapsed))`（waves = ceil((ahead+busy+1)/sem)，
-> elapsed = 在途集合已耗均长），仍豁免一次、T1（arrivedAt+deadlineMs）封顶；对照开关
+> elapsed = 在途集合已耗均长），仍豁免一次、T1（arrivedAt+queueHardCapMs）封顶；对照开关
 > `gateway.queueDeadlineMode`（缺省 `fixed` = 上句 P1 现状逐位不变），admin 热切键同名
 > （`/scheduler/admin/config`，§29.4-16）。术语对齐：p2b 原文「min(deadline+ext,
 > arrivedAt+admissionTimeoutMs)」中的 admissionTimeoutMs 是 legacy T1 键，TS 侧 T1 键 =
-> `deadlineMs`（normalizeConfig 机检 ≥ admissionTimeoutMs）。
+> `queueHardCapMs`（高-2 批由双义键 deadlineMs 拆分更名；normalizeConfig 机检 ≥ admissionTimeoutMs）。
 
 **per-identity 公平（E5 验收）**：单 FCFS 下一个会话的 10 连发可占满整队、饿死其他会话。公平轮询的键统一走 `identityOf(req)`（§5.3）——头档按 sessionId 做 DRR 轮询；降级档按前缀类轮询（粒度是"类"不是"会话"）；无任何身份时纯 FCFS。A/A′ 档由 MLFQ + 优先级天然缓解，可延后。
 
@@ -458,19 +471,19 @@ dsh provider 除 `/v1/chat/completions` 外还可能请求 `/v1/models`、embedd
 | 网关错误 | HTTP 映射 | 预期 dsh 行为 | 语义要点 |
 |---|---|---|---|
 | `QUEUE_TIMEOUT`（自适应 deadline 触顶） | 503 + 机器可读码头 | retry 自动重发（retryableCodes 含 TIMEOUT/RATE_LIMIT） | 重发后由指纹回声窗口提级（见下） |
-| `ADMISSION_TIMEOUT`（T1 硬顶） | 503 + Retry-After | 同 QUEUE_TIMEOUT 路径 | admissionTimeoutMs 硬顶（从到达起算的排队+桶等待，§5.2；不覆盖在途） |
+| `ADMISSION_TIMEOUT`（T1 硬顶） | 503 + Retry-After | 同 QUEUE_TIMEOUT 路径 | queueHardCapMs 硬顶（从到达起算的排队+桶等待总硬顶，§5.2；不覆盖在途；高-2 批由 deadlineMs 拆分更名） |
 | `BACKPRESSURE`（队列满） | 429 + 结构化 body（附队列长度/预计等待） | **不被无脑重试**（否则 queueMax 失去意义），结构化错误给到模型促分批 | 映射须让 retry 放弃、模型可见 |
-| `CIRCUIT_OPEN` | 503 + Retry-After = openMs 剩余 | 等待后重试 | — |
+| `CIRCUIT_OPEN` | 503 + Retry-After = openMs 剩余 | 等待后重试 | —（**行定版回收 2026-10-24**：实现取「open 排队不转发」形态，见上方注记与 §5.7） |
 | drain 期新请求（F10） | 503 + Retry-After ≥ 剩余排水秒数 | 退避自然对齐重启窗口 | 不能排队（队列已冻结）、不能挂到自适应 deadline 上等死 |
 | 吸收上限后的 429（F6） | 429 + Retry-After = 冷却剩余 | 按头等待重试 | 网关内部吸收 429 重排队有**次数上限（默认 2 次）**，防无限内部循环到 deadline |
 
 > **Gate1 耗尽的返回形态（2026-10-15 定版，E11 格 7 前置裁决）**：上游**持续 5xx** 打满 Gate1 尝试后，网关**不发合成错误帧**，而是把**末个上游 5xx 原样透传**给 dsh（保留上游错误体供模型侧诊断；审计行 `outcome=ok status=<5xx>` 里的 status 才是判读位）。理由：① 本表（冻结契约）本就无 Gate1 耗尽行，「502 GATE1_EXHAUSTED」是实现内部表衍生的幻影预期；② ≤6 不变量的判据是 **mock 自报尝试数**（§23 纪律 2），与响应形态无关，透传形态下 dsh 按 5xx 家族的自身 retryableCodes 行为，两种取值（重发/放弃）都落在 ≤6 内；③ **抛出形态**（传输层耗尽，无上游响应可透传）仍发 `502 GATE1_EXHAUSTED` 帧（X-AgentOS-Error 码头）——契约码保留给「无信息可透传」的场景。实现侧同步：`ERROR_CONTRACT.GATE1_EXHAUSTED` 与 `FRAME_STATUS` 统一 502（原 504 死元数据废除）、`FRAME_STATUS.PRIMITIVE_BROKEN` 500→502 对齐 §6.4「记账按 502 归档」。
 >
-> **两行契约的可达性现状（2026-10-21 真机首跑定论，详见 §27 注记）**：表中 `ADMISSION_TIMEOUT` 行在合法配置下客户端不可达（网关准入 race 恒先杀 → 恒 `QUEUE_TIMEOUT`，仅 16MB 请求体例外）、`CIRCUIT_OPEN` 行全树无 throw 点（open 态排队者由 admission 预算收成 `QUEUE_TIMEOUT`）——两行是死契约行，回收/取舍仲裁归 §29.5-高2 专项批；E11 格 2/格 4 判据已按实际行为修正。
+> **两行契约的可达性定版（2026-10-24 高-2 专项批落地，替代 2026-10-21 死路径注记）**：① `ADMISSION_TIMEOUT` 行**恢复可达**——网关准入 race 已删除（race 超时交还调度核裁决：等待终点 = 调度核 watchdog，深队列成员自适应 deadline 估计越 T1 → 503 ADMISSION_TIMEOUT + Retry-After），E11 格 2 判据恢复本行；② `CIRCUIT_OPEN` 行**定版回收**——§5.7「open 排队不转发、fail-closed 于上游 / fail-open 于用户」维持，全树无 throw 点且不新造 throw 路径，open 态排队者由调度核 watchdog 收成 QUEUE_TIMEOUT/ADMISSION_TIMEOUT，E11 格 4 判据定版为 503 QUEUE_TIMEOUT +「open 窗内 mock ≈0」。
 
 **端到端总尝试不变量（A 项）**：任一逻辑请求的 upstream 总尝试次数 **≤ 6**，两个乘数由配置常量显式给定：`retry.maxRetries`（网关重试，默认 2 ⇒ 单次派发最多 3 次尝试，§5.13）× `retry.dshMaxRetries`（dsh `retryPolicy.maxRetries` 的目标值，**默认 1** ⇒ dsh 侧共派发 2 次；(2+1)×(1+1)=6。**算术护栏**：若把 dshMaxRetries 放宽到 2，(2+1)×(2+1)=9 会击穿 ≤6——两者必须成对调整，并同步重核放宽 E11 判据，不允许只改一半）。**计数口径（R2）**：**QUEUE_TIMEOUT / ADMISSION_TIMEOUT 的重发也计入同一上限**——它们同样是 dsh 侧重试、同样消耗上游尝试预算，只封"5xx 相乘"这一路会漏掉"排队失败 → dsh 重发 → 再排队失败"的第二条相乘路径；E11 注入持续 5xx **与持续排队失败**两种情况时都要逐格断言总尝试不超限。P1 实现：`normalizeConfig()` 拒绝违规配置 + selfcheck 机检。
 
-**指纹回声窗口**："被排队 ≥X 秒失败的请求重试优先级 +1"——dsh 重发是新请求网关不认识，唯一可行实现是网关侧记近期 QUEUE_TIMEOUT 请求的指纹（复用 §29.4-14 去重指纹），匹配的新到达提一级。**与总尝试不变量的关系**：回声窗口只改优先级、不豁免尝试计数——QUEUE_TIMEOUT 重发仍计入 ≤6。P1 实现拍板：60s 窗口；凡 QUEUE_TIMEOUT 即记（X 的精细值 E11 校准）。
+**指纹回声窗口**："被排队 ≥X 秒失败的请求重试优先级 +1"——dsh 重发是新请求网关不认识，唯一可行实现是网关侧记近期排队超时请求的指纹（复用 §29.4-14 去重指纹），匹配的新到达提一级。**与总尝试不变量的关系**：回声窗口只改优先级、不豁免尝试计数——QUEUE_TIMEOUT 重发仍计入 ≤6。P1 实现拍板：60s 窗口；凡排队超时（QUEUE_TIMEOUT / ADMISSION_TIMEOUT，调度核 `timeout()` 统一记——高-2 批起该路径集成可达）即记（X 的精细值 E11 校准）。
 
 **Retry-After × maxDelayMs（兼容性分析 spike ③ 附条件）**：dsh retry 对 ≤ maxDelayMs（默认 10s）的 Retry-After 直接按它等待；**> maxDelayMs 时 normal 模式放弃重试**。→ 网关 30s 级冷却窗口必须同步调大 provider `retryPolicy.maxDelayMs`，否则协调半途失效。M4 待实测量化。
 
@@ -808,7 +821,7 @@ dsh-plugin-agentos/
 
 物理载体为 dsh 插件 Config（`.volatile()` 整表标 volatile）；standalone CLI 另接受等价 JSON 文件（`agentos.config.json`）。逻辑结构如下。
 
-> **v2.4 全表重写（清登记⑫）**：本表已按 TS 版 `normalizeConfig`（`src/gateway.ts`）逐键重写，与实现逐字对齐；**旧 JS 版键位作废**。两个历史键名争议就此定版：① **T1 双义键**——TS 键面为 `gateway.admissionTimeoutMs`（网关准入 race 预算：到达→放行，触顶 503 QUEUE_TIMEOUT，retryAfterMs=1000）与 `gateway.deadlineMs`（调度核 T1 硬顶，机检 ≥ 前者）两键并存，一键双义问题登记为 §29.5-高2；② `retry.maxRetries` → TS 键 `retry.gate1MaxAttempts`（语义争议登记为 §29.5-③）。
+> **v2.4 全表重写（清登记⑫）**：本表已按 TS 版 `normalizeConfig`（`src/gateway.ts`）逐键重写，与实现逐字对齐；**旧 JS 版键位作废**。两个历史键名争议就此定版：① **T1 双义键**——**已于高-2 专项批（2026-10-24）拆分定版**：`gateway.queueHardCapMs`（T1 准入硬顶，从到达起算，调度核 watchdog）与 `gateway.watchdogMs`（T2 在途看门狗）两键；`gateway.admissionTimeoutMs` 只余自适应 deadline 基项语义（准入 race 已删除，超时裁决交还调度核）；旧键 `gateway.deadlineMs` 兼容映射两键 + 响亮告警（§14 表以实现为准）；② `retry.maxRetries` → TS 键 `retry.gate1MaxAttempts`（语义争议登记为 §29.5-③）。
 
 ```jsonc
 {
@@ -833,6 +846,14 @@ dsh-plugin-agentos/
       "class": "big",                // 'big'|'little'（§5.8.2）；缺省不分档
       "rewrite": { "from": "/v1", "to": "/v2" }
                                      //   可选路径重写（GLM 等版本前缀不同的 OpenAI 兼容上游）
+      "baseConcurrency": 4,          // per-upstream 初始并发（AIMD 起点；§5.5，中批④）。
+                                     //   缺省 = 回退 gateway.concurrency；须落在 [min,max]
+                                     //   并发界内，越界/非法 = 响亮忽略不收（绝不拒启）
+      "killAfterMs": 600000,         // per-upstream killAfterMs watchdog 硬顶（§6.3，中批④）。
+                                     //   缺省 = 回退 gateway.watchdogMs；须 ≥ admissionTimeoutMs，
+                                     //   越界/非法 = 响亮忽略不收
+      "drainMs": 30000               // per-upstream 优雅停机排水预算（§13.2，中批④）。
+                                     //   缺省 = 回退 gateway.drainMs；停机窗取 max(全局, 各值)
     }
   },
   "pools": {                         // P2.5 池表（§5.8.3）；members 必须都在 upstreams 注册、
@@ -858,13 +879,20 @@ dsh-plugin-agentos/
   "gateway": {
     "mode": "enforce",               // shadow | enforce（A2 双态；shadow sem=∞ 纯遥测）
     "concurrency": 4,                // 初始 sem（AIMD 动态调整起点）
-    "admissionTimeoutMs": 120000,    // 网关准入 race 预算（到达→放行；触顶 503 QUEUE_TIMEOUT）
-    "deadlineMs": 600000,            // 调度核 T1 硬顶（机检 ≥ admissionTimeoutMs；§29.5-高2）
+    "admissionTimeoutMs": 120000,    // 自适应 deadline 基项（§5.2 估计基项；高-2 起不再承载网关先杀 race）
+    "queueHardCapMs": 600000,        // T1 准入硬顶（到达→放行总排队硬顶，调度核 watchdog；机检 ≥ admissionTimeoutMs）
+    "watchdogMs": 600000,            // T2 在途看门狗（转发期硬顶；触顶 504 WATCHDOG；per-upstream killAfterMs 可覆盖）
+    "deadlineMs": 600000,            // ⚠️ 已废弃（高-2 拆分前的双义键）：兼容映射两键 + 响亮告警
     "drainMs": 30000,                // 优雅停机排水窗（§13.2）
     "queueDeadlineMode": "fixed",    // fixed | adaptive：自适应豁免对照开关（§5.2 恢复注记）
     "reserveSlotForHigh": false,     // high 扣留 1 slot（§18）
     "queueFullRatio": 0.9,           // §19 park 水位门（(0,1]）
-    "queueMax": 64                   // 每 upstream 排队上限（BACKPRESSURE；≥1；缺省=旧硬编码值）
+    "queueMax": 64,                  // 每 upstream 排队上限（BACKPRESSURE；≥1；缺省=旧硬编码值）
+    "minConcurrency": 1,             // §5.5 AIMD 并发下界（中批⑧；≥1；缺省=旧硬编码 1）。
+                                     //   机检：min > max 拒启（同 deadlineMs 族）
+    "maxConcurrency": 8              // §5.5 AIMD 并发上界（中批⑧；≥1；缺省=派生 max(2, 2×
+                                     //   concurrency) = 旧硬编码式）；per-upstream baseConcurrency
+                                     //   高于全局 max 时 AIMD 上界不被钳死（取两者较大）
   },
   "retry": {
     "gate1MaxAttempts": 2,           // Gate1 窗口尝试上限（§5.13；语义=尝试数而非重试数，§29.5-③）
@@ -889,9 +917,9 @@ dsh-plugin-agentos/
 }
 ```
 
-**常量化键（设计书旧键 → 现实现无配置口，登记 §29.5）**：`minConcurrency`/`maxConcurrency` 硬编码 1 / 2×concurrency（⑧）；`starveN`/`agingPromoteMs` 常量 8 / 30s；`killAfterMs`（全局与 per-upstream）与 per-upstream `baseConcurrency`/`drainMs` 为常量（④）；`retry` 退避参数（base/maxDelay、passThroughAfterS）与 `dshMaxRetries` 常量化——后者语义并入 `maxTotalAttempts ≤ 6` 机检；`failOpen`/`log`/`limits`（请求体 16MB 上限常量）/`identity.mode`（⑱）/`usageInjection`（⑰，实现默认 off 无调用点）/`retryAfterHeader`/`gateway.standalone`（由 CLI 形态决定，⑩）均无配置口。
+**常量化键（设计书旧键 → 现实现无配置口，登记 §29.5）**：`starveN`/`agingPromoteMs` 常量 8 / 30s；`retry` 退避参数（base/maxDelay、passThroughAfterS）与 `dshMaxRetries` 常量化——后者语义并入 `maxTotalAttempts ≤ 6` 机检；`failOpen`/`log`/`limits`（请求体 16MB 上限常量）/`identity.mode`（⑱）/`usageInjection`（⑰，实现默认 off 无调用点）/`retryAfterHeader`/`gateway.standalone`（由 CLI 形态决定，⑩）均无配置口。~~`minConcurrency`/`maxConcurrency`（⑧）~~ 与 ~~`killAfterMs`（全局与 per-upstream）/ per-upstream `baseConcurrency`/`drainMs`（④）~~ 已于中批（v0.11）配置化：`gateway.{min,max}Concurrency` + `upstreams.<id>.{baseConcurrency,killAfterMs,drainMs}`（全局 watchdog 硬顶键 = `gateway.watchdogMs`，高-2 批拆分）。
 
-**normalizeConfig 机检清单（拒启型）**：① `retry.maxTotalAttempts > 6` 拒启；② `gate1MaxAttempts ∉ [1, maxTotalAttempts]` 拒启；③ `gateway.deadlineMs < gateway.admissionTimeoutMs` 拒启；④ `pools.<id>.members` 含未注册 alias 或为空数组拒启。**响亮忽略型（stderr 逐键告警不拒启）**：`budget.*` 限额组非法值（v0.10.0 口径）、`budgetEnforce` 非法值。
+**normalizeConfig 机检清单（拒启型）**：① `retry.maxTotalAttempts > 6` 拒启；② `gate1MaxAttempts ∉ [1, maxTotalAttempts]` 拒启；③ `gateway.queueHardCapMs < gateway.admissionTimeoutMs` 拒启（高-2 批拆分后的 T1 机检键面；`watchdogMs` 属 T2 在途域、与准入预算正交不设此机检）；④ `pools.<id>.members` 含未注册 alias 或为空数组拒启；⑤ `gateway.minConcurrency > gateway.maxConcurrency` 拒启（中批⑧，v0.11：静默交换/钳制会让容量口径漂移、验收不可复现——拍板随 deadlineMs 族走拒启）。**响亮忽略型（stderr 逐键告警不拒启）**：`budget.*` 限额组非法值（v0.10.0 口径）、`budgetEnforce` 非法值、`upstreams.<id>.baseConcurrency/killAfterMs/drainMs` 形状或域非法、以及越界（baseConcurrency 出 [min,max] 界 / killAfterMs < admissionTimeoutMs）——响亮忽略不收回退全局（中批④，v0.11）。
 
 ### 14.2 key 与密文管理
 
@@ -929,8 +957,8 @@ dsh-plugin-agentos/
 | `circuit.{windowMs,failRatio,openMs}` | §5.7 | E3-d / E11 格 4 |
 | `aimd.{successStreak,latencyTargetMs,settlementMs}` | §5.5 三通道 | E3-a/b/e / M9 / E15 |
 | `gateway.{mode,concurrency}` | A2 影子 / §5.5 | E8 / E15 / E3-a |
-| `gateway.admissionTimeoutMs`（准入 race 预算） | §5.2 / §18 / §29.5-高2 | E4 / E11 / M8 |
-| `gateway.deadlineMs`（调度核 T1 硬顶） | §5.2 / §29.5-高2 | E4 / E11 |
+| `gateway.admissionTimeoutMs`（自适应 deadline 基项） | §5.2 / §18 | E4 / E11 / M8 |
+| `gateway.queueHardCapMs`（T1 准入硬顶）/ `gateway.watchdogMs`（T2 在途看门狗） | §5.2 / §5.12（高-2 拆分；旧 deadlineMs 兼容映射） | E4 / E11 |
 | `gateway.queueDeadlineMode` / `gateway.reserveSlotForHigh` | §5.2 豁免 / §18 | E4（对照开关） |
 | `gateway.queueFullRatio` / `gateway.queueMax` | §19 park 水位 / §15-1、§7-2 | E11 |
 | `gateway.drainMs` | §13.2 优雅停机 | E9 |
@@ -941,7 +969,9 @@ dsh-plugin-agentos/
 | `mem.{poolLimitMB,sessionWorkingSetMB,scratchTTLh}` | §9 | E12 |
 | `console.{maxJobs,resultRetentionH,archiveBlockMaxMs}` | §8（F11/F12） | E13 |
 | `budgetEnforce` / `budget.{dayLimitTokens,taskLimitTokens,weights}` | §29.4-2 | P8 验收（enforce 闸门单测） |
-| 常量：`starveN`/`agingPromoteMs`/`killAfterMs`/退避参数/`min·maxConcurrency` 等 | §5.2 / §6.3 / §5.13 | E4 / E7（§29.5-④⑧） |
+| `upstreams.<id>.{baseConcurrency,killAfterMs,drainMs}` | §5.5 / §6.3 / §13.2（中批④，v0.11 配置化） | E3 / E9 / §29.5-④（已清） |
+| `gateway.{minConcurrency,maxConcurrency}` | §5.5（中批⑧，v0.11 配置化；min>max 拒启） | E3 / §29.5-⑧（已清） |
+| 常量：`starveN`/`agingPromoteMs`/退避参数 等 | §5.2 / §5.13 | E4 / E7 |
 
 ## 15. 边界情况与对策
 
@@ -1015,11 +1045,22 @@ dsh-plugin-agentos/
 
 | 阶段 | 上限 | 说明 |
 |---|---:|---|
-| T1 排队 + 桶等待 | ≤ admissionTimeoutMs（120s 硬顶） | 自适应 deadline 在其内伸展；桶等待含在内（§5.2 定序）；**重试尝试不退队重等桶**（§5.13） |
+| T1 排队 + 桶等待 | ≤ queueHardCapMs（T1 准入硬顶；缺省 600s；高-2 批拆键前旧文按 admissionTimeoutMs=120s 计——该键自高-2 起只余自适应 deadline 基项语义，最坏静默窗按 T1=120s 计沿用旧数须显式收紧 queueHardCapMs=120s） | 自适应 deadline 在其内伸展；桶等待含在内（§5.2 定序）；**重试尝试不退队重等桶**（§5.13） |
 | Gate1 重试退避（计 1 次静默） | ≤ 2 × `retry.maxDelayMs` ≈ 60s | slot 保持；重试上限 2 次，退避在 slot 内**不重新等桶** |
 | 上游首字节（TTFT） | 典型 < 30s | 计入客户端空闲窗（见下） |
 | T2 上游执行 | ≤ killAfterMs（600s 硬顶，per-upstream 可覆盖） | 原语不可抢占（§6）；期间 chunk 流动、客户端空闲钟不断重置（故 T2 不进静默窗） |
 | **客户端侧静默窗合计** | **≤ 210s（最坏）** | T1(120) + 退避(60) + TTFT(30)。**在 §5.13「重试不退队重等桶」条款下此上限自洽**；若该条款被违背，最坏静默窗将变成 120 + 2×桶等待 + 60 + 30（可达 450s）——这就是该条款被写成硬性约束的原因 |
+
+> **✅ 管道模型预算表（高-1 专项批，2026-10-24，§5.2 实现注记配套）**：上表按**双口径**
+> 分行解读——**SSE（isSse 真 pipe）**：客户端可见首字节 = 上游首块时刻，上表「TTFT」
+> 一行对客户端即首字节等待（T1+退避+TTFT ≤210s 仍成立）；TTFT 之后 T2 期间 chunk 逐块
+> 透出、空闲钟持续重置，**缓冲网关时代「首字节=完整响应完成」的口径失效条款作废**。
+> **非 SSE（缓冲）**：客户端唯一可见字节 = 上游完整响应完成时刻，最坏可见等待 = T1 +
+> 退避 + T2（killAfterMs 封顶 600s）——非流式无空闲钟问题（dsh 以整体 HTTP 超时/无
+> `next()` 读待口径承接），属既有缓冲语义，行为零变化。**超限中止**（`KILLED_OVERSIZE`，
+> 缺省 50MB）不计入静默预算：SSE 路径中止帧随流即时到达；缓冲路径 502 帧即时返回。
+> 资源维度：piped SSE 响应体不落内存（O(1) 缓冲 + tap 字节账），缓冲路径仍 O(body) 但
+> 受 `maxResponseBytes` 封顶（最坏驻留 ≈ 50MB/在途请求）。
 
 **客户端侧前提（M8，纸面证据已查得）**：dev-kb `llm-streaming.md`/`config-catalog.md`（pi-ai 包）——dsh 对 LLM 流有 **`streamIdleTimeoutMs` 空闲看门狗，默认 300s，仅在读取未决（`next()` outstanding）时武装，到期映射 TIMEOUT，per-route 可配**；另有 `timeoutMs`（HTTP/SDK 超时，per-route 可配，默认值未文档化，待实测）。**纸面结论：本方案最坏静默窗 ≈210s < 300s 默认空闲上限，排队策略前提成立且有余量**；一旦首字节流动，空闲钟按 chunk 重置、无文档化的总时长上限 → 长流由本方案 killAfterMs 单侧约束。残余风险：pi-ai `timeoutMs` 若有较低默认值会独立于空闲钟掐断请求——M8 第②步 live 实测确认（与 M3–M5 同批）。若实测超时 < admissionTimeoutMs 且不可调大：缩 admissionTimeoutMs 或触发 §31.1-4 退出条件。
 
@@ -1208,9 +1249,9 @@ node assert.mjs --exp E2-a --mock http://127.0.0.1:9001 --report <绝对路径>/
 > **E11–E16 全部待真机（批 B，§30.1）**；E11 已完成网关侧自动采证（2026-10-21 真实进程跑，`reports/e11-runs/` 9 格 + `reports/e11-worksheet.md`——判定列全「待判定」，dsh 侧人工观察未做）。可执行套件 = `docs/e-gates.md` + `scripts/e-gates/`（e11-cell 装配采证 / e14-doctor 双基址机判 / preflight）。
 >
 > **E11 判据修正（2026-10-21 真机首跑定论，v2.4 回写）**：八格中两格为**死契约行**——
-> - **格 2（ADMISSION_TIMEOUT）**：normalizeConfig 机检强制 `deadlineMs ≥ admissionTimeoutMs` ⇒ 网关准入 race 恒先于调度核 T1 硬顶出手 ⇒ 客户端可见结局恒为 503 `QUEUE_TIMEOUT`（race 帧 retryAfterMs=1000，Retry-After 在场）。`ADMISSION_TIMEOUT` 帧当前仅 16MB 请求体路径例外可达；「race 超时交还调度核裁决」落地（§29.5-高2）后本格预期恢复 ADMISSION_TIMEOUT。
-> - **格 4（CIRCUIT_OPEN）**：§5.7 方向差异定版「open 期间**排队不转发**、fail-closed 于上游 / fail-open 于用户」（E3-d 验收原文），全树无任何 throw `CIRCUIT_OPEN` 的代码路径——open 态排队者由 admission 预算收成 QUEUE_TIMEOUT。判据修正为 503 QUEUE_TIMEOUT + 「open 窗内 mock ≈0」实证（排队不转发）。
-> - 两条死契约行的**回收或实现取舍归 §29.5-高2 专项批仲裁**（与格 7 Gate1 尝试数语义=中③联动）。
+> - **格 2（ADMISSION_TIMEOUT）**：**高-2 批已落地（2026-10-24），判据恢复 ADMISSION_TIMEOUT**——网关准入 race 已删除（race 超时交还调度核裁决，等待终点 = 调度核 watchdog）：深队列成员自适应 deadline 估计越 T1（`queueHardCapMs`）→ 503 `ADMISSION_TIMEOUT` + Retry-After（timeout 帧 retryAfterMs=1000）；队首豁免窗内件可能先收 QUEUE_TIMEOUT（同族两码并存，主判据 = ADMISSION_TIMEOUT）。指纹回声记入同路径真实可达。
+> - **格 4（CIRCUIT_OPEN）**：§5.7 方向差异定版「open 期间**排队不转发**、fail-closed 于上游 / fail-open 于用户」（E3-d 验收原文），全树无任何 throw `CIRCUIT_OPEN` 的代码路径——open 态排队者由调度核 watchdog 收成 QUEUE_TIMEOUT/ADMISSION_TIMEOUT（高-2 起 race 交还裁决，帧码随等待时长而定）。判据**定版回收**为 503 QUEUE_TIMEOUT + 「open 窗内 mock ≈0」实证（排队不转发；不新造 throw 路径）。
+> - 两行契约仲裁**已于高-2 专项批落地定版（2026-10-24）**：格 2 恢复 ADMISSION_TIMEOUT、格 4 CIRCUIT_OPEN 行定版回收（与格 7 Gate1 尝试数语义=中③的联动仲裁仍留中③批）。
 
 | # | 名称 | 验证 | 核心内容 | 状态 |
 |---|---|---|---|---|
@@ -1321,6 +1362,7 @@ node assert.mjs --exp E2-a --mock http://127.0.0.1:9001 --report <绝对路径>/
 
 - **高-1［§5.2/§6.1/§15-7］流式透传红线未达**：`forwardOnce` 为全量缓冲模型——无逐块 pipe、无 `maxResponseBytes`（`KILLED_OVERSIZE` 缺失）；客户端可见首字节 = 上游完整响应完成时刻，dsh `streamIdleTimeoutMs=300s` 的空闲钟口径全变，§18 预算表与 E7 判据在缓冲模型下不成立。**拍板二选一**：① 实现侧补 isSse 真 pipe + 响应字节上限（向本文 §6.1 设计靠拢）；或 ② 回写本文定版「缓冲网关」并重算 §18 最坏预算与 E7 判据。
 - **高-2［§5.2/§5.12］调度核死路径四件 + T1 双义键**：网关准入 race（`firstArrivalTs + admissionTimeoutMs` → 503 QUEUE_TIMEOUT）在合法配置下恒先于调度核 deadline（normalizeConfig 机检 `deadlineMs ≥ admissionTimeoutMs` ⇒ `computeDeadline` 恒更晚出手）⇒ 调度核 watchdog、自适应豁免、`ADMISSION_TIMEOUT`、指纹回声的集成路径**四者皆死代码**（仅单测可达）；且 `deadlineMs` 一键双义（T1 硬顶 vs watchdog 时钟）。**修法**：race 超时交还调度核裁决 + race 路径补 echo 记入 + 拆双义键。落地后 E11 格 2 判据恢复 ADMISSION_TIMEOUT、格 4 死契约行一并仲裁（§27 注记）。
+  **✅ 已落地（2026-10-24 高-2 专项批）**：准入 race 删除（等待终点 = 调度核 watchdog，QUEUE_TIMEOUT/ADMISSION_TIMEOUT 经 acquire 拒绝帧真实可达）；echo 记入随调度核 `timeout()` 统一路径真实可达；双义键拆为 `gateway.queueHardCapMs`（T1）/`gateway.watchdogMs`（T2），旧键 `gateway.deadlineMs` 兼容映射两键 + `warnConfig` 响亮告警；ADMISSION_TIMEOUT 帧补 Retry-After（1000ms，兑现 §5.12 契约行）。E11 格 2 判据恢复 ADMISSION_TIMEOUT、格 4 CIRCUIT_OPEN 定版回收（docs/e-gates.md 同步）。回归：`tests/high2/race-handover.test.mjs` 四件（ADMISSION_TIMEOUT 可见 / watchdogMs 可达 / 拆键兼容映射 / echo 提级 e2e）。
 
 **中（登记待批 = §30.1 批 D）**：
 
@@ -1384,7 +1426,7 @@ node assert.mjs --exp E2-a --mock http://127.0.0.1:9001 --report <绝对路径>/
 5. **E15 影子采样 3–7 天**：`shadow-capture.mjs` 单拍幂等已就绪；调度载体待拍板（无窗 schtasks / 手动定时 / 其他——此前每分钟 schtasks 因闪黑框已删，恢复须网关在跑 + 无窗注册）。
 
 **批 C｜高危专项批 ×2（§29.5 高-1/高-2；代码侧可先行，不依赖批 B）**
-- **建议先做高-2（调度核死路径）**：race 超时交还调度核裁决 + race 路径补 echo 记入 + 拆 `deadlineMs` 双义 + `ADMISSION_TIMEOUT`/`CIRCUIT_OPEN` 死契约行回收仲裁；**与中③（Gate1 尝试数语义）同批仲裁**——两者都动 E11 格 7/格 2 判据，分开做会两次翻判据。
+- **高-2（调度核死路径）✅ 已落地（2026-10-24 专项批）**：race 超时交还调度核裁决 + echo 记入可达 + `deadlineMs` 拆 `queueHardCapMs`/`watchdogMs`（旧键兼容映射 + 响亮告警）+ `ADMISSION_TIMEOUT` 恢复可达（补 Retry-After）；`CIRCUIT_OPEN` 行定版回收（不新造 throw 路径）。E11 格 2 判据已恢复 ADMISSION_TIMEOUT；**与中③（Gate1 尝试数语义）的同批仲裁留中③批**（格 7 判据未动）。
 - **高-1（流式透传）是方向拍板题**：isSse 真 pipe + `maxResponseBytes`（向 §6.1 设计靠拢）vs 缓冲网关定版（回写本文 §18 预算表与 E7 判据重算）。影响面横跨 §6/§15-7/§18/E7，**须用户拍板方向后动工**。
 
 **批 D｜登记项清账（§29.5 中×7 + 低×6 + 遗留勘误）**：③随批 C 同批；④⑦⑧⑩⑪ 按需逐个消化；低项（⑬⑮⑰⑱⑲⑳）随手修；AuditLog 双文件怪相与 VERSION 纪律随批 A 顺手定。
@@ -1423,7 +1465,7 @@ node assert.mjs --exp E2-a --mock http://127.0.0.1:9001 --report <绝对路径>/
 | **C（容量）** | 上游 API 可接受的真实并发数，AIMD 动态逼近的目标 |
 | **原语（primitive）** | 已放行到真实 API 的请求：从转发首字节到完整响应不可中断（§6） |
 | **pendingSignal** | 原语执行期间到达的中断信号，原语完成后统一处理 |
-| **T1 / T2** | 两个正交时限：T1 = 排队等待（到达 → 原语放行），上限 `admissionTimeoutMs`；T2 = 在途执行（放行 → 原语结束），上限 `killAfterMs`。T1+T2 不构成同一预算 |
+| **T1 / T2** | 两个正交时限：T1 = 排队等待（到达 → 原语放行），上限 `queueHardCapMs`（高-2 拆键，旧文 admissionTimeoutMs）；T2 = 在途执行（放行 → 原语结束），上限 `watchdogMs`（per-upstream `killAfterMs` 可覆盖）。T1+T2 不构成同一预算 |
 | **总尝试不变量** | 任一逻辑请求的 upstream 总尝试 ≤ 6 = `retry.maxRetries`+1 与 `retry.dshMaxRetries`+1 的乘积；QUEUE_TIMEOUT/ADMISSION_TIMEOUT 的 dsh 重发计入同一上限 |
 | **AIMD** | 加性增/乘性减拥塞控制；本方案为 AIMD-inspired（无慢启动/RTT 计时），三通道：错误（并发域 429 立即减）/ 延迟（E[TTFT] vs L_target 窗口化）/ 成功（双条件门控加性增） |
 | **429 归因** | 区分并发域 429（减 sem）与速率域 429（只收令牌桶） |

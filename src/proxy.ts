@@ -15,8 +15,15 @@
  *     （计费已发生、掐断纯亏且丢缓存落盘点，§6）；唯一例外 killAfterMs（§6.3）
  *
  * 与 JS 版的接口差异（types.ts 契约所定）：
- *   - forwardOnce 为纯缓冲形态：完整收完上游响应再 resolve（转发/写客户端由
- *     gateway 协调器负责）；JS 版的流式 pipe / res 写出不在本层。
+ *   - forwardOnce 双形态（高-1 专项批，§5.2 流式透传红线落地）：
+ *     ① SSE（text/event-stream 且 2xx）+ args.onChunk 在场 → 逐块 pipe——首块
+ *     随上游首字节经 onChunk 透出（info 携带响应头定版，回调方在首块前写头），
+ *     转发/写客户端由本层驱动、协调器只收尾；② 其余（非 SSE / 非 2xx / 无
+ *     onChunk）→ 纯缓冲，完整收完上游响应再 resolve（旧行为逐位不变）。
+ *   - 响应字节上限 args.maxResponseBytes（§15-7）：累计字节（SSE 按流累计）超过
+ *     即 destroy 上游并产出 KILLED_OVERSIZE——SSE 已 pipe 路径 = 已透出部分 +
+ *     流内中止帧（detail.errorCode 供协调器审计）；缓冲路径 = detail.errorCode
+ *     由协调器出 502 错误帧。缺省/非法 = 不限（fail-open 等旧调用点零变化）。
  *   - 实际 resolve 的对象是 ForwardResultDetail（ForwardResult 的运行时超集，
  *     附 tap/usage/ttfbMs/retryAfterMs/killed 等遥测），声明类型保持契约；
  *     gateway 协调器如需遥测可经 ForwardResultDetail 断言读取。
@@ -155,6 +162,13 @@ export interface ForwardResultDetail extends ForwardResult {
   vendor?: UsageVendor;
   /** mock 旁路头 x-sim-cache（流式同tap.simCache；真实上游恒 null）。 */
   simCache?: 'HIT' | 'MISS' | null;
+  /** 高-1 专项批：SSE 已 pipe（块已交 onChunk 透出）——协调器不得再写头/写体。 */
+  piped?: boolean;
+  /** 高-1 专项批：KILLED_OVERSIZE 触发（maxResponseBytes 超限中止）。 */
+  oversize?: boolean;
+  /** 高-1 专项批：网关错误码（KILLED_OVERSIZE / piped 中途断流 PRIMITIVE_BROKEN）；
+   *  缓冲路径由协调器按契约出错误帧，piped 路径帧已附流内、协调器仅审计。 */
+  errorCode?: import('./types.js').ErrorCode | null;
 }
 
 /**
@@ -171,11 +185,16 @@ export function parseRetryAfter(value: string | null | undefined): number | null
 
 /**
  * 单次上游尝试。绝不向调用方提交任何「中间」状态——Gate1 提交纪律：
- * 本层完整缓冲响应后才 resolve；流式响应同样完整缓冲（tap 旁路嗅探），
- * 2xx + text/event-stream 与 4xx 透传在此统一为 status/body 交付。
+ * 缓冲形态完整收完响应后才 resolve；SSE pipe 形态（onChunk 在场 + isSse + 2xx）
+ * 则自首个上游块起逐块透出并记 piped——此后不可重试（客户端已见部分响应，
+ * 重试 = 双份流），中途断流按 Gate2 已提交语义收 PRIMITIVE_BROKEN 单帧终态
+ * （retryable=false，DESIGN §6.4 / E7 扩展口径）。2xx + text/event-stream 与
+ * 4xx 透传在此统一为 status/body 交付（piped 时 body 恒为空 Buffer，字节账在
+ * tap.bytes——「pipe 直转不落内存」，§15-7）。
  *
  * 原子性（§6）：signal 只用于标记 clientGone（pendingSignal）——客户端断开
- * 不 abort 上游，继续 drain 到完整响应；唯一例外 killAfterMs watchdog。
+ * 不 abort 上游，继续 drain 到完整响应；唯一例外 killAfterMs watchdog 与
+ * maxResponseBytes 超限（两者都是网关资源保护击杀，非中断）。
  */
 export function forwardOnce(args: ForwardOnceArgs): Promise<ForwardResult> {
   return new Promise<ForwardResult>((resolve) => {
@@ -202,6 +221,21 @@ export function forwardOnce(args: ForwardOnceArgs): Promise<ForwardResult> {
     let clientGone = false; // pendingSignal（§6.1）
     let killed = false;
     const chunks: Buffer[] = [];
+    // 高-1 专项批（§15-7）：响应字节上限；非法/缺席 = 不限（旧行为）。
+    const limitRaw = args.maxResponseBytes;
+    const limit = typeof limitRaw === 'number' && Number.isFinite(limitRaw) && limitRaw > 0
+      ? Math.floor(limitRaw)
+      : null;
+    let total = 0;
+    let piped = false;
+    let oversize = false;
+
+    /** SSE 流内中止帧（KILLED_OVERSIZE / Gate2 PRIMITIVE_BROKEN 单帧终态，§6.4）。 */
+    const streamAbortFrame = (code: string, message: string): Buffer =>
+      Buffer.from(
+        `\ndata: ${JSON.stringify({ error: { code, message } })}\n\ndata: [DONE]\n\n`,
+        'utf8',
+      );
 
     const finish = (r: ForwardResultDetail): void => {
       if (settled) return;
@@ -243,14 +277,70 @@ export function forwardOnce(args: ForwardOnceArgs): Promise<ForwardResult> {
         const simCache = sc0 === 'HIT' || sc0 === 'MISS' ? sc0 : null;
         if (isSse) tap.simCache = simCache;
 
+        // 高-1 专项批（§5.2 流式透传）：SSE 真 pipe 判定——仅 SSE 且 2xx 且回调
+        // 在场；非 2xx（含 5xx/429）绝不 pipe，Gate1 重试语义原样保留。
+        const head = flattenHeaders(upRes.headers);
+        const canPipe = isSse && status >= 200 && status < 300 && typeof args.onChunk === 'function';
+        const emit = (c: Buffer): void => {
+          if (!canPipe) return;
+          piped = true;
+          try { args.onChunk?.(c, { status, headers: head }); } catch { /* 回调方故障不影响上游 drain */ }
+        };
+
         upRes.on('data', (c: Buffer) => {
-          chunks.push(c);
+          // §15-7 字节上限：先记账后透出；超限 = 资源保护击杀（非中断）——
+          // destroy 上游，SSE 已透出部分保持原样、追加流内中止帧；缓冲路径
+          // 直接以 KILLED_OVERSIZE 错误帧交付（error handler 被 settled 挡住）。
+          if (limit !== null && total + c.length > limit) {
+            oversize = true;
+            const msg = `response exceeded maxResponseBytes=${limit} bytes (§15-7)`;
+            if (canPipe && piped) {
+              emit(streamAbortFrame('KILLED_OVERSIZE', msg));
+              finish({
+                status,
+                headers: head,
+                body: Buffer.alloc(0),
+                isSse,
+                retryable: false,
+                retryAfterMs: parseRetryAfter(raStr),
+                retryAfterHeader: raStr,
+                killed,
+                piped: true,
+                oversize: true,
+                errorCode: 'KILLED_OVERSIZE',
+                error: msg,
+                canonical: null,
+                usagePresent: false,
+                vendor: 'unknown',
+                simCache,
+              });
+            } else {
+              finish({
+                status,
+                headers: head,
+                body: Buffer.alloc(0),
+                isSse,
+                retryable: false,
+                retryAfterMs: parseRetryAfter(raStr),
+                retryAfterHeader: raStr,
+                killed,
+                oversize: true,
+                errorCode: 'KILLED_OVERSIZE',
+                error: msg,
+              });
+            }
+            upRes.destroy(new Error(msg));
+            return;
+          }
+          total += c.length;
+          if (!canPipe) chunks.push(c); // pipe 形态不落内存（§15-7「pipe 直转不落内存」）
           if (isSse) {
             try { tap.push(c); } catch { /* 旁路解析绝不影响转发 */ }
           }
+          emit(c);
         });
         upRes.on('end', () => {
-          const bodyBuffer = Buffer.concat(chunks);
+          const bodyBuffer = canPipe && piped ? Buffer.alloc(0) : Buffer.concat(chunks);
           // B4 非流式旁路（telemetry-notes §1.3）：2xx JSON 体 usage 字段适配；
           // 解析失败不影响转发（§5.11-3 旁路纪律）。
           let canonical: CanonicalUsage | null = null;
@@ -269,15 +359,17 @@ export function forwardOnce(args: ForwardOnceArgs): Promise<ForwardResult> {
           }
           const detail: ForwardResultDetail = {
             status,
-            headers: flattenHeaders(upRes.headers),
+            headers: head,
             body: bodyBuffer,
             isSse,
             retryAfterMs: parseRetryAfter(raStr),
             retryAfterHeader: raStr,
             // 429 不走重试通道（§5.13）——由协调器做吸收/透传；
             // 5xx 与 ≥600 异常码 → Gate1 可重试；4xx 透传；2xx/3xx ok。
-            retryable: status >= 500,
+            // piped 后不可重试（客户端已见部分响应，重试 = 双份流）。
+            retryable: status >= 500 && !piped,
             killed,
+            ...(canPipe && piped ? { piped: true } : {}),
             canonical,
             usagePresent: canonical !== null,
             vendor,
@@ -286,17 +378,38 @@ export function forwardOnce(args: ForwardOnceArgs): Promise<ForwardResult> {
           finish(detail);
         });
         upRes.on('error', (err: Error) => {
-          // 响应中途断：未到完整缓冲点，按 Gate1 可重试交付（未提交语义）。
+          // KILLED_OVERSIZE destroy 等已收口场景：settled 后不再附任何流内帧。
+          if (settled) return;
+          // 响应中途断：未提交（未 pipe）→ 按 Gate1 可重试交付；已 pipe →
+          // Gate2 已提交语义：PRIMITIVE_BROKEN 单帧终态附流内，绝不重试（§6.4）。
+          const msg = String(err?.message ?? err);
+          if (canPipe && piped) {
+            emit(streamAbortFrame('PRIMITIVE_BROKEN', `upstream stream broke after ${tap.bytes} bytes (§6.4)`));
+            finish({
+              status,
+              headers: head,
+              body: Buffer.alloc(0),
+              isSse,
+              retryable: false,
+              retryAfterMs: parseRetryAfter(raStr),
+              retryAfterHeader: raStr,
+              killed,
+              piped: true,
+              errorCode: 'PRIMITIVE_BROKEN',
+              error: msg,
+            });
+            return;
+          }
           finish({
             status,
-            headers: flattenHeaders(upRes.headers),
+            headers: head,
             body: Buffer.concat(chunks),
             isSse,
             retryable: true,
             retryAfterMs: parseRetryAfter(raStr),
             retryAfterHeader: raStr,
             killed,
-            error: String(err?.message ?? err),
+            error: msg,
           });
         });
         upRes.resume(); // data 监听已在流动模式；此调用确保无监听时也不悬挂

@@ -9,13 +9,9 @@
  *
  * 设计书口径：dsh 工具注册表是平铺名字、同层重名直接失败（§12.2），doctor
  * 重名检测必做。插件自持工具面 = mem＿＊九件 + console＿＊两件（前缀隔离靠纪律）；
- * v0.7.0 的 /agentos/status 尚未把注册表工具名回显进 doctor 视图，故重名检测
- * 分两层做：
- *   a) 若 status 载荷里有工具名视图（doctor.toolNames / tools / subsystems.*.tools
- *      等约定位置），对其做重复检测（含插件名与外部名相撞检测）；
- *   b) 视图缺席时退化为「插件已知工具面内部零重名」断言（常真，防矩阵漂移）
- *      + 注明 status 未回显工具名，外部撞名转人工（desktop 启动日志无
- *      duplicate loader entry id / tools registration failed 即为人工证据）。
+ * v0.11 中批⑪起 /agentos/status 恒回显 doctor.toolNames（注册清单），重名检测
+ * 消费该视图做真核对（含插件名与外部名相撞检测）；视图缺席 = 矩阵漂移判 FAIL
+ * （v0.7.0–v0.10.x 的「退化常真断言」已去除）。
  *
  * fetch 全程注入 seam：runDoctor({ fetchImpl }) 零网络可单测。
  */
@@ -69,8 +65,13 @@ function normalizeNameList(v) {
 /**
  * 工具重名检测：入参 nameLists（依次为视图名单与插件已知名单，null 跳过）。
  * 返回冲突明细数组（空 = 通过）：
- *   { kind: 'duplicate', name }  同一名出现 ≥2 次（任一名单内部）
- *   { kind: 'collision', name }  插件名单与视图外部名单相撞
+ *   { kind: 'duplicate', name }  同一名出现 ≥2 次（视图名单内部——同层重名，
+ *                                dsh 工具注册表会直接失败，§12.2）
+ *   { kind: 'missing', name }    插件已知名单未出现在视图里（注册漂移：工具
+ *                                注册失败 / 名单被裁剪）
+ * v0.11 中批⑪口径更替：视图 = status 回显的**插件自身注册清单**（doctor.toolNames），
+ * 自回显必然包含已知名单，旧「view∩known = collision（外部撞名）」判据不再成立，
+ * 已移除——外部撞名本来也无法从插件自视图中看出，转 desktop 启动日志人工项。
  */
 export function collectToolNameConflicts(viewNames, knownNames = AGENTOS_KNOWN_TOOLS) {
   const conflicts = [];
@@ -85,8 +86,8 @@ export function collectToolNameConflicts(viewNames, knownNames = AGENTOS_KNOWN_T
   if (viewNames !== null && knownNames !== null) {
     const view = new Set(viewNames);
     for (const n of knownNames) {
-      // 外部视图里出现了插件名 = 前缀纪律被破坏（同层重名 → dsh 注册直接失败）
-      if (view.has(n)) conflicts.push({ kind: 'collision', name: n });
+      // 已知工具没被回显 = 注册漂移（tools service 缺席 / 注册被门控裁剪）
+      if (!view.has(n)) conflicts.push({ kind: 'missing', name: n });
     }
   }
   return conflicts;
@@ -133,8 +134,10 @@ export async function runDoctor({ fetchImpl = globalThis.fetch, base = DEFAULT_B
   if (!statusOk) {
     rows.push(row('D1b', 'doctor 视图工具重名检测为空', 'SKIP', 'status 不可达，无从检测'));
   } else if (viewNames === null) {
-    rows.push(row('D1b', 'doctor 视图工具重名检测为空', 'PASS',
-      `status 未回显工具名视图（v0.7.0 形态）→ 退化断言：插件已知工具面 ${AGENTOS_KNOWN_TOOLS.length} 件内部零重名（成立）；外部撞名转人工：desktop 启动日志应无 "duplicate loader entry id" 且无 "tools registration failed"`));
+    // v0.11 中批⑪去退化：/agentos/status 自此恒回显 doctor.toolNames（注册清单）。
+    // 视图缺席 = 矩阵漂移（旧版本挂载副本 / status 视图被改）→ FAIL，不再常真放行。
+    rows.push(row('D1b', 'doctor 视图工具重名检测为空', 'FAIL',
+      `status 未回显工具名视图（v0.11 起应为 doctor.toolNames）→ 判 FAIL（矩阵漂移：旧版本挂载副本或 status 视图被改；请重挂插件后复跑）`));
   } else if (conflicts.length === 0) {
     rows.push(row('D1b', 'doctor 视图工具重名检测为空', 'PASS', `视图 ${viewNames.length} 件，零重名零相撞`));
   } else {

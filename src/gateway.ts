@@ -38,7 +38,7 @@ import type {
   UpstreamConfig,
 } from './types.js'
 
-export const VERSION = '0.10.1'
+export const VERSION = '0.11.0'
 // 常量单一事实来源 = routes.ts（避免各模块自持副本漂移——0.2.1 前 routes.ts
 // 的 PLUGIN_ID 曾停留旧插件名 'dsh-plugin-agentos'）。再导出维持 gateway 模块
 // 对外面（shell index.ts / CLI / selfcheck·smoke 从 gateway.js 取）。
@@ -63,6 +63,7 @@ const FRAME_STATUS: Record<ErrorCode, number> = {
   UPSTREAM_FAILED: 502,
   GATE1_EXHAUSTED: 502,
   PRIMITIVE_BROKEN: 502,
+  KILLED_OVERSIZE: 502,
   WATCHDOG: 504,
 }
 
@@ -85,6 +86,15 @@ function upstreamPathOf(upstream: UpstreamConfig, rest: string): string {
 function intOr(v: unknown, fallback: number, min = 1): number {
   const n = typeof v === 'number' && Number.isFinite(v) ? Math.floor(v) : fallback
   return n < min ? Math.max(fallback, min) : n
+}
+
+/**
+ * normalizeConfig 响亮忽略通道（v0.11 中批④）：形状/域非法的配置值逐键 stderr
+ * 告警后忽略（回退全局缺省），绝不静默钳制、也绝不拒启——与「非法响亮忽略
+ * 不拒启」口径（§14.1 机检清单）一致；拒启仅保留给跨键不变量机检。
+ */
+function warnConfig(msg: string): void {
+  try { process.stderr.write(`agentos config: ${msg}\n`) } catch { /* 忽略 */ }
 }
 
 /** identityOf 键前缀 → 事件档位枚举（telemetry-notes §2.2；rt: 兜底）。 */
@@ -165,6 +175,18 @@ export function normalizeConfig(partial: unknown): GatewayConfig {
       if (typeof rwFrom === 'string' && typeof rwTo === 'string' && rwFrom.startsWith('/') && rwTo.startsWith('/')) {
         uc.rewrite = { from: rwFrom, to: rwTo }
       }
+      // §14.1（v0.11 中批④）per-upstream baseConcurrency/killAfterMs/drainMs：
+      // 形状/域非法 → 响亮忽略不收（回退全局，同 retry/rpm 覆盖先例），绝不拒启。
+      // 与 min/max 界与 admissionTimeoutMs 的交叉校验在 cfg 组装后统一做（见下）。
+      const uBase = u['baseConcurrency']
+      if (typeof uBase === 'number' && Number.isInteger(uBase) && uBase >= 1) uc.baseConcurrency = uBase
+      else if (uBase !== undefined) warnConfig(`upstreams.${alias}.baseConcurrency: 非法值（需 ≥1 整数）— 忽略，回退 gateway.concurrency`)
+      const uKill = u['killAfterMs']
+      if (typeof uKill === 'number' && Number.isInteger(uKill) && uKill > 0) uc.killAfterMs = uKill
+      else if (uKill !== undefined) warnConfig(`upstreams.${alias}.killAfterMs: 非法值（需 >0 整数 ms）— 忽略，回退 gateway.watchdogMs`)
+      const uDrain = u['drainMs']
+      if (typeof uDrain === 'number' && Number.isInteger(uDrain) && uDrain > 0) uc.drainMs = uDrain
+      else if (uDrain !== undefined) warnConfig(`upstreams.${alias}.drainMs: 非法值（需 >0 整数 ms）— 忽略，回退 gateway.drainMs`)
       upstreams[alias] = uc
     }
   }
@@ -235,7 +257,18 @@ export function normalizeConfig(partial: unknown): GatewayConfig {
       mode: g['mode'] === 'shadow' ? 'shadow' : 'enforce',
       concurrency: intOr(g['concurrency'], 4),
       admissionTimeoutMs: intOr(g['admissionTimeoutMs'], 120_000),
-      deadlineMs: intOr(g['deadlineMs'], 600_000),
+      // ---- 高-2 专项批：T1/T2 双义键拆分（§5.2/§5.12）----
+      // 旧 gateway.deadlineMs 一键双义（T1 准入硬顶 vs T2 在途看门狗）拆为两键：
+      //   queueHardCapMs = T1（到达→放行总排队硬顶，调度核 watchdog）；
+      //   watchdogMs     = T2（转发期硬顶，504 WATCHDOG）。
+      // 旧键兼容映射 = 同时喂两键（拆分前两键恒等值，行为不变），并响亮告警；
+      // 新键显式在场时优先于旧键（新键缺席才落旧键值）。缺省均 600_000（原缺省）。
+      queueHardCapMs: g['queueHardCapMs'] !== undefined
+        ? intOr(g['queueHardCapMs'], 600_000)
+        : intOr(g['deadlineMs'], 600_000),
+      watchdogMs: g['watchdogMs'] !== undefined
+        ? intOr(g['watchdogMs'], 600_000)
+        : intOr(g['deadlineMs'], 600_000),
       drainMs: intOr(g['drainMs'], 30_000),
       // §30-P2 丢失件恢复（v0.8.0）：对照开关缺省 fixed = P1 现状行为不变
       queueDeadlineMode: g['queueDeadlineMode'] === 'adaptive' ? 'adaptive' : 'fixed',
@@ -250,6 +283,19 @@ export function normalizeConfig(partial: unknown): GatewayConfig {
       // 缺省 64 = v0.9.0 前调度核硬编码值，缺省行为零变化；smoke 场景 C 经此收紧
       // 为 1 构造「重入队即满水位」。
       queueMax: intOr(g['queueMax'], 64, 1),
+      // §15-7 响应字节上限（高-1 专项批）：单次上游响应累计字节（SSE 按流累计）
+      // 超限即中止转发并产出 KILLED_OVERSIZE。缺省 52428800（50MB，§15-7 口径）；
+      // 非法值响亮忽略回缺省（warnConfig 通道，绝不拒启——同中批④ 宽解析口径）。
+      maxResponseBytes: (() => {
+        const v = g['maxResponseBytes']
+        if (typeof v === 'number' && Number.isFinite(v) && v > 0) return Math.floor(v)
+        if (v !== undefined) warnConfig(`gateway.maxResponseBytes invalid (${String(v)}); using default 52428800 (§15-7)`)
+        return 52_428_800
+      })(),
+      // §14.1（v0.11 中批⑧）AIMD 并发界：min 缺省 1（原硬编码）；max 缺席/非法时
+      // 物化为原派生式 max(2, 2×concurrency)（缺省行为零变化）。
+      minConcurrency: intOr(g['minConcurrency'], 1, 1),
+      maxConcurrency: intOr(g['maxConcurrency'], Math.max(2, intOr(g['concurrency'], 4) * 2), 1),
     },
     retry: {
       gate1MaxAttempts: intOr(r['gate1MaxAttempts'], 2),
@@ -313,6 +359,11 @@ export function normalizeConfig(partial: unknown): GatewayConfig {
   const logDir = raw['logDir']
   if (typeof logDir === 'string' && logDir !== '') cfg.logDir = logDir
 
+  // 高-2 专项批：旧双义键 gateway.deadlineMs 在场 → 响亮告警（兼容映射已在上方
+  // 落两键；此处只提示迁移，不拒启、不改值——绝不静默钳制的告警面）。
+  if (isObj(raw['gateway']) && raw['gateway']['deadlineMs'] !== undefined) {
+    warnConfig('gateway.deadlineMs: 一键双义键已拆分废弃 — 请改用 gateway.queueHardCapMs（T1 准入硬顶）/ gateway.watchdogMs（T2 在途看门狗）；旧值已同时映射两键')
+  }
   // ---- 不变量机检（§5.12 / selfcheck 断言面）----
   if (cfg.retry.maxTotalAttempts > 6) {
     throw new Error(
@@ -324,8 +375,31 @@ export function normalizeConfig(partial: unknown): GatewayConfig {
       `config violates gate1 bound: gate1MaxAttempts ${cfg.retry.gate1MaxAttempts} must be in [1, maxTotalAttempts ${cfg.retry.maxTotalAttempts}] (§5.12)`,
     )
   }
-  if (cfg.gateway.deadlineMs < cfg.gateway.admissionTimeoutMs) {
-    throw new Error('gateway.deadlineMs (T1 hard cap) must be >= gateway.admissionTimeoutMs (§5.2)')
+  if (cfg.gateway.queueHardCapMs < cfg.gateway.admissionTimeoutMs) {
+    throw new Error('gateway.queueHardCapMs (T1 admission hard cap) must be >= gateway.admissionTimeoutMs (§5.2)')
+  }
+  // §14.1（v0.11 中批⑧）：AIMD 并发界不变量——min > max 拒启（同 deadlineMs 族
+  // 机检先例；静默交换/钳制会让容量口径漂移，验收不可复现）。
+  if (cfg.gateway.minConcurrency > cfg.gateway.maxConcurrency) {
+    throw new Error(
+      `config violates concurrency bounds: gateway.minConcurrency ${cfg.gateway.minConcurrency} > gateway.maxConcurrency ${cfg.gateway.maxConcurrency} (§5.5/§14.1)`,
+    )
+  }
+  // §14.1（v0.11 中批④）：per-upstream 三键与全局界的交叉校验（响亮忽略不收，
+  // 回退全局值；绝不拒启）。baseConcurrency 越出 [min,max] = AIMD 起点落在界外；
+  // killAfterMs < admissionTimeoutMs = watchdog 比准入预算还短（无意义且会破坏
+  // T1 ≥ 准入预算的排序）——两者都不收。
+  for (const [alias, u] of Object.entries(cfg.upstreams)) {
+    if (u.baseConcurrency !== undefined
+      && (u.baseConcurrency < cfg.gateway.minConcurrency || u.baseConcurrency > cfg.gateway.maxConcurrency)) {
+      delete u.baseConcurrency
+      warnConfig(`upstreams.${alias}.baseConcurrency: 越出 [gateway.minConcurrency=${cfg.gateway.minConcurrency}, gateway.maxConcurrency=${cfg.gateway.maxConcurrency}] — 忽略，回退 gateway.concurrency`)
+    }
+    if (u.killAfterMs !== undefined && u.killAfterMs < cfg.gateway.admissionTimeoutMs) {
+      const kill = u.killAfterMs
+      delete u.killAfterMs
+      warnConfig(`upstreams.${alias}.killAfterMs: ${kill}ms < gateway.admissionTimeoutMs=${cfg.gateway.admissionTimeoutMs}ms — 忽略，回退 gateway.watchdogMs`)
+    }
   }
   return cfg
 }
@@ -579,6 +653,12 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
       )
     }
   }
+  // §14.1（v0.11 中批④）per-upstream baseConcurrency：仅在 upstream 显式给出时收集
+  //（未列出的 upstream 回退全局 gateway.concurrency；界内性已由 normalizeConfig 校验）。
+  const perUpstreamConcurrency: Record<string, number> = {}
+  for (const [alias, u] of Object.entries(cfg.upstreams)) {
+    if (u.baseConcurrency !== undefined) perUpstreamConcurrency[alias] = u.baseConcurrency
+  }
   // ---- 遥测消费者构造（B3/C10；先于 scheduler——statsSnapshot 组装需要引用）----
   const identityLedger = new ledgerMod.IdentityLedger()
   const cacheTelemetry = new cacheMod.CacheTelemetry({
@@ -592,7 +672,7 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
   const scheduler = new schedulerMod.LlmScheduler(Object.keys(cfg.upstreams), cfg.gateway.concurrency, {
     mode: cfg.gateway.mode,
     admissionTimeoutMs: cfg.gateway.admissionTimeoutMs,
-    deadlineMs: cfg.gateway.deadlineMs,
+    queueHardCapMs: cfg.gateway.queueHardCapMs,
     rpm: cfg.rpm,
     rpmBurst: cfg.rpmBurst,
     circuit: cfg.circuit,
@@ -603,6 +683,11 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
     // §19 三态协调（v0.9.0）：park 水位门与排队上限随配置进核（缺省 0.9/64 零变化）
     queueFullRatio: cfg.gateway.queueFullRatio,
     queueMax: cfg.gateway.queueMax,
+    // §14.1（v0.11 中批④⑧）：per-upstream baseConcurrency 覆盖 + AIMD 并发界进核
+    //（缺省 1 / max(2,2×C) = 原硬编码值，缺省行为零变化）。
+    ...(Object.keys(perUpstreamConcurrency).length > 0 ? { perUpstreamConcurrency } : {}),
+    minConcurrency: cfg.gateway.minConcurrency,
+    maxConcurrency: cfg.gateway.maxConcurrency,
     identityLedger,
     cacheTelemetry,
     ...(Object.keys(perUpstreamRpm).length > 0 ? { perUpstreamRpm } : {}),
@@ -766,8 +851,15 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
     draining = true
     audit.write({ event: 'drain-begin', inFlight })
     const t0 = Date.now()
-    // §13.2：停收新请求（draining 闸门）→ 等在途归零（≤drainMs）→ close。
-    while (inFlight > 0 && Date.now() - t0 < cfg.gateway.drainMs) await delay(20)
+    // §13.2（v0.11 中批④）：停收新请求（draining 闸门）→ 等在途归零 → close。
+    // 排水窗 = max(gateway.drainMs, 各 upstream 配置的 per-upstream drainMs)——
+    // 网关只有全局 inFlight 计数，per-upstream 值的语义是「该 upstream 的排水预算」
+    // 下界（缺省无覆盖时与原行为逐位一致）。
+    let drainBudgetMs = cfg.gateway.drainMs
+    for (const u of Object.values(cfg.upstreams)) {
+      if (u.drainMs !== undefined && u.drainMs > drainBudgetMs) drainBudgetMs = u.drainMs
+    }
+    while (inFlight > 0 && Date.now() - t0 < drainBudgetMs) await delay(20)
     await new Promise<void>((resolve) => { server.close(() => resolve()) })
     audit.write({ event: 'drain-end', inFlight, elapsedMs: Date.now() - t0 })
   }
@@ -832,6 +924,8 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
         identityModes: snap.identityModes,
         usage: snap.usage,
         cache: snap.cache,
+        // §5.2（v0.11 中批⑦）：排队耗时分位段顶层直读（与 snap.scheduler 内同源）
+        queue: snap.queue,
         probes: Object.fromEntries(probeResults),
       })
       return
@@ -1004,11 +1098,12 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
       // id/identity 恒携带（left 事件与 admitted 对账平衡的必要条件，§3 inFlight）。
       try { scheduler.release(effectiveAlias, outcome, { id: requestId, identity, ...(extra ?? {}) }) } catch { /* 忽略 */ }
     }
-    /** 契约错误码 → §5.7 反馈分类（429 不经此路；PRIMITIVE_BROKEN 视 Gate2 断裂）。 */
+    /** 契约错误码 → §5.7 反馈分类（429 不经此路；PRIMITIVE_BROKEN/KILLED_OVERSIZE
+     *  视 Gate2 已提交后中止——客户端已见部分响应，重试语义同断流）。 */
     const outcomeOfCode = (code: string): 'ok' | 'timeout-kill' | 'upstream-5xx' | 'gate2-broken' | 'rate-limited' =>
       code === 'WATCHDOG' ? 'timeout-kill'
         : code === 'GATE1_EXHAUSTED' ? 'upstream-5xx'
-          : code === 'PRIMITIVE_BROKEN' ? 'gate2-broken' : 'rate-limited'
+          : code === 'PRIMITIVE_BROKEN' || code === 'KILLED_OVERSIZE' ? 'gate2-broken' : 'rate-limited'
 
     // 客户端断开：在途转发尽力完成（abort 只在 watchdog 触发）。
     let clientGone = false
@@ -1071,7 +1166,7 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
             res.writeHead(sv.status, oh)
             res.end(sv.body)
           }
-          audit.write({ event: 'REQUEST', outcome: 'dedup-follower', upstream: effectiveAlias, identity, status: sv.status })
+          audit.write({ event: 'REQUEST', outcome: 'dedup-follower', upstream: effectiveAlias, identity, priority, status: sv.status })
           return
         }
         audit.write({ event: 'DEDUP_FALLBACK', upstream: effectiveAlias, identity })
@@ -1090,7 +1185,7 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
         gate = undefined
       }
       if (gate !== undefined && gate.allowed === false) {
-        audit.write({ event: 'REQUEST', outcome: 'BUDGET_BLOCKED', upstream: effectiveAlias, identity })
+        audit.write({ event: 'REQUEST', outcome: 'BUDGET_BLOCKED', upstream: effectiveAlias, identity, priority })
         writeFrame(res, {
           status: 503,
           code: 'BUDGET_BLOCKED',
@@ -1128,42 +1223,47 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
         borrowedPool = stealPool
       }
 
-      // ---- 排队准入（admission 超时在网关侧兜底，queue full 由契约帧上报）----
-      let acquired = false
-      let consumed = false
+      // ---- 排队准入（高-2 专项批：准入超时裁决交还调度核，§5.2/§5.12）----
+      // 旧实现网关自设 race（firstArrivalTs + admissionTimeoutMs → 503
+      // QUEUE_TIMEOUT + retryAfterMs=1000）在合法配置下恒先于调度核 deadline 出手
+      //（normalizeConfig 机检 queueHardCapMs ≥ admissionTimeoutMs ⇒ computeDeadline
+      // 恒不早于 race 点）⇒ 调度核 watchdog / 队首精细豁免 / ADMISSION_TIMEOUT 码 /
+      // 指纹回声记入的集成路径全是死代码。现改为：网关只等 acquire 结算，超时
+      // 判决权在调度核 watchdog（onTick 250ms 拍）：
+      //   自适应 deadline（±队首豁免一次）触顶 → QUEUE_TIMEOUT（零 token 失败）；
+      //   T1 硬顶（queueHardCapMs，从到达起算）先到 → ADMISSION_TIMEOUT
+      //   （503 + Retry-After，§5.12 契约行自此真实可达，E11 格 2 恢复）。
+      // 两种结算均由调度核 timeout() 统一记 stats / 指纹回声 / admission 事件
+      //（race 路径的 echo 记入自此真实成立）；网关只做拒绝帧映射与借用归还。
+      // admissionTimeoutMs 自此只余「自适应 deadline 基项」语义（§5.2），不再承载
+      // 网关先杀；dedup follower 的 slow-leader race 仍用它（§29.4-14，语义不变）。
       const acquireP = scheduler.acquire(effectiveAlias, {
         identity,
         priority,
         enqueueTs: firstArrivalTs, // §19：重入不重置（T1 从首次到达起算）
         ...(requeueNotBefore !== undefined ? { notBefore: requeueNotBefore } : {}),
-      }).then(() => { acquired = true })
+      })
       requeueNotBefore = undefined // §19：冷却门只对紧随 park 决策的这一轮生效
-      // acquire 拒绝（BACKPRESSURE / DRAIN）经 race 向上抛——该路径不经 drop，
-      // 侧通道归还借用（幂等），防额度泄漏（§5.8.2 离场即还）。
+      // acquire 拒绝（DRAIN / BACKPRESSURE / QUEUE_TIMEOUT / ADMISSION_TIMEOUT）：
+      // 借用随退（§5.8.2 离场即还；名额未占，无需 release）。
       acquireP.catch(() => { returnBorrow() })
-      // 准入超时预算 = 距首次到达的剩余（§19：重入不重置等待预算——否则吸收/park
-      // 轮会逐轮刷新整段 admissionTimeoutMs，T1 封顶被架空）；≤0 = 预算已尽，走与
-      // delay 触发相同的立即超时路径（含迟到名额归还，两分支共用 onAdmissionTimeout）。
-      const onAdmissionTimeout = (): void => {
-        // 迟到的 acquire 名额必须归还，否则信号量泄漏。
-        void acquireP.then(() => { if (!consumed) { try { scheduler.release(effectiveAlias, 'rate-limited') } catch { /* 忽略 */ } } }).catch(() => { /* 忽略 */ })
-        returnBorrow() // §5.8.2：准入超时离场不经 drop，借用随退（恰好归还一次）
-        audit.write({ event: 'REQUEST', outcome: 'QUEUE_TIMEOUT', upstream: effectiveAlias, identity })
-        writeFrame(res, { status: 503, code: 'QUEUE_TIMEOUT', detail: `queue admission timed out after ${cfg.gateway.admissionTimeoutMs}ms`, retryAfterMs: 1000 })
+      try {
+        await acquireP
+      } catch (e) {
+        const frame = frameOf(e)
+        if (frame === null) throw e
+        audit.write({ event: 'REQUEST', outcome: frame.code, upstream: effectiveAlias, identity, priority })
+        writeFrame(res, frame)
+        return
       }
-      const admissionRemainingMs = firstArrivalTs + cfg.gateway.admissionTimeoutMs - Date.now()
-      if (admissionRemainingMs <= 0) { onAdmissionTimeout(); return }
-      // 兜底计时器 unref（delayUnref）：不随请求堆积持有事件循环引用。
-      const admission = delayUnref(admissionRemainingMs).then(() => 'admission-timeout' as const)
-      const turn = await Promise.race([acquireP.then(() => 'acquired' as const), admission])
-      if (turn === 'admission-timeout') { onAdmissionTimeout(); return }
-      consumed = true
       hold()
+      // §5.2（v0.11 中批⑦）：排队耗时（放行时刻采样；入审计行 queuedMs 字段）。
+      const queuedMs = Date.now() - firstArrivalTs
 
       try {
         if (simFault) throw new Error('SIM_FAULT sched-error')
 
-        // ---- 转发：Gate1 重试在 proxy 内保 slot；watchdog（T1 硬顶）在此兜底 ----
+        // ---- 转发：Gate1 重试在 proxy 内保 slot；watchdog（T2 在途硬顶）在此兜底 ----
         const target = new URL(effectiveUpstream.baseUrl)
         const targetUrl = `${target.protocol}//${target.host}${upstreamPathOf(effectiveUpstream, rest)}`
         const fwdHeaders: Record<string, string> = {}
@@ -1177,7 +1277,7 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
         let keyPick = kp !== undefined ? kp.pick() : null
         if (kp !== undefined && keyPick === null) {
           drop('rate-limited')
-          audit.write({ event: 'REQUEST', outcome: 'KEY_POOL_EXHAUSTED', upstream: effectiveAlias, identity })
+          audit.write({ event: 'REQUEST', outcome: 'KEY_POOL_EXHAUSTED', upstream: effectiveAlias, identity, priority, queuedMs })
           writeFrame(res, { status: 503, code: 'UPSTREAM_FAILED', detail: `upstream ${effectiveAlias} key pool exhausted (all keys cooling down or disabled, §29.4-15)` })
           return
         }
@@ -1196,8 +1296,20 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
           targetUrl,
           headers: fwdHeaders,
           body,
-          deadlineMs: cfg.gateway.deadlineMs,
+          // §6.3（v0.11 中批④）：per-upstream killAfterMs 覆盖（缺省回退全局
+          // T2 在途看门狗 gateway.watchdogMs——高-2 批由 deadlineMs 拆分更名）。
+          deadlineMs: effectiveUpstream.killAfterMs ?? cfg.gateway.watchdogMs,
           signal: controller.signal,
+          // §15-7 响应字节上限（高-1 专项批）：超限中止转发产出 KILLED_OVERSIZE。
+          maxResponseBytes: cfg.gateway.maxResponseBytes,
+          // §5.2 流式透传红线（高-1 专项批）：SSE 真 pipe——proxy 仅对 isSse+2xx
+          // 逐块回调；首块前写头（头定版取 info.headers，已剥 hop-by-hop）。
+          // 透出动作只写不收尾（res.end 由终态收口统一做）；回调抛错在 proxy
+          // 侧已吞（不影响上游 drain）。非 SSE / 非 2xx 恒不走此回调。
+          onChunk: (chunk: Buffer, info: { status: number; headers: Record<string, string> }) => {
+            if (!res.headersSent) res.writeHead(info.status, info.headers)
+            res.write(chunk)
+          },
         }
         // watchdog 用 race 而非只靠 abort：契约允许 proxy 不因 signal 提前返回
         // （§6：signal 只是 clientGone 标记），超时判决权在协调器侧。
@@ -1211,13 +1323,13 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
           try {
             const winner = await Promise.race([
               fwdP.then((v) => ({ kind: 'result' as const, v })),
-              delayUnref(cfg.gateway.deadlineMs).then(() => ({ kind: 'watchdog' as const })),
+              delayUnref(args.deadlineMs).then(() => ({ kind: 'watchdog' as const })),
             ])
             if (winner.kind === 'watchdog') {
               void fwdP.catch(() => { /* 后台转发结果丢弃 */ })
               drop('timeout-kill')
-              audit.write({ event: 'REQUEST', outcome: 'WATCHDOG', upstream: effectiveAlias, identity, deadlineMs: cfg.gateway.deadlineMs })
-              writeFrame(res, { status: 504, code: 'WATCHDOG', detail: `request exceeded deadlineMs=${cfg.gateway.deadlineMs} (T1)` })
+              audit.write({ event: 'REQUEST', outcome: 'WATCHDOG', upstream: effectiveAlias, identity, priority, queuedMs, deadlineMs: args.deadlineMs })
+              writeFrame(res, { status: 504, code: 'WATCHDOG', detail: `request exceeded watchdogMs=${args.deadlineMs} (T2${effectiveUpstream.killAfterMs !== undefined ? ', per-upstream killAfterMs' : ''})` })
               return
             }
             r = winner.v
@@ -1227,7 +1339,7 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
             // ---- P2.5 反馈升级：Gate1 重试耗尽（抛出形态）→ 换 big 重发一次 ----
             if (frame?.code === 'GATE1_EXHAUSTED' && tryEscalate()) continue outer
             if (frame) {
-              audit.write({ event: 'REQUEST', outcome: frame.code, upstream: effectiveAlias, identity })
+              audit.write({ event: 'REQUEST', outcome: frame.code, upstream: effectiveAlias, identity, priority, queuedMs })
               writeFrame(res, frame)
               return
             }
@@ -1311,7 +1423,7 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
           if (surfaced !== null) headers['retry-after'] = String(Math.max(1, Math.ceil(surfaced / 1000)))
           res.writeHead(429, headers)
           res.end(r.body)
-          audit.write({ event: 'REQUEST', outcome: '429-passthrough', upstream: effectiveAlias, identity, attempts429 })
+          audit.write({ event: 'REQUEST', outcome: '429-passthrough', upstream: effectiveAlias, identity, priority, queuedMs, attempts429 })
           return
         }
 
@@ -1328,7 +1440,10 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
           : { ttftMs: typeof fwdDetail.serviceMs === 'number' ? fwdDetail.serviceMs : null, streaming: false })
         // usage meta（telemetry-notes §2.2）：usage 事件 = 每 ok 请求恰一条；
         // ttftMs 与 reportLatency 同源（tap.ttfbMs ?? serviceMs）。
-        drop(r.status >= 500 ? 'upstream-5xx' : r.status >= 400 ? 'rate-limited' : 'ok', {
+        // 高-1 专项批：errorCode 在场（KILLED_OVERSIZE / piped 断流 PRIMITIVE_BROKEN）
+        // 时反馈分类按契约码走（均归 gate2-broken，不喂 AIMD 拥塞通道）。
+        drop(fwdDetail.errorCode != null ? outcomeOfCode(fwdDetail.errorCode)
+          : r.status >= 500 ? 'upstream-5xx' : r.status >= 400 ? 'rate-limited' : 'ok', {
           stream: fwdDetail.isSse === true,
           usage: fwdDetail.canonical ?? null,
           usagePresent: fwdDetail.usagePresent === true,
@@ -1338,7 +1453,43 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
             : (typeof fwdDetail.serviceMs === 'number' ? fwdDetail.serviceMs : null),
           simCache: fwdDetail.simCache ?? null,
         })
-        if (clientGone) { audit.write({ event: 'REQUEST', outcome: 'client-gone', upstream: effectiveAlias }); return }
+        // ---- 高-1 专项批收口：① SSE 已 pipe（块已随上游首字节透出）——本层只
+        // 收尾（终态帧已由 proxy 附流内），绝不重写头/体；② 缓冲路径超限——
+        // 按契约出 502 KILLED_OVERSIZE 错误帧（§5.12 风格，writeFrame 统一码头）。
+        if (fwdDetail.piped === true) {
+          if (!res.writableEnded) res.end()
+          if (dedupLeader !== null) { dedupLeader.settle(); dedupLeader = null } // 流式非 leader，防御性归位
+          audit.write({
+            event: 'REQUEST',
+            outcome: fwdDetail.errorCode ?? 'ok',
+            upstream: effectiveAlias,
+            status: r.status,
+            identity,
+            priority,
+            queuedMs,
+            bytes: fwdDetail.tap?.bytes ?? 0,
+            stream: true,
+            ...(fwdDetail.oversize === true ? { oversize: true, maxResponseBytes: cfg.gateway.maxResponseBytes } : {}),
+          })
+          return
+        }
+        if (fwdDetail.errorCode != null && fwdDetail.oversize === true) {
+          const code = fwdDetail.errorCode
+          audit.write({
+            event: 'REQUEST',
+            outcome: code,
+            upstream: effectiveAlias,
+            status: r.status,
+            identity,
+            priority,
+            queuedMs,
+            oversize: true,
+            maxResponseBytes: cfg.gateway.maxResponseBytes,
+          })
+          writeFrame(res, { status: FRAME_STATUS[code], code, detail: fwdDetail.error ?? code })
+          return
+        }
+        if (clientGone) { audit.write({ event: 'REQUEST', outcome: 'client-gone', upstream: effectiveAlias, priority, queuedMs }); return }
         const outHeaders: Record<string, string> = { ...r.headers }
         if (!Object.keys(outHeaders).some((k) => k.toLowerCase() === 'content-type')) {
           outHeaders['content-type'] = 'application/json'
@@ -1351,7 +1502,7 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
           dedupLeader.settle({ status: r.status, headers: r.headers, body: r.body })
           dedupLeader = null
         }
-        audit.write({ event: 'REQUEST', outcome: 'ok', upstream: effectiveAlias, status: r.status, identity, bytes: r.body.length })
+        audit.write({ event: 'REQUEST', outcome: 'ok', upstream: effectiveAlias, status: r.status, identity, priority, queuedMs, bytes: r.body.length })
         return
       } catch (e) {
         const frame = frameOf(e)
@@ -1364,7 +1515,7 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
           await forwardFailOpen(res, effectiveUpstream, apiKeyOf(effectiveUpstream) ?? '', method, rest, body)
           return
         }
-        audit.write({ event: 'REQUEST', outcome: frame.code, upstream: effectiveAlias, identity })
+        audit.write({ event: 'REQUEST', outcome: frame.code, upstream: effectiveAlias, identity, priority, queuedMs })
         writeFrame(res, frame)
         return
       }

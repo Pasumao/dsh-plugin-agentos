@@ -36,7 +36,17 @@ section('normalizeConfig 默认值（§14）')
   assert.equal(cfg.gateway.mode, 'enforce')
   assert.equal(cfg.gateway.concurrency, 4)
   assert.equal(cfg.gateway.admissionTimeoutMs, 120000)
-  assert.equal(cfg.gateway.deadlineMs, 600000)
+  // 高-2 专项批：T1/T2 双义键拆分（§5.2/§5.12）——deadlineMs 拆为两键，缺省均 600000。
+  assert.equal(cfg.gateway.queueHardCapMs, 600000, 'T1 准入硬顶缺省（高-2 拆键）')
+  assert.equal(cfg.gateway.watchdogMs, 600000, 'T2 在途看门狗缺省（高-2 拆键）')
+  // 旧双义键兼容映射：同时喂两键（拆分前两键恒等值，行为不变）。
+  const legacy = normalizeConfig({ gateway: { admissionTimeoutMs: 5000, deadlineMs: 25000 } })
+  assert.equal(legacy.gateway.queueHardCapMs, 25000, '旧 deadlineMs → queueHardCapMs 兼容映射')
+  assert.equal(legacy.gateway.watchdogMs, 25000, '旧 deadlineMs → watchdogMs 兼容映射')
+  // 新键显式在场时优先于旧键；两键可独立取值（拆键语义）。
+  const split = normalizeConfig({ gateway: { admissionTimeoutMs: 5000, deadlineMs: 25000, queueHardCapMs: 30000, watchdogMs: 45000 } })
+  assert.equal(split.gateway.queueHardCapMs, 30000, '新键优先于旧键（T1）')
+  assert.equal(split.gateway.watchdogMs, 45000, '新键优先于旧键（T2）')
   assert.equal(cfg.gateway.drainMs, 30000)
   assert.equal(cfg.gateway.queueDeadlineMode, 'fixed', '§30-P2 恢复键：缺省 fixed = P1 现状行为')
   assert.equal(cfg.gateway.reserveSlotForHigh, false, '§18 恢复键：缺省 false 行为中性')
@@ -65,8 +75,8 @@ section('normalizeConfig 不变量机检')
   ok('maxTotalAttempts=7 拒绝（击穿 ≤6）')
   assert.throws(() => normalizeConfig({ retry: { gate1MaxAttempts: 9, maxTotalAttempts: 6 } }), /gate1 bound/)
   ok('gate1MaxAttempts > maxTotalAttempts 拒绝')
-  assert.throws(() => normalizeConfig({ gateway: { admissionTimeoutMs: 30000, deadlineMs: 10000 } }), /deadlineMs/)
-  ok('T1 硬顶 < 准入超时 拒绝')
+  assert.throws(() => normalizeConfig({ gateway: { admissionTimeoutMs: 30000, queueHardCapMs: 10000 } }), /queueHardCapMs/)
+  ok('T1 准入硬顶 < 准入超时 拒绝（高-2 拆键后键面）')
 }
 
 // ---------- 3) 双态与脏输入防御（§14） ----------
@@ -127,7 +137,7 @@ section('identityOf 三档')
     const s = new sched.LlmScheduler(['selfcheck-u'], scfg.gateway.concurrency, {
       mode: 'enforce',
       admissionTimeoutMs: scfg.gateway.admissionTimeoutMs,
-      deadlineMs: scfg.gateway.deadlineMs,
+      queueHardCapMs: scfg.gateway.queueHardCapMs,
       rpm: scfg.rpm,
       queueDeadlineMode: scfg.gateway.queueDeadlineMode,
       reserveSlotForHigh: scfg.gateway.reserveSlotForHigh,

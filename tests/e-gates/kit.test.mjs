@@ -60,16 +60,17 @@ test('格 1：mock --hang-rate 1.0 + admissionTimeoutMs=5000 → 503 QUEUE_TIMEO
   assert.equal(c.traffic.kind, 'echo-resend');
 });
 
-test('格 2：深队列全 hang（并发 2 / admission 5s / T1 60s）→ 503 QUEUE_TIMEOUT + Retry-After 在场（行 2；判据修正 2026-10-21）', () => {
+test('格 2：深队列全 hang（并发 2 / admission 5s / T1 60s）→ 503 ADMISSION_TIMEOUT + Retry-After（行 2；高-2 批「race 交还调度核裁决」已落地，恢复原契约行）', () => {
   const c = cellById(2);
   assert.deepEqual(c.mockArgs, ['--hang-rate', '1.0']);
   assert.equal(c.gatewayOverrides.gateway.concurrency, 2);
   assert.equal(c.gatewayOverrides.gateway.admissionTimeoutMs, 5000);
-  // deadlineMs ≥ admissionTimeoutMs 是 normalizeConfig 硬机检（§5.2）——race 输给
-  // 调度核 T1 在当前架构不可配置；ADMISSION_TIMEOUT 帧待高-2 批后恢复预期。
-  assert.equal(c.gatewayOverrides.gateway.deadlineMs, 60000);
+  // 高-2 批（queueHardCapMs）：准入 race 不再先杀，深队列成员的自适应 deadline
+  // 估计越 T1（60s）→ 调度核 watchdog 出 ADMISSION_TIMEOUT（队首豁免窗内件可能
+  // 先收 QUEUE_TIMEOUT——两码同族，主判据恢复 ADMISSION_TIMEOUT）。
+  assert.equal(c.gatewayOverrides.gateway.queueHardCapMs, 60000);
   assert.equal(c.expected.http, 503);
-  assert.equal(c.expected.code, 'QUEUE_TIMEOUT');
+  assert.equal(c.expected.code, 'ADMISSION_TIMEOUT');
   assert.match(c.expected.specialAssert, /Retry-After/);
   assert.ok(c.traffic.fanout >= 8, '深队列需多请求并发');
 });
@@ -143,7 +144,7 @@ test('格 8：持续 QUEUE_TIMEOUT 循环（准入 2s + 重发链硬顶 6）→ 
 test('矩阵不变量：每格 deadline ≥ admission、gate1 ≤ maxTotal ≤ 6（normalizeConfig §5.12/§5.2 机检的镜像断言）', () => {
   for (const c of E11_CELLS) {
     const cfg = gatewayConfigFor(c, { port: 8397, logDir: 'x' });
-    assert.ok(cfg.gateway.deadlineMs >= cfg.gateway.admissionTimeoutMs, `cell ${c.id}: deadlineMs ≥ admissionTimeoutMs`);
+    assert.ok(cfg.gateway.queueHardCapMs >= cfg.gateway.admissionTimeoutMs, `cell ${c.id}: queueHardCapMs ≥ admissionTimeoutMs`);
     assert.ok(cfg.retry.maxTotalAttempts <= 6, `cell ${c.id}: 总尝试 ≤6`);
     assert.ok(cfg.retry.gate1MaxAttempts >= 1 && cfg.retry.gate1MaxAttempts <= cfg.retry.maxTotalAttempts, `cell ${c.id}: gate1 界内`);
     assert.ok(cfg.retry.absorb429Max >= 0);
@@ -155,7 +156,7 @@ test('矩阵不变量：每格 deadline ≥ admission、gate1 ≤ maxTotal ≤ 6
 test('矩阵：预期码与执行单 §1「网关错误」列逐格一致', () => {
   const expect = {
     1: [503, 'QUEUE_TIMEOUT'],
-    2: [503, 'QUEUE_TIMEOUT'],
+    2: [503, 'ADMISSION_TIMEOUT'],
     3: [429, 'BACKPRESSURE'],
     4: [503, 'QUEUE_TIMEOUT'],
     5: [503, 'DRAIN'],
@@ -257,7 +258,9 @@ function fakeFetch(routes) {
 }
 
 const OK_STATUS_BODY = {
-  ok: true, plugin: 'dsh-plugin-agentos', version: '0.7.0',
+  ok: true, plugin: 'dsh-plugin-agentos', version: '0.11.0',
+  // v0.11 中批⑪：/agentos/status 恒回显 doctor.toolNames（注册清单）。
+  doctor: { toolNames: [...AGENTOS_KNOWN_TOOLS] },
   subsystems: { sentinel: { mounted: true, active: [], alerts: 0 } },
 };
 
@@ -283,6 +286,35 @@ test('doctor：status 不可达 → D1 FAIL 且 D1b SKIP，整体 FAIL', async (
   assert.equal(rows.find((r) => r.id === 'D1b').status, 'SKIP');
 });
 
+// ---- v0.11 中批⑪：D1b 消费 status 的 doctor.toolNames 视图（去退化）----
+
+test('⑪ D1b：status 回显 doctor.toolNames（注册清单）→ 真核对 PASS', async () => {
+  const body = { ...OK_STATUS_BODY, doctor: { toolNames: [...AGENTOS_KNOWN_TOOLS] } };
+  const f = fakeFetch([
+    ['http://x/agentos/status', () => ({ status: 200, body })],
+    ['http://x/agentos/tasks', () => ({ status: 401, body: {} })],
+    ['http://x/scheduler/stats', () => ({ status: 200, body: { upstreams: { 'glm-main': {} } } })],
+  ]);
+  const { rows } = await runDoctor({ fetchImpl: f, base: 'http://x', gatewayBase: 'http://x', token: 't' });
+  const d1b = rows.find((r) => r.id === 'D1b');
+  assert.equal(d1b.status, 'PASS');
+  assert.match(d1b.detail, /11 件，零重名零相撞/);
+});
+
+test('⑪ D1b：视图缺席（退化常真断言已去除）→ FAIL（矩阵漂移：旧版本挂载副本）', async () => {
+  const body = { ok: true, plugin: 'dsh-plugin-agentos', version: '0.10.1', subsystems: {} }; // 无 doctor 视图
+  const f = fakeFetch([
+    ['http://x/agentos/status', () => ({ status: 200, body })],
+    ['http://x/agentos/tasks', () => ({ status: 401, body: {} })],
+    ['http://x/scheduler/stats', () => ({ status: 200, body: { upstreams: { 'glm-main': {} } } })],
+  ]);
+  const { rows, pass } = await runDoctor({ fetchImpl: f, base: 'http://x', gatewayBase: 'http://x', token: 't' });
+  const d1b = rows.find((r) => r.id === 'D1b');
+  assert.equal(d1b.status, 'FAIL');
+  assert.match(d1b.detail, /矩阵漂移|toolNames/);
+  assert.equal(pass, false);
+});
+
 test('doctor：doctor 视图回显工具名且重名 → D1b FAIL（duplicate）', async () => {
   const body = { ...OK_STATUS_BODY, doctor: { toolNames: ['mem_alloc', 'mem_alloc', 'other_tool'] } };
   const f = fakeFetch([
@@ -297,9 +329,13 @@ test('doctor：doctor 视图回显工具名且重名 → D1b FAIL（duplicate）
   assert.equal(pass, false);
 });
 
-test('doctor：外部工具与插件名相撞 → D1b FAIL（collision，前缀纪律被破坏）', async () => {
+test('⑪ 视图与已知名单交叉：注册漂移（缺件）→ missing；自回显全名单 → 零冲突', () => {
+  // v0.11 中批⑪口径：视图 = 插件自身注册清单回显，旧 collision 判据移除；
+  // 交叉检测改为「已知名单未出现在视图 = missing（注册漂移）」。
   const conflicts = collectToolNameConflicts(['console_run', 'foreign_tool'], AGENTOS_KNOWN_TOOLS);
-  assert.ok(conflicts.some((c) => c.kind === 'collision' && c.name === 'console_run'));
+  assert.ok(conflicts.some((c) => c.kind === 'missing' && c.name === 'mem_alloc'));
+  assert.ok(!conflicts.some((c) => c.kind === 'collision'), 'collision 判据已移除');
+  assert.equal(collectToolNameConflicts([...AGENTOS_KNOWN_TOOLS], AGENTOS_KNOWN_TOOLS).length, 0);
 });
 
 test('插件已知名单：11 件且内部零重名（mem 九件 + console 两件，tools 工厂名单镜像）', () => {

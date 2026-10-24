@@ -63,10 +63,16 @@ export interface GatewayConfig {
     mode: 'shadow' | 'enforce';
     /** 并发信号量（每 upstream，enforce 态生效） */
     concurrency: number;
-    /** 队列 admission 超时 ms（QUEUE_TIMEOUT） */
+    /** 自适应 deadline 基项 ms（§5.2：到达→放行的排队等待估计基项；§19 重入不重置）。
+     *  高-2 批定版：本键只承载估计基项，不再承载网关侧先杀 race（准入超时裁决
+     *  交还调度核 watchdog，见 gateway.ts 排队准入注释）。 */
     admissionTimeoutMs: number;
-    /** 请求硬顶 ms（watchdog，T1） */
-    deadlineMs: number;
+    /** T1 准入硬顶 ms（到达→放行的总排队等待硬顶，从到达起算；调度核 watchdog 触顶
+     *  出 503 ADMISSION_TIMEOUT + Retry-After，§5.2/§5.12）。由旧一键双义的
+     *  gateway.deadlineMs 拆分而来（旧键兼容映射两键并响亮告警，见 normalizeConfig）。 */
+    queueHardCapMs: number;
+    /** T2 在途看门狗 ms（转发期硬顶；触顶 504 WATCHDOG，§5.12）。deadlineMs 拆分后的 T2 键。 */
+    watchdogMs: number;
     drainMs: number;
     /** deadline 对照开关（§30-P2 丢失件恢复，v0.8.0）：fixed = P1 固定 +1000ms 豁免；
      *  adaptive = E[service] 在途剩余精细豁免（E4 对照口径；缺省 fixed 保持现状） */
@@ -82,6 +88,22 @@ export interface GatewayConfig {
      * smoke/测试经 gateway.queueMax 收紧以构造「重入队即满水位」。
      */
     queueMax: number;
+    /**
+     * §5.5 AIMD 并发下界（v0.11 中批⑧：原硬编码 1）。int ≥1；缺省 1 行为零变化。
+     * normalizeConfig 机检：minConcurrency > maxConcurrency 拒启（同 deadlineMs 族）。
+     */
+    minConcurrency: number;
+    /**
+     * §5.5 AIMD 并发上界（v0.11 中批⑧：原硬编码 max(2, 2×concurrency)）。int ≥1；
+     * 配置缺席/非法时由 normalizeConfig 物化为派生值（行为零变化）。
+     */
+    maxConcurrency: number;
+    /**
+     * §15-7 响应字节上限（高-1 专项批）：单次上游响应累计字节数（SSE 按流累计）
+     * 超过即中止转发并产出 KILLED_OVERSIZE。缺省 52428800（50MB，§15-7 口径）；
+     * 非法值响亮忽略回缺省（normalize 层宽解析，不拒启）。
+     */
+    maxResponseBytes: number;
   };
   retry: {
     gate1MaxAttempts: number;
@@ -165,6 +187,26 @@ export interface UpstreamConfig {
    * ⇒ /v1/chat/completions → /api/paas/v4/chat/completions。
    */
   rewrite?: { from: string; to: string };
+  /**
+   * §14.1（v0.11 中批④）：per-upstream 初始并发（AIMD 起点，缺省 undefined =
+   * 回退 gateway.concurrency）。int ≥1 且落在 [gateway.minConcurrency,
+   * gateway.maxConcurrency] 界内才收；越界/形状非法 = 响亮忽略不收（同
+   * per-upstream retry/rpm 覆盖先例，绝不拒启）。
+   */
+  baseConcurrency?: number;
+  /**
+   * §6.3（v0.11 中批④）：per-upstream killAfterMs watchdog 硬顶（缺省 undefined
+   * = 回退 gateway.watchdogMs（高-2 批由 deadlineMs 拆分更名）。int > 0 且 ≥
+   * gateway.admissionTimeoutMs 才收
+   * （低于准入预算的 watchdog 无意义——响亮忽略不收，绝不拒启）。
+   */
+  killAfterMs?: number;
+  /**
+   * §13.2（v0.11 中批④）：per-upstream 优雅停机排水预算（缺省 undefined = 回退
+   * gateway.drainMs）。网关停机窗口取 max(全局, 各 upstream 配置)——网关只有全局
+   * inFlight 计数，per-upstream 值的语义是「该 upstream 的排水预算」下界。int > 0。
+   */
+  drainMs?: number;
 }
 
 export type Priority = 'high' | 'normal' | 'batch';
@@ -180,7 +222,11 @@ export type ErrorCode =
   | 'GATE1_EXHAUSTED'
   | 'PRIMITIVE_BROKEN'
   | 'WATCHDOG'
-  | 'BUDGET_BLOCKED';
+  | 'BUDGET_BLOCKED'
+  // §15-7 响应字节超限（高-1 专项批）：资源保护击杀，非中断——同请求重试必然
+  // 再次超限（计费已发生），retryable=false；缓冲路径 502 错误帧，SSE 路径为
+  // 已透出部分 + 流内中止帧（proxy.ts / DESIGN §5.2 注记）。
+  | 'KILLED_OVERSIZE';
 
 /** 机器可读码头：响应头 X-AgentOS-Error + 结构化 body */
 export interface ErrorFrame {
@@ -233,6 +279,19 @@ export interface ForwardOnceArgs {
   body: Buffer | null;
   deadlineMs: number;
   signal?: AbortSignal;
+  /**
+   * §15-7 响应字节上限（高-1 专项批）：响应累计字节（SSE 按流累计）超过即中止
+   * 转发（上游 destroy）并产出 KILLED_OVERSIZE。缺省/非法 = 不限（fail-open
+   * 直通等旧调用点不传此键，行为零变化）。
+   */
+  maxResponseBytes?: number;
+  /**
+   * §5.2 流式透传 seam（高-1 专项批）：SSE 真 pipe——仅当上游响应为
+   * text/event-stream 且 2xx 时逐块回调（首块随上游首字节透出）；info 携带响应
+   * 头定版（已剥 hop-by-hop/content-length），回调方须在首块前写头。缺省 = 纯
+   * 缓冲（旧行为）；非 SSE / 非 2xx 恒不回调（Gate1 重试语义不变）。
+   */
+  onChunk?: (chunk: Buffer, info: { status: number; headers: Record<string, string> }) => void;
 }
 
 export interface ForwardResult {
@@ -324,6 +383,11 @@ export interface SchedulerStats {
   cache?: CacheSnapshot;
   /** §30-P2 恢复（v0.8.0）：per-identity 轮询核对段（identityDispatchSnapshot，常驻） */
   identityDispatch?: IdentityDispatchSnapshot;
+  /**
+   * §5.2（v0.11 中批⑦）：排队耗时分位段（放行时刻采样，环形 256 条）。
+   * p50/p95 口径与 SelfHealth.pct 一致（floor(n·p) 夹末位）；无样本 = 0/0/0。
+   */
+  queue?: { samples: number; p50Ms: number; p95Ms: number };
 }
 
 /** §30-P2 恢复（v0.8.0）：per-identity 轮询核对条目（E5 公平性验收数据源）。 */
@@ -361,7 +425,8 @@ export declare class LlmScheduler {
   constructor(upstreams: string[], concurrency: number, opts: {
     mode: 'shadow' | 'enforce';
     admissionTimeoutMs: number;
-    deadlineMs: number;
+    /** T1 准入硬顶（从到达起算；§5.2。高-2 批由 deadlineMs 拆分更名） */
+    queueHardCapMs: number;
     /** §5.6 令牌桶（P2）；null = 停用 */
     rpm?: number | null;
     rpmBurst?: number | null;
@@ -377,6 +442,12 @@ export declare class LlmScheduler {
     queueFullRatio?: number;
     /** §19/§5.12（v0.9.0）：每 upstream 排队上限（BACKPRESSURE 同源），缺省 64 */
     queueMax?: number;
+    /** §14.1（v0.11 中批④）：per-upstream 初始并发覆盖（id → 值；未列回退 concurrency） */
+    perUpstreamConcurrency?: Record<string, number>;
+    /** §5.5（v0.11 中批⑧）：AIMD 并发下界，缺省 1（原硬编码值） */
+    minConcurrency?: number;
+    /** §5.5（v0.11 中批⑧）：AIMD 并发上界，缺省 max(2, 2×base)（原硬编码式） */
+    maxConcurrency?: number;
     /** 时钟注入（缺省 Date.now；tests/sched/ 全确定单测 seam） */
     now?: () => number;
   });

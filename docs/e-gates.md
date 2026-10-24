@@ -82,9 +82,9 @@ node scripts/e-gates/e11-cell.mjs --cell <1..8> [--gateway <dist/gateway/index.j
 | # | 注入 | 预期 | 自动驱动 |
 |---|---|---|---|
 | 1 | mock `--hang-rate 1.0` + 准入 5s | 503 QUEUE_TIMEOUT，同指纹回声提级 | 同 identity 两连发（body 逐发变化避开 dedup 窗） |
-| 2 | 深队列全 hang（并发 2/准入 5s/T1 60s） | 503 QUEUE_TIMEOUT + Retry-After（判据修正 2026-10-21，见下方实现者注） | 8 并发 fan-out |
+| 2 | 深队列全 hang（并发 2/准入 5s/T1 60s） | 503 ADMISSION_TIMEOUT + Retry-After（**高-2 批已落地** 2026-10-24，恢复原契约行；见下方实现者注） | 8 并发 fan-out |
 | 3 | 打满 queueMax(64) 再发 1 条 | 429 BACKPRESSURE 无放大 | 65 发填充 + 探针恰 1 发 |
-| 4 | mock `--fail-rate 0.8` 熔断 | 503 QUEUE_TIMEOUT（判据修正 2026-10-21：§5.7 定版「open 排队不转发」，见实现者注），open 窗 mock ≈0 | 连发至 open + 窗内探针（前后 /__stats 差值） |
+| 4 | mock `--fail-rate 0.8` 熔断 | 503 QUEUE_TIMEOUT（§5.7 定版「open 排队不转发」，`CIRCUIT_OPEN` 行定版回收，见实现者注），open 窗 mock ≈0 | 连发至 open + 窗内探针（前后 /__stats 差值） |
 | 5 | admin/drain 后探针 | 503 DRAIN，Retry-After ≥ 剩余排水 | 慢请求占在途 → POST /drain → 探针 |
 | 6 | mock capacity 429 + 吸收用尽 | 429 透传 + Retry-After，429_ABSORB ≤上限 | 3 并发打容量 1 |
 | 7 | mock `--fail-rate 1.0` | 末个上游 5xx 原样透传（定版），总尝试 ≤6 | 单发（mock received 应 = 3） |
@@ -99,22 +99,23 @@ node scripts/e-gates/e11-cell.mjs --cell <1..8> [--gateway <dist/gateway/index.j
   只在**抛出形态**（传输层耗尽，无上游响应可透传）在场。契约表同步：`ERROR_CONTRACT`
   与 `FRAME_STATUS` 统一 502、`FRAME_STATUS.PRIMITIVE_BROKEN` 500→502 对齐 §6.4。
   通过判据不变：mock 自报 received=3 + 端到端总尝试 ≤6（与响应形态无关）。
-- **格 2**：v1 standalone 的排队等待者由请求级准入竞时（admissionTimeoutMs）先收
-  QUEUE_TIMEOUT，调度器硬顶 ADMISSION_TIMEOUT 在 deadlineMs≈admissionTimeoutMs 时才
-  有出场窗——但 normalizeConfig 强制 `deadlineMs ≥ admissionTimeoutMs`（§5.2 机检），
-  该出场窗在合法配置下**结构性不存在**（2026-10-21 v0.10.0 审计复核定论；原文
-  「真机若仍只见 QUEUE_TIMEOUT 属意外格」不成立——恒见 QUEUE_TIMEOUT 不是意外而是
-  必然）。判据已按当前架构修正为 503 QUEUE_TIMEOUT + Retry-After 在场（admission
-  race 帧 retryAfterMs=1000）；`ADMISSION_TIMEOUT` 客户端可见须待高-2 专项批
-  「race 超时交还调度核裁决」落地后恢复。
+- **格 2**：**高-2 专项批已落地（2026-10-24）——判据恢复原契约行**。网关准入
+  race 已删除（「race 超时交还调度核裁决」：等待终点 = 调度核 watchdog，gateway.ts
+  排队准入注释）：深队列成员的自适应 deadline 估计（queueAhead/sem × E[service]）
+  越 T1 硬顶 `gateway.queueHardCapMs`（高-2 拆键前键名 deadlineMs）→ 调度核 watchdog
+  出 **503 ADMISSION_TIMEOUT + Retry-After（retryAfterMs=1000）**；队首豁免窗内件
+  可能先收 QUEUE_TIMEOUT（同族两码并存，主判据 = ADMISSION_TIMEOUT）。
+  `ADMISSION_TIMEOUT` 契约行与指纹回声记入（`timeout()` 统一记）自此真实可达。
+  （2026-10-21 的「判据修正为 QUEUE_TIMEOUT」注记随本批作废——那是死路径时代的
+  权宜口径。）
 - **格 4**：执行单原预期「503 CIRCUIT_OPEN + Retry-After」。**2026-10-21 真机首跑
-  定论**：与格 2 同族的死契约行——§5.7 方向差异定版明确「open 期间**排队不转发**、
-  fail-closed 于上游 / fail-open 于用户」（circuit.ts 头注；E3-d 验收原文「open 期间
-  排队不转发而非 503 砸脸」），全树无任何 throw `CIRCUIT_OPEN` 的代码路径，open 态
-  排队者由 admission 预算收成 QUEUE_TIMEOUT（真机实测：open 时刻起 mock received
-  零增长，排队请求 10s 后 503 QUEUE_TIMEOUT）。判据修正为 503 QUEUE_TIMEOUT +
-  「open 窗内 mock ≈0」实证；`CIRCUIT_OPEN`/`ADMISSION_TIMEOUT` 两条死契约行的
-  回收或实现取舍归高-2 关联批仲裁。
+  定论 + 2026-10-24 高-2 批定版回收**：§5.7 方向差异定版明确「open 期间**排队不
+  转发**、fail-closed 于上游 / fail-open 于用户」（circuit.ts 头注；E3-d 验收原文
+  「open 期间排队不转发而非 503 砸脸」），全树无任何 throw `CIRCUIT_OPEN` 的代码
+  路径且**不新造 throw 路径**（定版回收，不再挂「待仲裁」）——open 态排队者由
+  调度核 watchdog 收成 QUEUE_TIMEOUT/ADMISSION_TIMEOUT（高-2 起 race 交还裁决，
+  帧码随等待时长而定；真机实测：open 时刻起 mock received 零增长）。判据定版为
+  503 QUEUE_TIMEOUT + 「open 窗内 mock ≈0」实证。
 - **格 5**：DRAIN 帧的 Retry-After = 全量 drainMs（≥ 剩余排水秒数），与执行单断言
   「≥ 剩余」相容；mock 用 `--latency-ms 8000` 占住在途，防止 0 在途时排水提前收摊、
   探针打在已关闭的监听上。
@@ -172,6 +173,43 @@ node scripts/e-gates/m3-m8-pack.mjs --provider <路径|序号> [--upstream glm-m
     （只回滚本包动过的字段；当前值 ≠ 包内 after 时逐条报错，确认后 `--force`）。
 - 扫描器只认 `.json`、限深 6、跳过 `node_modules/storages/sessions/logs` 等噪音目录；
   候选不在 `~/.dsh` 树内就直接 `--provider <绝对路径>`。
+
+## E7 判据（原子性/流式透传双口径，高-1 专项批 2026-10-24 增补）
+
+DESIGN §25 E7-a/b（原子性与 pendingSignal）判据在 v0.11 高-1 专项批（`forwardOnce`
+isSse 真 pipe + `gateway.maxResponseBytes`，DESIGN §5.2 实现注记）后按**缓冲/SSE 双
+口径**执行：
+
+**SSE（isSse 真 pipe）口径**：
+
+1. **首字节提前可见**：客户端（或测试注入 `onChunk`）可见首字节 = 上游首块时刻，
+   不再是完整响应完成时刻；`tap.ttfbMs` 口径不变。真机观察：流式请求 TTFB 后正文
+   增量到达（curl -N 可见逐块输出），而非一次性吐全量。
+2. **逐块透传保序**：透出块序 = 上游块序；piped 后 **Gate1 不再重试**（客户端已见
+   部分响应）；上游中途断流 → `PRIMITIVE_BROKEN` 流内单帧终态
+   （`data: {"error":{"code":"PRIMITIVE_BROKEN",…}}` + `data: [DONE]`），审计
+   `outcome=PRIMITIVE_BROKEN`，mock 侧不重发（≤6 不变量天然满足）。
+3. **超限中止**（`maxResponseBytes` 缺省 50MB）：已透出部分原样保留 + 流内中止帧
+   `data: {"error":{"code":"KILLED_OVERSIZE",…}}` + `data: [DONE]`；响应头已透出
+   **不可回补 `X-AgentOS-Error` 码头**——机器可读口径走审计行
+   `outcome=KILLED_OVERSIZE`（附 `oversize:true, maxResponseBytes`）；AIMD 归因
+   `gate2-broken`（不喂拥塞通道）。单测：`tests/proxy/sse-pipe.test.mjs`。
+
+**缓冲（非 SSE）口径**：
+
+1. **行为零变化主断言**：JSON 响应全量缓冲交付、`onChunk` 恒不触发、Gate1 重试
+   语义/429 三态/dedup 逐位不变。
+2. **超限中止**：累计体 > `maxResponseBytes` → 直接 **502 `KILLED_OVERSIZE` 错误帧**
+   （§5.12 统一码头：`X-AgentOS-Error: KILLED_OVERSIZE` + 结构化 body），
+   `retryable=false`（重试必再超限且计费已发生）；审计
+   `outcome=KILLED_OVERSIZE`。
+3. 配置键 `gateway.maxResponseBytes` 非法值响亮忽略回缺省（50MB，stderr warn），
+   不拒启。
+
+**判据联动**：格 1–8 八格矩阵不受影响（全部走缓冲/非 pipe 路径或错误帧路径）；
+E7 原子性原判据（abort-at 断开零 abort 全 drain、计费 parity、断流扩展单帧终态）
+在 piped 路径以「流内单帧终态」形态延续，判定时以流尾帧 + 审计行（而非响应头
+码头）为准。
 
 ## 套件自身的质量门
 
