@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.11.1（登记簿收官批：文档定版 ③⑤⑩⑫⑬⑮⑳㉑㉒ + 配置口接线 ⑰⑱⑲ — v0.10.0 审计 22 条全清）
+
+> 两线并行（文档批独占 DESIGN.md/docs/，代码批独占 src/tests/scripts/），主会话集成收口。
+> 回归 selfcheck 15 + smoke 29 + shellcheck 21 + node:test **714 全绿**（0.11.0 基线 700 → +14）。
+
+- **文档定版批**：③ Gate1 尝试数语义**定版=以实现为准**（`gate1MaxAttempts` = Gate1 域总尝试
+  上限，非「重试次数」；§5.12/§5.13/§14/附录 A 统一改写；E11 格 7「mock received=3」判据相容
+  不改）；⑤ §14.3 热更矩阵**收窄定版**（admin 封顶 6 键 = 内置 4 + 预算 2，扩面走 §29.4-16
+  seam 逐键立项——热更面=验收面，收窄安全侧）；⑩ `gateway.standalone` **降级定版** = CLI
+  自托管形态、插件侧无开关（§12.3/§13/§30/§31 全文统一，不留「待实现开关」）；⑫ §14 全表 TS
+  键面收尾（`maxResponseBytes` 键行 + 常量值速查段，全部抄自 src 实值）；⑬ 回声键=identity
+  定版（不采纳体哈希）、⑮ 顶层→池级无继承链、⑳ adaptive ahead=全队长方向保守（改「队长+busy」
+  待 E15 数据）、㉑㉒ 布局数字勘误。
+- **配置口接线批（+14 用例）**：⑰ `usageInjection`（顶层 `'auto'|'off'`，缺省 `'off'` 零变化；
+  'auto' = 流式请求白名单注入 `stream_options.include_usage`，三守卫复用 `proxy.injectUsage`，
+  指纹/转发一致用注入后 body——注入仅流式、dedup 仅非流式，域不相交）；⑱ `identity.mode`
+  （`'auto'|'explicit'|'header'|'prefix'`，缺省 `'auto'` 三档择优逐位不变；单档强制该档缺席退化
+  rt 档，⚠ 塌缩提示已入 DESIGN §14.1）；⑲ `X-AgentOS-Role` 头最小消费（透传记录进 REQUEST
+  审计行 `role` 旁注，无头零变化，不改调度行为）。三键均 normalizeConfig 表驱动 + 非法值
+  warnConfig 响亮忽略不拒启；selfcheck 键集表同步。
+- **登记簿终态**：v0.10.0 审计 22 条**全部销账**（高①②=0.11.0；中④⑦⑧⑪=0.11.0、③⑤⑩=本批；
+  低 9 条=本批）；壳层 AuditLog 落盘路径勘误为唯一保留项（待 stats.ts 构造语义批）。
+
 ## 0.11.0（三线并行批合入：高-1 流式透传红线 + 高-2 调度核集成路径 + 中批 ④⑦⑧⑪）
 
 > 架构师切分三专项批并行实现（文件面互斥 + types.ts 错峰调度），主会话集成收口。

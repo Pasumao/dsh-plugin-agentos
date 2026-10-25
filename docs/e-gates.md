@@ -99,6 +99,10 @@ node scripts/e-gates/e11-cell.mjs --cell <1..8> [--gateway <dist/gateway/index.j
   只在**抛出形态**（传输层耗尽，无上游响应可透传）在场。契约表同步：`ERROR_CONTRACT`
   与 `FRAME_STATUS` 统一 502、`FRAME_STATUS.PRIMITIVE_BROKEN` 500→502 对齐 §6.4。
   通过判据不变：mock 自报 received=3 + 端到端总尝试 ≤6（与响应形态无关）。
+  **判据语义注（2026-10-25，DESIGN §29.5-③ 定版）**：`gate1MaxAttempts` 定版为
+  **Gate1 域总尝试上限（非「重试次数」）**——装配配置 `gate1MaxAttempts:3` ⇒ Gate1
+  域恰 3 次上游尝试，故「mock received=3」判据与之**相容不改**；`maxTotalAttempts ≤6`
+  机检与 R2 计数口径不变。
 - **格 2**：**高-2 专项批已落地（2026-10-24）——判据恢复原契约行**。网关准入
   race 已删除（「race 超时交还调度核裁决」：等待终点 = 调度核 watchdog，gateway.ts
   排队准入注释）：深队列成员的自适应 deadline 估计（queueAhead/sem × E[service]）

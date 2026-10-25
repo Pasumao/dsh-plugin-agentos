@@ -59,6 +59,13 @@ section('normalizeConfig 默认值（§14）')
   )
   assert.equal(normalizeConfig({ gateway: { queueFullRatio: 1.5, queueMax: 0 } }).gateway.queueMax, 64, 'queueMax <1 回缺省')
   assert.equal(normalizeConfig({ gateway: { queueFullRatio: 0.5, queueMax: 1 } }).gateway.queueMax, 1, '合法收紧值原样保留')
+  // v0.11.1 配置口接线批（低⑰⑱）：缺省零变化 + 非法响亮忽略回缺省。
+  assert.equal(cfg.usageInjection, 'off', '§5.11 usageInjection：缺省 off（零变化）')
+  assert.equal(normalizeConfig({ usageInjection: 'auto' }).usageInjection, 'auto', 'usageInjection auto 收')
+  assert.equal(normalizeConfig({ usageInjection: 'on' }).usageInjection, 'off', '非法 usageInjection 响亮忽略回 off')
+  assert.deepEqual(cfg.identity, { mode: 'auto' }, '§5.3 identity.mode：缺省 auto（零变化）')
+  assert.equal(normalizeConfig({ identity: { mode: 'header' } }).identity.mode, 'header', 'identity.mode 单档收')
+  assert.equal(normalizeConfig({ identity: { mode: 'hdr' } }).identity.mode, 'auto', '非法 identity.mode 响亮忽略回 auto')
   ok('port/网关七项默认值')
 
   assert.equal(cfg.retry.gate1MaxAttempts, 2)
@@ -91,8 +98,9 @@ section('shadow/enforce 双态 + 脏输入')
   assert.equal(dirty.gateway.mode, 'enforce')
   // P2 起 §14 配置面扩展：pools/routing/rpm/rpmBurst/circuit/aimd 常驻归一（§14.1）；
   // 0.6.0 起 cacheTelemetry/dedup/capacityProbe 常驻归一（telemetry-notes §5.4/§29.4-13/14）；
-  // 0.7.0 起 mem/console 常驻归一（§14.1 P4/P6——壳层建池/建 ConsoleHost 的选项源）
-  assert.deepEqual(Object.keys(dirty).sort(), ['aimd', 'cacheTelemetry', 'capacityProbe', 'circuit', 'console', 'dedup', 'gateway', 'mem', 'pools', 'port', 'retry', 'routing', 'rpm', 'rpmBurst', 'upstreams'], '未知字段不透传')
+  // 0.7.0 起 mem/console 常驻归一（§14.1 P4/P6——壳层建池/建 ConsoleHost 的选项源）；
+  // 0.11.1 起 usageInjection/identity 常驻归一（低⑰⑱ 配置口接线批）
+  assert.deepEqual(Object.keys(dirty).sort(), ['aimd', 'cacheTelemetry', 'capacityProbe', 'circuit', 'console', 'dedup', 'gateway', 'identity', 'mem', 'pools', 'port', 'retry', 'routing', 'rpm', 'rpmBurst', 'upstreams', 'usageInjection'], '未知字段不透传')
   assert.deepEqual(dirty.mem, { poolLimitMB: 4096, sessionWorkingSetMB: 512, scratchTTLh: 24 }, '§14.1 mem 默认')
   assert.deepEqual(dirty.console, { maxJobs: 6, resultRetentionH: 23, archiveBlockMaxMs: 600000 }, '§14.1 console 默认（F11=23h 严格 < scratch TTL 24h）')
   ok('非数值/异形输入落到默认值，形状不漂移')

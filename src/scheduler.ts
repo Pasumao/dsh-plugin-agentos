@@ -127,18 +127,35 @@ function getHeader(headers: Record<string, string | string[] | undefined>, name:
  *   3. prefix：messages 前缀哈希（调用方取前缀传入；pfx:*）；前缀为空串时
  *      退化为路由档 rt:<remoteAddress>（JS 版 route 档的对应物）。
  * 与 JS 版差异：返回键字符串本身（契约）；JS 的 mode 计数由键前缀恢复。
+ *
+ * v0.11.1 低⑱：mode 配置口（identity.mode，normalizeConfig 归一后恒为合法枚举）。
+ * 'auto'（缺省）= 上述择优序不变（零变化）；'explicit'|'header'|'prefix' = 只取
+ * 对应单档，该档缺席时退化 route 档（rt:*，与 auto 内前缀空串退化同一兜底口径）。
  */
+export type IdentityModePref = 'auto' | 'explicit' | 'header' | 'prefix';
+
 export function identityOf(
   headers: Record<string, string | string[] | undefined>,
   remoteInfo: { address?: string },
   prefix: string,
+  mode: IdentityModePref = 'auto',
 ): string {
+  const routeKey = (): string => 'rt:' + (remoteInfo.address ?? 'unknown');
+  if (mode === 'explicit') {
+    const explicit = getHeader(headers, 'x-agentos-identity');
+    return explicit !== '' ? 'ext:' + sha16(explicit) : routeKey();
+  }
+  if (mode === 'header') {
+    const session = getHeader(headers, 'x-deepseek-harness-session-id');
+    return session !== '' ? 'hdr:' + sha16(session) : routeKey();
+  }
+  if (mode === 'prefix') return prefix !== '' ? 'pfx:' + sha16(prefix) : routeKey();
   const explicit = getHeader(headers, 'x-agentos-identity');
   if (explicit !== '') return 'ext:' + sha16(explicit);
   const session = getHeader(headers, 'x-deepseek-harness-session-id');
   if (session !== '') return 'hdr:' + sha16(session);
   if (prefix !== '') return 'pfx:' + sha16(prefix);
-  return 'rt:' + (remoteInfo.address ?? 'unknown');
+  return routeKey();
 }
 
 /** 优先级提级（回声提级用）：batch→normal→high；high 到顶。 */

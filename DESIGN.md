@@ -284,6 +284,8 @@ deadline = now() + queueTimeout + (queueAhead / sem.current) × E[service_time]
 
 E 用滚动平均请求时长估计；若长尾流下仍低估（E4 实验组仍有误杀），改用 P90 估计。watchdog 判超时前若请求已在队首且 slot 即将释放，豁免一次（P1 实现拍板固定 +1000ms，基于剩余估计的精细版随 P2 延迟通道，见 `设计说明.md`）。注意 `QUEUE_TIMEOUT` 本身是**零 token 失败**（未打 API，重试再入队 +1 优先级即恢复），真实代价是墙钟延迟与错误噪音，不是计费浪费。
 
+> **ahead 口径注记（⑳，2026-10-25 定版——「全队长、方向保守」）**：实现里 `queueAhead` = 该 upstream 的**全队列长度**（`scheduler.ts` `estimateWaitMs` 读 `queueLen()`，不分优先级、不计在途 busy）——相对「本人所在子队列位置」是**高估**，估计等待偏长 → deadline 偏紧 → 调度核 watchdog 可能偏早出手。这是**方向保守**的有意口径（宁可提前超时可见、不可无限沉默等待），且高估只影响超时时刻不影响正确性；是否改「队长+busy」更精确口径待 E15 影子数据再议，现维持注记定版。精细豁免（v0.8.0 恢复件）的 waves 公式**已**计入 busy（见下方恢复注记），与本口径不矛盾。
+
 > **✅ 恢复注记（2026-10-15，v0.8.0 批次）**：P2 丢失的精细豁免已回树（`src/scheduler.ts` `waiveExtensionMs`）：
 > `ext = max(1000, (waves−1)×E + max(0, E−elapsed))`（waves = ceil((ahead+busy+1)/sem)，
 > elapsed = 在途集合已耗均长），仍豁免一次、T1（arrivedAt+queueHardCapMs）封顶；对照开关
@@ -403,6 +405,7 @@ RPM 型 429:   不动 sem，收紧令牌桶速率（对称小 AIMD，见下）
 - **负载余量阈值（SAGA 借鉴）**：亲和路由配 θ=0.8——缓存命中最优 upstream 但其 load ≥ 0.8 时改派最空者，防亲和造成热点（SAGA 实测 θ∈[0.6,0.95] 均稳健）。
 - 负载均衡发生在"绑定建立"时而非每请求：power-of-two-choices 已足够，比每请求 least-loaded 少一次调度抖动。
 - 效果断言：稳态下缓存迁移次数 ≈ 0；`CACHE_MIGRATE` 只允许在故障日志里出现。
+- **键面继承链定版（⑮，2026-10-25 注记定版）**：TS 版配置里亲和参数**全部在 `pools.<id>` 池级**（`affinity`/`prefixBytes`/`loadMargin`/`boundedLoad`，缺省 512 / 0.8 / 1.25 = `pool.ts` `DEFAULT_PREFIX_BYTES`/`DEFAULT_LOAD_MARGIN`/`DEFAULT_BOUNDED_LOAD` 常量）；顶层 `routing` 收窄为 `escalateAfterRetries`/`workStealMaxShare` 两键，**顶层→池级无继承路径**（旧 JS 版顶层亲和键 `affinity`/`prefixBytes`/`balance`/`loadMargin`/`boundedLoad` 已废，池级值即常量缺省同源）。本节旧文如出现顶层亲和键表述，以 §14.1 键面为准。
 
 #### 5.8.2 异构多 CPU：big.LITTLE 大小核
 
@@ -481,7 +484,7 @@ dsh provider 除 `/v1/chat/completions` 外还可能请求 `/v1/models`、embedd
 >
 > **两行契约的可达性定版（2026-10-24 高-2 专项批落地，替代 2026-10-21 死路径注记）**：① `ADMISSION_TIMEOUT` 行**恢复可达**——网关准入 race 已删除（race 超时交还调度核裁决：等待终点 = 调度核 watchdog，深队列成员自适应 deadline 估计越 T1 → 503 ADMISSION_TIMEOUT + Retry-After），E11 格 2 判据恢复本行；② `CIRCUIT_OPEN` 行**定版回收**——§5.7「open 排队不转发、fail-closed 于上游 / fail-open 于用户」维持，全树无 throw 点且不新造 throw 路径，open 态排队者由调度核 watchdog 收成 QUEUE_TIMEOUT/ADMISSION_TIMEOUT，E11 格 4 判据定版为 503 QUEUE_TIMEOUT +「open 窗内 mock ≈0」。
 
-**端到端总尝试不变量（A 项）**：任一逻辑请求的 upstream 总尝试次数 **≤ 6**，两个乘数由配置常量显式给定：`retry.maxRetries`（网关重试，默认 2 ⇒ 单次派发最多 3 次尝试，§5.13）× `retry.dshMaxRetries`（dsh `retryPolicy.maxRetries` 的目标值，**默认 1** ⇒ dsh 侧共派发 2 次；(2+1)×(1+1)=6。**算术护栏**：若把 dshMaxRetries 放宽到 2，(2+1)×(2+1)=9 会击穿 ≤6——两者必须成对调整，并同步重核放宽 E11 判据，不允许只改一半）。**计数口径（R2）**：**QUEUE_TIMEOUT / ADMISSION_TIMEOUT 的重发也计入同一上限**——它们同样是 dsh 侧重试、同样消耗上游尝试预算，只封"5xx 相乘"这一路会漏掉"排队失败 → dsh 重发 → 再排队失败"的第二条相乘路径；E11 注入持续 5xx **与持续排队失败**两种情况时都要逐格断言总尝试不超限。P1 实现：`normalizeConfig()` 拒绝违规配置 + selfcheck 机检。
+**端到端总尝试不变量（A 项）**：任一逻辑请求的 upstream 总尝试次数 **≤ 6**（`retry.maxTotalAttempts` 机检硬顶，normalizeConfig 拒启），两个乘数由配置显式给定：`retry.gate1MaxAttempts`——**Gate1 域总尝试上限，非「重试次数」**（2026-10-25 定版，§29.5-③；缺省 2 ⇒ 单次 dsh 派发内最多 2 次上游尝试，§5.13）× `retry.dshMaxRetries`（dsh `retryPolicy.maxRetries` 的目标值，**默认 1** ⇒ dsh 侧共派发 2 次）；缺省算术 2×2=4，落在 ≤6 硬顶内。**算术护栏**：放宽任一乘数须同步重核 `maxTotalAttempts ≤ 6` 机检与 E11 判据，不允许只改一半。**计数口径（R2）**：**QUEUE_TIMEOUT / ADMISSION_TIMEOUT 的重发也计入同一上限**——它们同样是 dsh 侧重试、同样消耗上游尝试预算，只封"5xx 相乘"这一路会漏掉"排队失败 → dsh 重发 → 再排队失败"的第二条相乘路径；E11 注入持续 5xx **与持续排队失败**两种情况时都要逐格断言总尝试不超限。P1 实现：`normalizeConfig()` 拒绝违规配置 + selfcheck 机检。
 
 **指纹回声窗口**："被排队 ≥X 秒失败的请求重试优先级 +1"——dsh 重发是新请求网关不认识，唯一可行实现是网关侧记近期排队超时请求的指纹（复用 §29.4-14 去重指纹），匹配的新到达提一级。**与总尝试不变量的关系**：回声窗口只改优先级、不豁免尝试计数——QUEUE_TIMEOUT 重发仍计入 ≤6。P1 实现拍板：60s 窗口；凡排队超时（QUEUE_TIMEOUT / ADMISSION_TIMEOUT，调度核 `timeout()` 统一记——高-2 批起该路径集成可达）即记（X 的精细值 E11 校准）。
 
@@ -498,19 +501,19 @@ dsh provider 除 `/v1/chat/completions` 外还可能请求 `/v1/models`、embedd
 4. **不消耗 dsh 重试预算**：dsh 的 5 次重试留给真正的网络级兜底，退避不与网关排队叠加。
 
 **机制（与 §6 原子性完全兼容）**：
-- **Gate1（提交前）**：上游给出 2xx + `text/event-stream`（非流式：完整响应）确认**之前**，绝不向客户端提交任何状态——此窗口内的 429/5xx/传输错误可安全重试（失败尝试由上游终止而非我方中断，不违原子性）。重试策略：`base×2^k ± 25% 抖动`、cap 30s、Retry-After 作下限、>120s 直通不重试、per-upstream 可配可重试码集与 maxRetries（默认 2，落地口 `upstreams[].retry`，§14）。
+- **Gate1（提交前）**：上游给出 2xx + `text/event-stream`（非流式：完整响应）确认**之前**，绝不向客户端提交任何状态——此窗口内的 429/5xx/传输错误可安全重试（失败尝试由上游终止而非我方中断，不违原子性）。重试策略：`base×2^k ± 25% 抖动`、cap 30s、Retry-After 作下限、>120s 直通不重试、per-upstream 可配可重试码集与尝试上限（TS 键 `retry.gate1MaxAttempts` 缺省 2；per-upstream 落地口 `upstreams[].retry.maxRetries`——键名历史遗留，**语义同 Gate1 域总尝试数而非重试次数，2026-10-25 定版**，§14/§29.5-③）。
 - **Gate2（提交后）**：已提交 SSE 状态后上游中途失败——**不可重试**（客户端已收到部分输出，重试 = 双倍计费），只发**一个终态 SSE error 帧**再关流（零帧 EOF 视为 bug——客户端无从区分「完成」与「断流」），记账按 502 归档——与 §6.4「原语异常终止」语义合一。
 - **429 不走重试通道**：容量域 429 由排队消化（吸收上限 2 次后升级透传 + Retry-After，§5.12）；重试通道只管 5xx/传输/超时——两条通道职责正交，各吃各的信号。
 - **重试尝试的排队/限速语义（R1——与 HiveMind 形态的有意背离）**：重试尝试**不重新入队、不重新等令牌桶**——重试发生在已持 slot 的原语窗口内，仅受「桶在前一次放行时可用」这一既有前提约束（§5.2 原子双条件）。**背离理由**：HiveMind 的每轮尝试都重新 `wait_if_throttled`（其 `_forward_with_retry` / 流式循环内均调用），在本方案的排队模型下会叠加出不可控的静默窗——最坏 120s（admission）+ 2×桶等待（各可达上百秒）+ 60s 退避 + TTFT > 300s 客户端空闲钟，**直接击穿 §18 的 210s 预算**。若某次重试在派发时发现桶不可用：**退回队首并保留全部剩余预算，不计入尝试次数**（等待成本记在 T1 而非重试次数上，避免"桶紧 → 重试耗尽 → 透传错误"的伪失败）。
 - **P1 实现注**：`forwardWithRetry` 在 slot 内自旋重试；令牌桶接入（P2）后由 dispatch 兑现「桶不可用退队首不计尝试」。
 
-**与 dsh 侧重试的相乘封顶（防"换通道的浪费"）**：网关 maxRetries=2（共 3 次尝试）× dsh 默认 5 次 = 最坏 **18 次上游尝试**——恰是本方案要消灭的浪费形态换了错误通道。分工条款：**网关负责争取恰好一次交付**（瞬态错误在 Gate1 窗口内消化）；**dsh 侧 maxRetries 在 P3 观察期后从默认 5 调至 1（= `dshMaxRetries`，§14——维持 ≤6 的唯一取值）**（§19 配套，只留网络级兜底）。端到端不变量：**任一逻辑请求的 upstream 总尝试 ≤ 6**（(maxRetries 2+1) × (dshMaxRetries 1+1) = 3 × 2），进 E11 契约表逐格实测。
+**与 dsh 侧重试的相乘封顶（防"换通道的浪费"）**：网关 `gate1MaxAttempts=2`（Gate1 域 2 次尝试）× dsh 默认 maxRetries=5（6 次派发）= 最坏 **12 次上游尝试**——恰是本方案要消灭的浪费形态换了错误通道。分工条款：**网关负责争取恰好一次交付**（瞬态错误在 Gate1 窗口内消化）；**dsh 侧 maxRetries 在 P3 观察期后从默认 5 调至 1（= `dshMaxRetries`，§14——维持 ≤6 的唯一取值）**（§19 配套，只留网络级兜底）。端到端不变量：**任一逻辑请求的 upstream 总尝试 ≤ 6**（`retry.maxTotalAttempts` 机检硬顶；缺省 2 × (1+1) = 4，留有裕量），进 E11 契约表逐格实测。
 
 **429 不走重试通道的显式 trade-off**：HiveMind 的可重试集合含 429，本方案让 429 走排队——排队是零计费等待、优于睡眠重发，选择本身正确；但代价要说透：**唯一被消融证明最强的原语（透明重试）恰好不管 429**，其消融证据不能直接背书 429 场景——429 场景的有效性由 E2-a（排队零 429）/E3（收敛）自证，不引用 HiveMind 背书。
 
 **分期**：P1 落 Gate1/Gate2 提交纪律 + 基础提交前重试（max 2、固定退避）——它是转发路径的**结构属性**，后补代价高于首版内置（✅ 已实现）；P2 完整策略（抖动/下限/直通阈值/per-upstream 码集——落地口 `upstreams[].retry`，§14）；E7 扩展验收 Gate2 终态帧（需测试床补上游侧断流旋钮，§24.4）。
 
-**本节与相邻章节的接口速查**：`retry.maxRetries`=2（§14）↔ 本节 Gate1 尝试数 3 ↔ §5.12 总尝试不变量 ≤6 的两个乘数之一（另一个是 `retry.dshMaxRetries`=1 ⇒ dsh 派发 2 次，(2+1)×(1+1)=6）；`escalateAfterRetries`=2（§14）↔ **本节 Gate1 失败尝试计数**（429 不计入，见 §5.8.2-3）；`passThroughAfterS`=120 ↔ 本节 >120s 直通阈值。
+**本节与相邻章节的接口速查**：`retry.gate1MaxAttempts`=2（§14；**Gate1 域总尝试上限——2026-10-25 定版语义，非重试次数**）↔ 本节 Gate1 尝试数 2 ↔ §5.12 总尝试不变量 ≤6 的两个乘数之一（另一个是 `retry.dshMaxRetries`=1 ⇒ dsh 派发 2 次，缺省 2×2=4 ≤ 6）；`escalateAfterRetries`=2（§14）↔ **本节 Gate1 失败尝试计数**（429 不计入，见 §5.8.2-3）；`passThroughAfterS`=120 ↔ 本节 >120s 直通阈值。
 
 ## 6. 原子性原则：API 返回即原语
 
@@ -717,7 +720,7 @@ OS 类比：任务管理器/进程表。**阶段 P5——内核+壳接线完成�
 6. **流式重试语义证实**：一次适配器调用=一次尝试；流中失败后重试**整单重发全量请求**，已收部分输出不提交不续传——"已开流的请求不可透明重试、重试即全量重新计费"成立，优雅停机缩窗确有必要。
 7. **插件内起独立端口 HTTP server**：与宿主同进程完整 node，无禁止；风险自理（EADDRINUSE 自捕、自建鉴权、只绑 127.0.0.1）。
 8. **优雅停机**：apply 返回 disposer，cordis fiber 销毁逆序清理**并等待异步 disposer 完成**——"停收新请求 → race([等在途, 30s]) → 关 listener"直接写进 disposer。
-9. **同进程无进程级隔离**：cordis fiber 只隔离插件异常不隔离进程——网关内核必须防未捕获异常/同步阻塞拖垮宿主（unhandledRejection 兜底按"崩了不能拖死宿主"标准写），这使 standalone 开关优先级从"可选"提到"P1 就实现"。
+9. **同进程无进程级隔离**：cordis fiber 只隔离插件异常不隔离进程——网关内核必须防未捕获异常/同步阻塞拖垮宿主（unhandledRejection 兜底按"崩了不能拖死宿主"标准写），这使 standalone 形态（CLI 自托管，§13.4；⑩ 2026-10-25 定版：插件侧无开关）的优先级从"可选"提到"P1 就实现"。
 10. **fail-open 失败模式二兜底成立**：网关死 → 连接拒绝 = TRANSPORT 错误 → llm-retry 按 retryableCodes 重试；"切回直连"只是改配置。
 11. **dsh-schedule 是 per-session 提醒不是全局 cron**（§29.4-7 定时任务感知前需重新评估）。
 
@@ -758,7 +761,8 @@ dsh-plugin-agentos/
 │   ├── scheduler.ts        #   信号量三队列/DRR/starve/aging/watchdog/自适应 deadline+豁免/
 │   │                       #   T1 硬顶/429 吸收三态/pump/identityDispatchSnapshot/热切 appliers
 │   ├── retry.ts            #   Gate1/Gate2 状态机 + 提交前重试策略（B7）
-│   ├── proxy.ts            #   转发/流式缓冲模型（见 §29.5 高-1）/tap 抽头/pendingSignal
+│   ├── proxy.ts            #   转发/流式双形态（isSse 真 pipe + maxResponseBytes，§5.2 实现注记；
+│   │                       #   高-1 已清）/tap 抽头/pendingSignal
 │   ├── routes.ts           #   路径寻址 + UpstreamRegistry（B6；§14.2 key 纪律）
 │   ├── errors.ts           #   错误分类学 + 映射契约（B5）
 │   ├── stats.ts            #   /scheduler/stats + 审计 ndjson + SelfHealth（C9）
@@ -785,8 +789,9 @@ dsh-plugin-agentos/
 │   ├── shadow-capture.mjs / shadow-judge.mjs   # E15 采样器（单拍幂等）+ 序列判据 CLI
 │   └── e-gates/            #   真机门套件：e11-cell（八格装配+采证）/e14-doctor（双基址）/
 │                           #   m3-m8-pack/preflight + lib/（cells/doctor-core）
-├── tests/                  # node:test 675 用例：sched/p2a–p2e/p4/p5/p5b/p6/p8/policy/
-│                           #   poolpersist/stats/telemetry/keys/wsgw/e-gates
+├── tests/                  # node:test 700 用例（v0.11.0）：sched/high2/midbatch/p2a–p2e/p4/
+│                           #   p5/p5b/p6/p8/policy/poolpersist/proxy/stats/telemetry/keys/
+│                           #   wsgw/e-gates
 └── dist/                   # tsc 产物（构建后生成；package.json main/bin 指向此处）
 ```
 
@@ -805,7 +810,7 @@ dsh-plugin-agentos/
 | 独立升级 | 插件独立仓库发版，dsh 不动；兼容闸门保证版本匹配 |
 | 调试便利 | 插件日志直接进 dsh 日志流；stats 路由常驻，任务管理器即调试台 |
 
-**净结论**：插件化牺牲的是"dsh 与网关的故障隔离"，换来零额外进程、统一配置、统一日志、随 profile 分发——对本机单用户场景默认正确；"重试自然重发"只覆盖未开流的请求，隔离损失由优雅停机缩窗 + §13.4 开关兜底。
+**净结论**：插件化牺牲的是"dsh 与网关的故障隔离"，换来零额外进程、统一配置、统一日志、随 profile 分发——对本机单用户场景默认正确；"重试自然重发"只覆盖未开流的请求，隔离损失由优雅停机缩窗 + §13.4 standalone 形态兜底（⑩ 定版：CLI 自托管，非插件内开关）。
 
 ### 13.3 准入层对齐
 
@@ -813,7 +818,7 @@ dsh-plugin-agentos/
 
 ### 13.4 独立进程开关（性能隔离手段，P1 已实现）
 
-插件内网关模块保持"零 dsh 依赖"设计（纯 Node HTTP + 调度逻辑，不 import cordis）——**内核逻辑与插件壳分离**（能在无 dsh 环境跑 = 测试床已实证的可测性）。standalone 形态：独立常驻 gateway 进程（`node dist/gateway/index.js --config agentos.config.json`，或 `npx agentos-gateway`；可用 Windows 计划任务/开机自启托管），与 dsh 生命周期彻底解耦；插件内则随宿主生命周期（§29.5-⑩：`gateway.standalone` 接管开关未实现，现由 CLI 形态决定）。适用场景：频繁调试插件本体、对断流残余风险零容忍、**或 fan-out 高峰下事件循环税显著时（性能隔离出口）**。standalone 模式防双活沿用同一探活仲裁（health 探测 + EADDRINUSE 二次探活，§5.9；实现无 lock 文件）；doctor 探活两种模式都覆盖。
+插件内网关模块保持"零 dsh 依赖"设计（纯 Node HTTP + 调度逻辑，不 import cordis）——**内核逻辑与插件壳分离**（能在无 dsh 环境跑 = 测试床已实证的可测性）。standalone 形态：独立常驻 gateway 进程（`node dist/gateway/index.js --config agentos.config.json`，或 `npx agentos-gateway`；可用 Windows 计划任务/开机自启托管），与 dsh 生命周期彻底解耦；插件内则随宿主生命周期（**⑩ 2026-10-25 定版：`gateway.standalone` 接管开关不复存在——standalone = CLI 自托管形态，插件侧无开关无此键，本文不留「待实现开关」**）。适用场景：频繁调试插件本体、对断流残余风险零容忍、**或 fan-out 高峰下事件循环税显著时（性能隔离出口）**。standalone 模式防双活沿用同一探活仲裁（health 探测 + EADDRINUSE 二次探活，§5.9；实现无 lock 文件）；doctor 探活两种模式都覆盖。
 
 ## 14. 配置项全表
 
@@ -821,7 +826,7 @@ dsh-plugin-agentos/
 
 物理载体为 dsh 插件 Config（`.volatile()` 整表标 volatile）；standalone CLI 另接受等价 JSON 文件（`agentos.config.json`）。逻辑结构如下。
 
-> **v2.4 全表重写（清登记⑫）**：本表已按 TS 版 `normalizeConfig`（`src/gateway.ts`）逐键重写，与实现逐字对齐；**旧 JS 版键位作废**。两个历史键名争议就此定版：① **T1 双义键**——**已于高-2 专项批（2026-10-24）拆分定版**：`gateway.queueHardCapMs`（T1 准入硬顶，从到达起算，调度核 watchdog）与 `gateway.watchdogMs`（T2 在途看门狗）两键；`gateway.admissionTimeoutMs` 只余自适应 deadline 基项语义（准入 race 已删除，超时裁决交还调度核）；旧键 `gateway.deadlineMs` 兼容映射两键 + 响亮告警（§14 表以实现为准）；② `retry.maxRetries` → TS 键 `retry.gate1MaxAttempts`（语义争议登记为 §29.5-③）。
+> **v2.4 全表重写（清登记⑫）**：本表已按 TS 版 `normalizeConfig`（`src/gateway.ts`）逐键重写，与实现逐字对齐；**旧 JS 版键位作废**。两个历史键名争议就此定版：① **T1 双义键**——**已于高-2 专项批（2026-10-24）拆分定版**：`gateway.queueHardCapMs`（T1 准入硬顶，从到达起算，调度核 watchdog）与 `gateway.watchdogMs`（T2 在途看门狗）两键；`gateway.admissionTimeoutMs` 只余自适应 deadline 基项语义（准入 race 已删除，超时裁决交还调度核）；旧键 `gateway.deadlineMs` 兼容映射两键 + 响亮告警（§14 表以实现为准）；② `retry.maxRetries` → TS 键 `retry.gate1MaxAttempts`（**语义争议已定版：2026-10-25 以实现为准——gate1MaxAttempts = Gate1 域总尝试上限、非「重试次数」，§29.5-③**；E11 格 7「mock received=3」判据与之相容不改）。
 
 ```jsonc
 {
@@ -840,7 +845,10 @@ dsh-plugin-agentos/
       "apiKey": "sk-…",              // 内联 key：本地测试便捷形态，优先于 env
       "apiKeyEnvs": ["A", "B"],      // 多 key 轮转（§29.4-15；归一 keys = apiKeyEnvs ?? [apiKeyEnv]）
       "retry": { "maxRetries": 2, "retryableCodes": [500, 502, 503, 504] },
-                                     //   per-upstream Gate1 覆盖（§5.13）；启动期即校验拒启
+                                     //   per-upstream Gate1 覆盖（§5.13）；maxRetries 键名历史
+                                     //   遗留，语义 = Gate1 域总尝试数（2026-10-25 定版，§29.5-③）；
+                                     //   码集缺省 DEFAULT_RETRYABLE_CODES=[500,502,503,504]；
+                                     //   启动期即消费校验拒启
       "rpm": 240, "rpmBurst": null,  // per-upstream RPM 覆盖（null = 派生/停用）
       "defaultPriority": "normal",   // high|normal|batch（B 档别名粗分，§5.4）
       "class": "big",                // 'big'|'little'（§5.8.2）；缺省不分档
@@ -868,8 +876,13 @@ dsh-plugin-agentos/
     }
   },
   "routing": {                       // TS 版收窄为两键（旧 JS 版的 affinity/prefixBytes/balance/
-    "escalateAfterRetries": 2,       //   loadMargin/boundedLoad 顶层键已并入 pools 池级——继承链
-    "workStealMaxShare": 0.25        //   差异登记为 §29.5-⑮）。升级阈值 = Gate1 失败尝试数口径
+    "escalateAfterRetries": 2,       //   loadMargin/boundedLoad 顶层键已并入 pools 池级）。**⑮
+    "workStealMaxShare": 0.25        //   继承链 2026-10-25 注记定版：顶层→池级无继承路径**——
+                                     //   亲和参数只在 pools.<id>（缺省 prefixBytes=512/loadMargin=
+                                     //   0.8/boundedLoad=1.25，pool.ts DEFAULT_* 常量同源）；
+                                     //   escalateAfterRetries 缺省 2（DEFAULT_ESCALATE_AFTER_RETRIES）、
+                                     //   workStealMaxShare 缺省 0.25（DEFAULT_WORK_STEAL_SHARE）。
+                                     //   升级阈值 = Gate1 失败尝试数口径
   },
   "rpm": 240,                        // 全局 RPM（null = 停用速率域）
   "rpmBurst": null,                  // null = 派生默认 = gateway.concurrency（§5.6）
@@ -893,9 +906,24 @@ dsh-plugin-agentos/
     "maxConcurrency": 8              // §5.5 AIMD 并发上界（中批⑧；≥1；缺省=派生 max(2, 2×
                                      //   concurrency) = 旧硬编码式）；per-upstream baseConcurrency
                                      //   高于全局 max 时 AIMD 上界不被钳死（取两者较大）
+    "maxResponseBytes": 52428800,    // §15-7 响应字节上限（高-1 专项批）：单次上游响应累计
+                                     //   字节（SSE 按流累计、非 SSE 按体累计），超限 KILLED_OVERSIZE
+                                     //   （502/retryable=false 资源保护非中断）；缺省 52428800
+                                     //   （50MB，normalizeConfig 内联）；非法值响亮忽略回缺省不拒启
+    "usageInjection": "off",         // usage 注入口（v0.11.1 低⑰接线）：'auto'|'off'，缺省 'off'
+                                     //   （零变化）；'auto' = 流式请求白名单注入
+                                     //   stream_options.include_usage（三守卫；指纹/转发一致用
+                                     //   注入后 body——注入仅流式、dedup 仅非流式，域不相交）；
+                                     //   非法值响亮忽略回 'off' 不拒启
+    "identity": {                    // 身份档强制（v0.11.1 低⑱接线）：mode 'auto'|'explicit'|
+      "mode": "auto"                 //   'header'|'prefix'；缺省 'auto' = 三档择优逐位不变；
+    },                               //   单档强制该档缺席退化 rt 档 ⚠ 会放大 rt 档塌缩（公平粒度
+                                     //   回 per-remote-address）；非法值响亮忽略回 'auto' 不拒启
   },
   "retry": {
-    "gate1MaxAttempts": 2,           // Gate1 窗口尝试上限（§5.13；语义=尝试数而非重试数，§29.5-③）
+    "gate1MaxAttempts": 2,           // Gate1 域总尝试上限（§5.13；**语义=尝试数而非重试数——
+                                     //   2026-10-25 定版，§29.5-③**；缺省 2 ⇒ 单次 dsh 派发内
+                                     //   最多 2 次上游尝试；机检 ∈ [1, maxTotalAttempts]）
     "maxTotalAttempts": 6,           // 端到端总尝试不变量（机检 ≤6，§5.12）
     "absorb429Max": 2                // 429 内部吸收上限（F6）
   },
@@ -917,7 +945,9 @@ dsh-plugin-agentos/
 }
 ```
 
-**常量化键（设计书旧键 → 现实现无配置口，登记 §29.5）**：`starveN`/`agingPromoteMs` 常量 8 / 30s；`retry` 退避参数（base/maxDelay、passThroughAfterS）与 `dshMaxRetries` 常量化——后者语义并入 `maxTotalAttempts ≤ 6` 机检；`failOpen`/`log`/`limits`（请求体 16MB 上限常量）/`identity.mode`（⑱）/`usageInjection`（⑰，实现默认 off 无调用点）/`retryAfterHeader`/`gateway.standalone`（由 CLI 形态决定，⑩）均无配置口。~~`minConcurrency`/`maxConcurrency`（⑧）~~ 与 ~~`killAfterMs`（全局与 per-upstream）/ per-upstream `baseConcurrency`/`drainMs`（④）~~ 已于中批（v0.11）配置化：`gateway.{min,max}Concurrency` + `upstreams.<id>.{baseConcurrency,killAfterMs,drainMs}`（全局 watchdog 硬顶键 = `gateway.watchdogMs`，高-2 批拆分）。
+**常量化键（设计书旧键 → 现实现无配置口，登记 §29.5）**：`starveN`/`agingPromoteMs` 常量 8 / 30s；`retry` 退避参数（base/maxDelay、passThroughAfterS）与 `dshMaxRetries` 常量化——后者语义并入 `maxTotalAttempts ≤ 6` 机检；`failOpen`/`log`/`limits`（请求体 16MB 上限常量）/`identity.mode`（⑱）/`usageInjection`（⑰，实现默认 off 无调用点）/`retryAfterHeader`/`gateway.standalone`（**⑩ 2026-10-25 定版回写：CLI 自托管形态、插件侧无开关无此键**）均无配置口。~~`minConcurrency`/`maxConcurrency`（⑧）~~ 与 ~~`killAfterMs`（全局与 per-upstream）/ per-upstream `baseConcurrency`/`drainMs`（④）~~ 已于中批（v0.11）配置化：`gateway.{min,max}Concurrency` + `upstreams.<id>.{baseConcurrency,killAfterMs,drainMs}`（全局 watchdog 硬顶键 = `gateway.watchdogMs`，高-2 批拆分）。
+
+**常量值速查（⑫ 收尾，2026-10-25 抄自 src 实值）**：`starveN=8`、`agingPromoteMs=30000`（scheduler.ts 内联 readonly）；请求体上限 `MAX_BODY_BYTES = 16×1024×1024`（gateway.ts，§15-16）；Gate1 退避 `GATE1_BASE_DELAY_MS=1000` / `GATE1_MAX_DELAY_MS=30000`、直通阈值 `PASS_THROUGH_AFTER_S=120`（proxy.ts；retry.ts 同源缺省 baseDelayMs=1000/maxDelayMs=30000/DEFAULT_PASS_THROUGH_AFTER_S=120）；可重试码集 `DEFAULT_RETRYABLE_CODES=[500,502,503,504]`（retry.ts）；`gateway.maxResponseBytes` 缺省 `52428800`（50MB，normalizeConfig 内联）；池级缺省 `DEFAULT_PREFIX_BYTES=512` / `DEFAULT_LOAD_MARGIN=0.8` / `DEFAULT_BOUNDED_LOAD=1.25`、routing 缺省 `DEFAULT_ESCALATE_AFTER_RETRIES=2` / `DEFAULT_WORK_STEAL_SHARE=0.25`、持久化防抖 `DEFAULT_DEBOUNCE_MS=500`（pool.ts）；key 轮转复活 `DEFAULT_REVIVE_MS=60000`（keys.ts）；console 池 `DEFAULT_MAX_JOBS=6` / `DEFAULT_MAX_QUEUE=64` / `DEFAULT_RESULT_RETENTION_H=23` / `DEFAULT_ARCHIVE_BLOCK_MAX_MS=600000`（console/host.ts）；E15 判据 `SHADOW_JUDGE_DEFAULTS={minValidSamples:200, minFanout4Windows:20}`（shadow-report.ts）；loop-lag 阈值 `LOOP_LAG_P95_MAX_MS=250`（index.ts，C7/E8）。
 
 **normalizeConfig 机检清单（拒启型）**：① `retry.maxTotalAttempts > 6` 拒启；② `gate1MaxAttempts ∉ [1, maxTotalAttempts]` 拒启；③ `gateway.queueHardCapMs < gateway.admissionTimeoutMs` 拒启（高-2 批拆分后的 T1 机检键面；`watchdogMs` 属 T2 在途域、与准入预算正交不设此机检）；④ `pools.<id>.members` 含未注册 alias 或为空数组拒启；⑤ `gateway.minConcurrency > gateway.maxConcurrency` 拒启（中批⑧，v0.11：静默交换/钳制会让容量口径漂移、验收不可复现——拍板随 deadlineMs 族走拒启）。**响亮忽略型（stderr 逐键告警不拒启）**：`budget.*` 限额组非法值（v0.10.0 口径）、`budgetEnforce` 非法值、`upstreams.<id>.baseConcurrency/killAfterMs/drainMs` 形状或域非法、以及越界（baseConcurrency 出 [min,max] 界 / killAfterMs < admissionTimeoutMs）——响亮忽略不收回退全局（中批④，v0.11）。
 
@@ -929,11 +959,11 @@ dsh-plugin-agentos/
 
 ### 14.3 生效语义与热更边界
 
-> **v2.4 收窄回写（清登记⑤的回写半）**：旧表把十余键笼统列为「热更」，与实现不符——TS 版实际热切面 = admin 白名单 6 键；其余配置键走「宿主 Config 表单改 → 插件重载（apply 重跑）」或重启生效。逐键补 applier 属 §29.5-⑤ 的后半（按需扩）。
+> **收窄定版（⑤ 销账，2026-10-25）**：旧表把十余键笼统列为「热更」，与实现不符——TS 版实际热切面 = **admin 白名单 6 键**（内置 4 + 壳层预算 2；**v0.11.0 未新增任何 admin 热切键**——`gateway.{min,max}Concurrency` 与 per-upstream 三键带拒启/交叉机检语义，热切会漂移验收口径，刻意不进 seam）。其余配置键一律走「宿主 Config 表单改 → 插件重载（apply 重跑 = 网关重建）」或重启生效。**拍板：收窄回写、不做逐键补 applier**——理由：热更面越大验收面越大（每个热切键都要进 `/scheduler/admin/config` 白名单机检、207 多态收敛与非法值逐条拒绝的测试面），收窄是安全侧；后续确需扩面时按 §29.4-16 `registerAdminApplier` seam 逐键立项，不走隐式热更。
 
 | 类别 | 键 | 生效方式 |
 |---|---|---|
-| **admin 热切**（即时生效，不回写配置文件） | `rpm`、`gateway.queueDeadlineMode`、`gateway.reserveSlotForHigh`、`gateway.queueFullRatio`（以上内置四键）+ `budget.dayLimitTokens`、`budget.taskLimitTokens`（壳层 `registerAdminApplier` seam 恒注册，v0.10.0） | `POST /scheduler/admin/config`（Bearer；键白名单校验，未注册键/非法值逐条拒绝、207 多态收敛——拒收清单即注册表实时清单）。**预算热切运行时语义**：`setLimits` 只改限额不碰状态机（降额不回溯闩锁、升额不解除 pause） |
+| **admin 热切**（即时生效，不回写配置文件） | `rpm`、`gateway.queueDeadlineMode`、`gateway.reserveSlotForHigh`、`gateway.queueFullRatio`（内置四键）+ `budget.dayLimitTokens`、`budget.taskLimitTokens`（壳层 `registerAdminApplier` seam 恒注册，v0.10.0）——**合计 6 键即全部热更面（⑤ 定版，收窄封顶）** | `POST /scheduler/admin/config`（Bearer；键白名单校验，未注册键/非法值逐条拒绝、207 多态收敛——拒收清单即注册表实时清单）。**预算热切运行时语义**：`setLimits` 只改限额不碰状态机（降额不回溯闩锁、升额不解除 pause） |
 | **宿主表单改 → 插件重载生效** | 其余全部 normalizeConfig 键 + 壳层键 | dsh Config `.volatile()` 自动表单 → 改后插件重载（apply 重跑 = 网关重建，排队清空） |
 | **需重启进程** | `port`（探活+接管流程，§5.9）、`logDir`（落盘位置）、`budget.weights`（日中改记账口径毁对账单位） | — |
 | **需重启 dsh（本插件无法代办）** | dsh provider 侧 `baseURL`、`retryPolicy.maxDelayMs`、`retryPolicy.maxRetries` | 属 dsh 配置，见 §12.3-1 / §5.12 配套条件 |
@@ -950,7 +980,7 @@ dsh-plugin-agentos/
 | `adminToken` / `logDir` | §14.2 / §11 审计与 E15 | E14 / E15 |
 | `upstreams.<id>.{baseUrl,apiKeyEnv,apiKey,apiKeyEnvs}` | §5.1 / §14.2 / §29.4-15 | E2-d / E6 |
 | `upstreams.<id>.{rpm,rpmBurst,defaultPriority,class,rewrite}` | §5.4 B 档 / §5.8.2 / §5.6 | E3 / E6 / E14 |
-| `upstreams.<id>.retry{maxRetries,retryableCodes}` | §5.13 per-upstream 覆盖 | E7 / E11 |
+| `upstreams.<id>.retry{maxRetries,retryableCodes}` | §5.13 per-upstream 覆盖（maxRetries 语义 = Gate1 域总尝试数，2026-10-25 定版 §29.5-③） | E7 / E11 |
 | `pools.<id>.{members,class,affinity,prefixBytes,loadMargin,boundedLoad,persistPath}` | §5.8.1/§5.8.2（§5.8.3 实装注记） | E6 |
 | `routing.{escalateAfterRetries,workStealMaxShare}` | §5.8.2 | P2.5 验收（E6 扩展） |
 | `rpm` / `rpmBurst`（派生 = concurrency） | §5.6 / §5.5 对称小 AIMD | E3-c |
@@ -962,6 +992,7 @@ dsh-plugin-agentos/
 | `gateway.queueDeadlineMode` / `gateway.reserveSlotForHigh` | §5.2 豁免 / §18 | E4（对照开关） |
 | `gateway.queueFullRatio` / `gateway.queueMax` | §19 park 水位 / §15-1、§7-2 | E11 |
 | `gateway.drainMs` | §13.2 优雅停机 | E9 |
+| `gateway.maxResponseBytes` | §15-7（高-1 专项批；缺省 52428800=50MB） | E7 双口径（KILLED_OVERSIZE） |
 | `retry.{gate1MaxAttempts,maxTotalAttempts,absorb429Max}` | §5.13 / §5.12 总尝试不变量 | E7 / E11 |
 | `cacheTelemetry.*` | §11 C10 | E6 / 遥测单测 |
 | `dedup.{enabled,windowMs}` | §29.4-14 | P2 验收 |
@@ -1356,34 +1387,34 @@ node assert.mjs --exp E2-a --mock http://127.0.0.1:9001 --report <绝对路径>/
 
 ### 29.5 v2.3 ↔ TS 实现审计登记册（22 条）
 
-> 来源：2026-10-21 v0.10.0 批前的 **DESIGN v2.3 ↔ `src/` 全量对照审计**（逐条编号原件见 [`设计说明.md`](设计说明.md)「v0.10.0 审计登记」小节）。总数 22 = 高×2 + 中×9 + 低×11。账务：**v0.10.0 批内修 4 条**（⑥⑨⑭⑯）；**v2.4 整理清 3 条文档债**（⑫ + ㉑㉒）；**余 15 条**（高×2 + 中×7 + 低×6）。本节是登记项的正文登记处——修复时须回本节与设计说明原件同步销账。**高危两条各立专项批（= §30.1 批 C），不可夹带。**
+> 来源：2026-10-21 v0.10.0 批前的 **DESIGN v2.3 ↔ `src/` 全量对照审计**（逐条编号原件见 [`设计说明.md`](设计说明.md)「v0.10.0 审计登记」小节）。总数 22 = 高×2 + 中×9 + 低×11。账务（2026-10-25 定版批复核）：**v0.10.0 批内修 4 条**（⑥⑨⑭⑯）；**高-1/高-2 两专项批清 2 条**（v0.11.0，2026-10-24）；**v2.4 整理 + v0.11.0 中批 + 2026-10-25 定版批清 13 条**（③④⑤⑦⑧⑩⑪⑫⑬⑮⑳㉑㉒）；**余 3 条登记待批**（⑰⑱⑲，低危配置口/头消费项）。本节是登记项的正文登记处——修复时须回本节与设计说明原件同步销账。
 
 **高（大手术，专项批）**：
 
-- **高-1［§5.2/§6.1/§15-7］流式透传红线未达**：`forwardOnce` 为全量缓冲模型——无逐块 pipe、无 `maxResponseBytes`（`KILLED_OVERSIZE` 缺失）；客户端可见首字节 = 上游完整响应完成时刻，dsh `streamIdleTimeoutMs=300s` 的空闲钟口径全变，§18 预算表与 E7 判据在缓冲模型下不成立。**拍板二选一**：① 实现侧补 isSse 真 pipe + 响应字节上限（向本文 §6.1 设计靠拢）；或 ② 回写本文定版「缓冲网关」并重算 §18 最坏预算与 E7 判据。
+- **高-1［§5.2/§6.1/§15-7］流式透传红线未达**：`forwardOnce` 为全量缓冲模型——无逐块 pipe、无 `maxResponseBytes`（`KILLED_OVERSIZE` 缺失）；客户端可见首字节 = 上游完整响应完成时刻，dsh `streamIdleTimeoutMs=300s` 的空闲钟口径全变，§18 预算表与 E7 判据在缓冲模型下不成立。**拍板二选一**：① 实现侧补 isSse 真 pipe + 响应字节上限（向本文 §6.1 设计靠拢）；或 ② 回写本文定版「缓冲网关」并重算 §18 最坏预算与 E7 判据。**✅ 已落地（拍板 = ①，2026-10-24 高-1 专项批，v0.11.0 合入）**：`forwardOnce` isSse 真 pipe（首字节随上游首块）+ `gateway.maxResponseBytes`（缺省 50MB）+ `KILLED_OVERSIZE` 双口径契约；§5.2 实现注记、§15-7、E7 双口径判据（docs/e-gates.md）已回写。
 - **高-2［§5.2/§5.12］调度核死路径四件 + T1 双义键**：网关准入 race（`firstArrivalTs + admissionTimeoutMs` → 503 QUEUE_TIMEOUT）在合法配置下恒先于调度核 deadline（normalizeConfig 机检 `deadlineMs ≥ admissionTimeoutMs` ⇒ `computeDeadline` 恒更晚出手）⇒ 调度核 watchdog、自适应豁免、`ADMISSION_TIMEOUT`、指纹回声的集成路径**四者皆死代码**（仅单测可达）；且 `deadlineMs` 一键双义（T1 硬顶 vs watchdog 时钟）。**修法**：race 超时交还调度核裁决 + race 路径补 echo 记入 + 拆双义键。落地后 E11 格 2 判据恢复 ADMISSION_TIMEOUT、格 4 死契约行一并仲裁（§27 注记）。
   **✅ 已落地（2026-10-24 高-2 专项批）**：准入 race 删除（等待终点 = 调度核 watchdog，QUEUE_TIMEOUT/ADMISSION_TIMEOUT 经 acquire 拒绝帧真实可达）；echo 记入随调度核 `timeout()` 统一路径真实可达；双义键拆为 `gateway.queueHardCapMs`（T1）/`gateway.watchdogMs`（T2），旧键 `gateway.deadlineMs` 兼容映射两键 + `warnConfig` 响亮告警；ADMISSION_TIMEOUT 帧补 Retry-After（1000ms，兑现 §5.12 契约行）。E11 格 2 判据恢复 ADMISSION_TIMEOUT、格 4 CIRCUIT_OPEN 定版回收（docs/e-gates.md 同步）。回归：`tests/high2/race-handover.test.mjs` 四件（ADMISSION_TIMEOUT 可见 / watchdogMs 可达 / 拆键兼容映射 / echo 提级 e2e）。
 
 **中（登记待批 = §30.1 批 D）**：
 
-- **③**［§5.13/§5.12］Gate1 尝试数语义统一：实现 `gate1MaxAttempts` = 总尝试上限 vs 本文 `maxRetries` = 重试语义；改语义会破 E11 格 7「mock received=3」判据，**须与高-2 同批仲裁、连 E 判据一起动**。
-- **④**［§14.1］per-upstream `baseConcurrency`/`killAfterMs`/`drainMs` 三键进 normalizeConfig（现为常量，§14.1 常量化清单）。
-- **⑤**［§14.3］热更矩阵收窄回写 ✅ **v2.4 已清回写半**；余「按需逐键补 applier」。
-- **⑦**［§11］排队时长 P50/P95 入 `statsSnapshot`（`queuedSamples` 已采被 void 弃）+ 审计行补 queuedMs/priority。
-- **⑧**［§5.5］`minConcurrency`/`maxConcurrency` 配置化（现硬编码 1 / 2×concurrency）。
-- **⑩**［§13.4］`gateway.standalone` 接管开关（或回写降级口径——standalone 现由 CLI 形态决定，插件内无开关）。
-- **⑪**［§12.2/E14-D1b］doctor 工具重名检测（status 增 `toolNames` 回显；现退化恒真——插件工具面 mem＿＊八件 + console＿＊两件内部零重名）。
+- **③**［§5.13/§5.12］Gate1 尝试数语义统一 ✅ **定版（2026-10-25，以实现为准）**：`gate1MaxAttempts` = **Gate1 域总尝试上限**（缺省 2 ⇒ 单次 dsh 派发内至多 2 次上游尝试），**非「重试次数」**——本文 §5.12/§5.13/§14.1/§14.4/附录 A 已统一改写该语义；per-upstream 键名 `retry.maxRetries` 属历史遗留、语义同总尝试数（键不改名，避免破坏挂载配置）。**E11 格 7「mock received=3」判据相容不改**（装配配置即 `gate1MaxAttempts:3` ⇒ Gate1 域 3 次尝试）；`retry.maxTotalAttempts ≤ 6` 机检不变。
+- **④**［§14.1］per-upstream `baseConcurrency`/`killAfterMs`/`drainMs` 三键进 normalizeConfig ✅ **已清（v0.11.0 中批④）**——进 normalize + 消费，非法/越界响亮忽略回退全局（§14.1/机检清单同步）。
+- **⑤**［§14.3］热更矩阵收窄回写 ✅ **定版（2026-10-25）**：热更面收窄为 admin 白名单 6 键（内置 4 + 预算 2），**逐键补 applier 拍板不做**（热更面越大验收面越大，收窄是安全侧；扩面须走 §29.4-16 seam 逐键立项）——§14.3 定版注。
+- **⑦**［§11］排队时长 P50/P95 入 `statsSnapshot`（`queuedSamples` 已采被 void 弃）+ 审计行补 queuedMs/priority ✅ **已清（v0.11.0 中批⑦）**——`statsSnapshot.queue{samples,p50Ms,p95Ms}`（环形 256）+ 审计行补 queuedMs/priority。
+- **⑧**［§5.5］`minConcurrency`/`maxConcurrency` 配置化（现硬编码 1 / 2×concurrency）✅ **已清（v0.11.0 中批⑧）**——缺省 1 / max(2,2×C) 行为零变化，min>max 拒启（机检⑤）。
+- **⑩**［§13.4］`gateway.standalone` 接管开关 ✅ **定版回写降级（2026-10-25）**：standalone = **CLI 自托管形态、插件侧无开关**，`gateway.standalone` 配置键不复存在，本文 §12.3/§13.2/§13.4/§30/§31 已统一改写、不留「待实现开关」字样。
+- **⑪**［§12.2/E14-D1b］doctor 工具重名检测（status 增 `toolNames` 回显；现退化恒真——插件工具面 mem＿＊八件 + console＿＊两件内部零重名）✅ **已清（v0.11.0 中批⑪）**——status doctor.toolNames 视图 + D1b 去退化（duplicate+missing）。
 
 **低（随手修 = 批 D）**：
 
 - **⑫**［§14.1］配置全表按 TS 键面重写 ✅ **v2.4 已清**（§14.1 重写 + 常量化清单明示）。
-- **⑬**［§5.12］指纹回声键应 = identity 而非去重指纹。
-- **⑮**［§5.8/§14］routing 顶层亲和键继承链：TS 版顶层 `routing` 收窄为两键、亲和键全部在 `pools` 池级（§14.1）；§5.8.1 的顶层口径与实现差异需统一表述。
+- **⑬**［§5.12］指纹回声键应 = identity 而非去重指纹 ✅ **口径注记定版（2026-10-25，取「口径注记」半、不采纳「acquire 带体哈希」）**：回声提级键定版 = **identity（会话身份键 ext:/hdr:/pfx:/rt:，scheduler.ts echo Map 键）**——去重指纹（§29.4-14 body 哈希）只服务 dedup 窗口，两键各司其职；同 identity 不同 body 的重发（E11 格 1/8 场景）恰靠 identity 口径获得提级。E11 执行单「同指纹回声提级」措辞按「同 identity」读。
+- **⑮**［§5.8/§14］routing 顶层亲和键继承链 ✅ **注记定版（2026-10-25）**：顶层 `routing` 只有 `escalateAfterRetries`/`workStealMaxShare` 两键；亲和参数全部在 `pools.<id>` 池级（缺省 512/0.8/1.25 = pool.ts `DEFAULT_*` 常量），**顶层→池级无继承路径**——§5.8.1/§14.1 注记已回写。
 - **⑰**［§5.11］`usageInjection` 配置口（实现默认 off、无调用点——两家默认交付 usage，注入无必要）。
 - **⑱**［§5.3］`identity.mode` 配置口（现为 auto 择优、不可强制指定档）。
 - **⑲**［§5.4］`X-AgentOS-Role` 头消费（A′-2 设计档的静态头，实现未消费）。
-- **⑳**［§5.2］adaptive deadline 的 ahead 口径（现全队长，保守方向——需否改「队长+busy」待定）。
-- **㉑㉒**［§13.1 等］零散文档与目录树布局数字 ✅ **v2.4 已清**（§13.1 TS 重写）。
+- **⑳**［§5.2］adaptive deadline 的 ahead 口径（现全队长，保守方向——需否改「队长+busy」待定）✅ **口径注记定版（2026-10-25）**：ahead = **全队长**（`queueLen()`，不分优先级、不计在途 busy）→ 估计偏长 → deadline 偏紧 = **方向保守**（宁可提前超时可见、不无限沉默等待）；精细豁免的 waves 公式已计入 busy。是否改「队长+busy」待 E15 影子数据再议，现按注记定版（§5.2 ahead 口径注）。
+- **㉑㉒**［§13.1 等］零散文档与目录树布局数字 ✅ **v2.4 已清 + 2026-10-25 定版批复核补漏**：§13.1 树补 v0.11.0 实况（tests 700 用例与目录清单、proxy.ts 双形态注记）、§14.1 常量值速查抄自 src 实值。
 
 **已修销账**（v0.10.0 批内）：⑥ C7 loop-lag 数据源（读不存在的 `/scheduler/self` 恒 unknown → 改读 health `self.p95`，E8 阈值告警复活）；⑨⑭⑯ 随限额进配置 / 影子告警可测化 / 文档勘误批内销账（逐条见设计说明原件）。
 
@@ -1395,7 +1426,7 @@ node assert.mjs --exp E2-a --mock http://127.0.0.1:9001 --report <绝对路径>/
 |---|---|---|---|
 | **P0 spike** | ① 请求头元数据（→ A′ 路径已定，M3 实测收尾）；② 会话事件+steer（✅ 通过）；③ Retry-After（✅ 附条件：调大 maxDelayMs，M4 实测收尾） | 结论回写（已完成纸面部分） | 大部分 ✅ |
 | **P0.5 测试床** | agentos-sim 全组件 + E1 + M1/M2/M6 | E1 PASS；M 系列结论回写 | ✅ **完成（2026-10-09）** |
-| **P1 网关 MVP（插件壳）** | 插件骨架（peerD cordis ^4.0.1）+ 信号量 + 三队列 + watchdog + 透传 + 优雅停机 + B6 路径寻址/alias + B5 错误映射 + C9 自健康 + 单例保证（§5.9）+ 未知端点直通（§5.10）+ Gate1/Gate2 提交纪律 + 基础提交前重试（§5.13）+ 指纹回声 + 429 吸收 + loop 预算纪律 + standalone 开关 + shadow/enforce 双态 | E2-a/b/c/d 全过；10 并发压测在途 ≤4、0 次 429；mock 注入 pre-commit 5xx/断连时客户端零感知（Gate1 重试生效）；与 6 插件共挂无冲突；重载在途不断流；双实例恰一个监听；非 chat 端点直通可用 | ✅ **MVP 已编码（2026-10-09）**：selfcheck 15 + smoke 22 断言全绿；E2–E10 场景待接测试床逐个跑 |
+| **P1 网关 MVP（插件壳）** | 插件骨架（peerD cordis ^4.0.1）+ 信号量 + 三队列 + watchdog + 透传 + 优雅停机 + B6 路径寻址/alias + B5 错误映射 + C9 自健康 + 单例保证（§5.9）+ 未知端点直通（§5.10）+ Gate1/Gate2 提交纪律 + 基础提交前重试（§5.13）+ 指纹回声 + 429 吸收 + loop 预算纪律 + standalone 形态（CLI 入口）+ shadow/enforce 双态 | E2-a/b/c/d 全过；10 并发压测在途 ≤4、0 次 429；mock 注入 pre-commit 5xx/断连时客户端零感知（Gate1 重试生效）；与 6 插件共挂无冲突；重载在途不断流；双实例恰一个监听；非 chat 端点直通可用 | ✅ **MVP 已编码（2026-10-09）**：selfcheck 15 + smoke 22 断言全绿；E2–E10 场景待接测试床逐个跑 |
 | P1.5 | B5 错误映射表与 dsh 行为实测 | E11 首轮 | 🔶 网关侧采证完成（2026-10-21）；dsh 侧判定待批 B（§27 判据修正已回写） |
 | **P2 策略完善** | 令牌桶 + 熔断 + **AIMD 三通道（错误/延迟/成功 + 429 归因 + 对称小 AIMD）** + **完整透明重试策略（抖动/Retry-After 下限/>120s 直通/per-upstream 码集）** + fail-open（模式一已随 P1 落地）+ 容量探测 + 去重窗口（仅非流式）+ Retry-After 协调 + B3 identityOf 完整消费 + B4 字段适配层 + 自适应 deadline 精细化 + per-identity 轮询 + reserveSlotForHigh 可选 + **M9 定 L_target 经验值** | E3-a~e/E4/E5/E10 全过；混合负载交互 P95 附加 <2s（有空闲时）；429 → 减半无二次尖峰；RPM 型 429 不动 sem；**mock 纯延迟劣化（无 429）时 sem 仍收敛（E3-e）**；冷启动 <5min。**前置测试床小改（§24.4）**：`/__control` 补 `latencyMs` 热改旋钮（E3-e 依赖，进行中即做）+ mock 补上游侧断流旋钮 `--break-after-chunk N`（E7 扩展 Gate2 依赖）；两者随 CONTRACT.md 同步更新 | ✅ **完成（2026-10-10，P2 收尾批次）**：三叶子模块（10-09）+ 容量探测/去重窗口/Retry-After 三态协调/deadline 精细化+fixed 对照开关/reserveSlotForHigh + B3 身份台账/B4 usage 适配层/C10 缓存遥测/进程内事件流（10-10，三个并行子智能体分支合入）；**155 断言全绿**（selfcheck 16 + smoke 27 + node:test 112）；**E2–E10 基线执行完成**（§25 表：13 PASS，E3-c 为 M7 前已知启发式残余，E6 随 P2.5 批次转 PASS；`agentos-sim/reports/E2-E10-RUNLOG.md`）；M9 已补（2026-10-10：L_target=350 落默认，见 §26）。**✅ P2 调度面丢失件恢复（2026-10-15，v0.8.0 批次）**：本行「deadline 精细化+fixed 对照开关 / reserveSlotForHigh / per-identity 轮询核对（identityDispatchSnapshot）」及 §29.4-16 热切 appliers（rpm/queueDeadlineMode/reserveSlotForHigh）曾随 2026-10-11 改名事故静默丢失、两批重建未覆盖，现回树（`src/scheduler.ts` waiveExtensionMs + pump 扣留 + identityDispatchSnapshot + registerAdminAppliers；`tests/sched/` 32 用例；缺省 fixed/false 行为零变化，全量 553 绿）；**✅ Retry-After 三态协调回树（2026-10-16，v0.9.0 批次，feat/rt3-gateway）**：`absorb429()` 三态决策器（预算 gateway 传参/水位 (queueLen+1)/queueMax ≥ `gateway.queueFullRatio`（缺省 0.9，admin 热切）→ passthrough，否则 park `clamp(上游头,500ms,30s)`）+ pump 子队列队首冷却门（notBefore 原序保留/starve 零扰动）+ surfaced Retry-After = max(上游头, 熔断剩余冷却)（§5.12 定版落地）+ **T1 重入不重置修正**（旧码逐轮 `Date.now()` 拉长 T1 属实现 bug，firstArrivalTs 一次捕获，设计正确化）+ `tests/p2b/retry-after-coordination` 6 例 + sched 38 例，全量 643 绿 |
 | **P2.5 多 CPU** | upstreams 池化 + 亲和绑定（头档/降级档按 M3 结论）+ big/little 路由与反馈升级 + 多 key 故障轮转 + 有界负载 + C10 缓存遥测 + A2 影子模式完善 | E6 全过；稳态 CACHE_MIGRATE ≈0；同构双上游无系统性偏斜；小核失败自动升大核 | ✅ **完成（2026-10-10，三并行子智能体分支合入+架构师解冲突）**：池化路由（pools 表 + `pool.ts` PoolManager：sess:/pfx: 两档绑定 + 会话盐子键 + pow2/θ=0.8 + 有界负载热类加盐 + pool.json 持久化 + CACHE_MIGRATE 三类计数）+ big.LITTLE（`x-agentos-pool` 点名、escalateAfterRetries 单向反馈升级、work-steal 借用上限 max(1,floor(share×C_big))）+ 多 key 轮转（`keys.ts`）+ C10 迁移消费（CACHE_CHURN）+ A2 影子遥测；**全量 210 断言**（selfcheck 17 + smoke 27 + node:test 166）；**E6 验收 PASS（5/5+2 附证，§25）**；升级/work-steal/多 key 由 tests/p25 单测锁定（场景化验收随 E15 影子期真实流量） |
@@ -1408,7 +1439,7 @@ node assert.mjs --exp E2-a --mock http://127.0.0.1:9001 --report <绝对路径>/
 | **P9（远期）** | 多 preset 配额、IPC、混沌套件常态化、休眠、mem swap/COW/slab、cron 感知重评估、web 检索池 | — | ⏳ |
 
 **P1 工作量五步分解**（每步可独立用测试床验收；全部五步已在 MVP 中完成）：
-① `routes.js` + `errors.js`（路径寻址/alias 注册表/错误映射骨架，B6+B5）→ ② `proxy.js` + `retry.js`（透传/tap/Gate1/Gate2/基础重试）→ ③ `scheduler.js`（信号量/队列/watchdog/自适应 deadline/starve 参数/admissionTimeoutMs）→ ④ 单例探活（含 EADDRINUSE 二次探活）+ graceful drain + self-health（C9）+ loop 预算 + standalone 开关 → ⑤ 插件壳（package.json/cordis.patch.yml/Config/doctor）。**①–④ 是零 dsh 依赖内核，可在无 dsh 环境用 agentos-sim 直接驱动**（§13.4 内核/壳分离的可测性红利）；验收对应：②③→E2-a/b、④→E2-c/d + E9/E10 雏形。
+① `routes.js` + `errors.js`（路径寻址/alias 注册表/错误映射骨架，B6+B5）→ ② `proxy.js` + `retry.js`（透传/tap/Gate1/Gate2/基础重试）→ ③ `scheduler.js`（信号量/队列/watchdog/自适应 deadline/starve 参数/admissionTimeoutMs）→ ④ 单例探活（含 EADDRINUSE 二次探活）+ graceful drain + self-health（C9）+ loop 预算 + standalone CLI 入口 → ⑤ 插件壳（package.json/cordis.patch.yml/Config/doctor）。**①–④ 是零 dsh 依赖内核，可在无 dsh 环境用 agentos-sim 直接驱动**（§13.4 内核/壳分离的可测性红利）；验收对应：②③→E2-a/b、④→E2-c/d + E9/E10 雏形。
 
 ### 30.1 当前路线图（v2.4 定版：批 A–E）
 
@@ -1439,9 +1470,9 @@ node assert.mjs --exp E2-a --mock http://127.0.0.1:9001 --report <绝对路径>/
 
 - **元数据缺口**：网关在 HTTP 层看不见会话/角色，A′ 档（deepseek 路由会话头 / 按角色拆路由）是当前最优解，M3 实测收尾；降级档只影响**公平/归因/亲和三项增量价值**——核心主线（准入信号量 + 排队 + 透明重试 + AIMD）**不依赖任何元数据**，此风险的实际面较小。
 - **流式中断的计费残余**：网关重载时已开流的请求不可透明重试；优雅停机缩窗 + usage 对账（P8）是兜底，不承诺归零。
-- **网关与 dsh 同生命周期**（插件化既定形态）：保守重启 + 亲和表落盘 + fail-open（仅"活着"失败模式）+ doctor/sentinel 探活 + standalone 开关（P1 已实现，兼具故障与性能隔离）。
+- **网关与 dsh 同生命周期**（插件化既定形态）：保守重启 + 亲和表落盘 + fail-open（仅"活着"失败模式）+ doctor/sentinel 探活 + standalone 形态（CLI 自托管，P1 已实现，兼具故障与性能隔离；⑩ 2026-10-25 定版插件侧无开关）。
 - **单例是全局性的前提**：双实例 = 两个独立调度器、合并并发 2C、429 回归且双方健康检查全绿（无告警的静默失效）。由 §5.9 探活复用 + EADDRINUSE 二次探活保证，doctor/sentinel 核对实例数。
-- **事件循环税**：插件形态与 dsh 共享 Node loop，崩溃隔离有论证、延迟隔离没有——fan-out 高峰的网关 CPU 开销可能造成 dsh 周期性卡顿。loop 预算纪律 + doctor loop lag 自测 + standalone 开关三重兜底，E8 量化验收。
+- **事件循环税**：插件形态与 dsh 共享 Node loop，崩溃隔离有论证、延迟隔离没有——fan-out 高峰的网关 CPU 开销可能造成 dsh 周期性卡顿。loop 预算纪律 + doctor loop lag 自测 + standalone 形态（CLI 自托管）三重兜底，E8 量化验收。
 - **排队换时间**：queueTimeout 保证失败快速且零 token（代价是墙钟延迟与错误噪音，非计费浪费；自适应 deadline 降低误杀）。
 - **瞬态错误与「先变慢不拒绝」型过载**：排队对 ECONNRESET/502/超时无防御力、原双通道 AIMD 对纯延迟劣化失明——分别由提交前透明重试（§5.13，✅ P1）与延迟通道（§5.5，P2）补防。残余不可归零项：**已提交 SSE 后的中途失败不可重试**（重试即双倍计费）——Gate2 单帧终态 + PRIMITIVE_BROKEN 审计对账（§6.4）兜底。
 - **429 归因地基未实证**：两家真实 429 的响应头形态从未抓取（M1–M6 无一项覆盖；M7 补）；若普遍无头，归因退化为启发式为主——机制仍优于一律减半，但差异化优势幅度收窄，届时不夸大表述。**M7 已执行（2026-10-10）：DeepSeek 微突发（5 并发 max_tokens=1）未触发 429，且 200 响应亦无 `x-ratelimit-*`——「启发式为主」分支坐实，429 头形态随 E15 影子期继续采集。**
@@ -1466,7 +1497,7 @@ node assert.mjs --exp E2-a --mock http://127.0.0.1:9001 --report <绝对路径>/
 | **原语（primitive）** | 已放行到真实 API 的请求：从转发首字节到完整响应不可中断（§6） |
 | **pendingSignal** | 原语执行期间到达的中断信号，原语完成后统一处理 |
 | **T1 / T2** | 两个正交时限：T1 = 排队等待（到达 → 原语放行），上限 `queueHardCapMs`（高-2 拆键，旧文 admissionTimeoutMs）；T2 = 在途执行（放行 → 原语结束），上限 `watchdogMs`（per-upstream `killAfterMs` 可覆盖）。T1+T2 不构成同一预算 |
-| **总尝试不变量** | 任一逻辑请求的 upstream 总尝试 ≤ 6 = `retry.maxRetries`+1 与 `retry.dshMaxRetries`+1 的乘积；QUEUE_TIMEOUT/ADMISSION_TIMEOUT 的 dsh 重发计入同一上限 |
+| **总尝试不变量** | 任一逻辑请求的 upstream 总尝试 ≤ 6（`retry.maxTotalAttempts` 机检硬顶）= `retry.gate1MaxAttempts`（Gate1 域总尝试上限，2026-10-25 定版语义、非重试次数）× dsh 派发次数（`dshMaxRetries`=1 ⇒ 2 次）；缺省 2×2=4；QUEUE_TIMEOUT/ADMISSION_TIMEOUT 的 dsh 重发计入同一上限 |
 | **AIMD** | 加性增/乘性减拥塞控制；本方案为 AIMD-inspired（无慢启动/RTT 计时），三通道：错误（并发域 429 立即减）/ 延迟（E[TTFT] vs L_target 窗口化）/ 成功（双条件门控加性增） |
 | **429 归因** | 区分并发域 429（减 sem）与速率域 429（只收令牌桶） |
 | **identityOf** | 会话身份合成器：头档（deepseek 会话头）→ 前缀类档（512B 哈希）→ 路由档（upstreamId） |
@@ -1478,7 +1509,7 @@ node assert.mjs --exp E2-a --mock http://127.0.0.1:9001 --report <绝对路径>/
 | **CACHE_MIGRATE** | 亲和绑定迁移事件；稳态应 ≈0，只允许出现在故障日志 |
 | **tap（旁路抽头）** | SSE 透传路径上旁挂解析 usage/缓存命中/TTFT，零改动转发 |
 | **白名单注入** | 仅 stream=true 时注入 `stream_options.include_usage` 等顶层字段；messages 永不改动 |
-| **指纹回声窗口** | 网关记近期 QUEUE_TIMEOUT 请求指纹（60s），匹配的新到达提一级优先级 |
+| **指纹回声窗口** | 网关按 identity（会话身份键，⑬ 定版口径——非去重指纹）记近期 QUEUE_TIMEOUT/ADMISSION_TIMEOUT 请求（60s），同 identity 新到达提一级优先级 |
 | **shadow / enforce** | 网关双态：影子（sem=∞ 纯代理全遥测）/ 执法（调度生效） |
 | **fail-open / fail-closed** | 调度异常时放行转发（本方案）vs 直接拒绝（HiveMind 熔断 open 行为） |
 | **graceful drain** | 插件 dispose 时停准入、等在途原语（≤30s，per-upstream 可配）再关 listener |
@@ -1489,7 +1520,7 @@ node assert.mjs --exp E2-a --mock http://127.0.0.1:9001 --report <绝对路径>/
 
 | 材料 | 位置 | 说明 |
 |---|---|---|
-| 本设计书 | 本仓库 `DESIGN.md` | 唯一设计事实来源（v2.4 全文整理版） |
+| 本设计书 | 本仓库 `DESIGN.md` | 唯一设计事实来源（v2.4 全文整理版 + v2.4.1 定版批） |
 | 设计 ↔ 代码对照 | 本仓库 [`设计说明.md`](设计说明.md) | 设计条款落点、各版本批次映射、**v0.10.0 审计登记原件（§29.5 的逐条编号来源）** |
 | 变更日志 | 本仓库 `CHANGELOG.md` | v0.6.0 起逐版条目（更早见 docs/CHANGELOG-legacy.md） |
 | 插件仓库 | `WORKSPACE\plugins\dsh-plugin-agentos\`（本地 git，**无远程未发布 npm**） | desktop profile 以 `file:` + bundles 挂载；rebuild 后须删 profile `node_modules/` 副本再 `pnpm install` |
@@ -1518,3 +1549,4 @@ node assert.mjs --exp E2-a --mock http://127.0.0.1:9001 --report <绝对路径>/
 | v1.3 轮 | 第三轮复核（v1.2 自引入问题） | ① R1：重试不重新入队/不重新等桶（否则最坏静默窗 ≈450s > 300s 空闲钟）；桶不可用退回队首不计尝试；R2：QUEUE/ADMISSION_TIMEOUT 重发计入 ≤6；② R3：`upstreams[].retry` 落地口 + `retry.maxRetries`/`dshMaxRetries` 两常量显式化；③ R4：T1/T2 正交时限显式化（「总等待」仅指 T1）；④ R5–R8：§14 结构重排、workStealMaxShare 取整、escalateAfterRetries 计数锚定、口径同步；⑤ R9–R12：孤儿引用修正（B7 模块补录、§ 引用落点纠正、测试床小改排期落点）；⑥ 追修：`dshMaxRetries` 默认 2→1（(2+1)×(2+1)=9 击穿 ≤6，五处同步） |
 | v2.3 重构版 | 专业文档重整 + 状态回写 | 并入插件仓库为 `DESIGN.md`；§ 编号保持不变（代码注释与`设计说明.md` 引用依赖）；状态更新至 P1 MVP 完成（E2+ 解除 BLOCKED、stats schema 定版、管理面端点落地）；附录 B 清理已删除文档的死链并记录去向；修订过程噪音（"v1.x 新增/R 编号"内联标签）收敛为本附录 |
 | **v2.4 全文整理版（本文）** | 2026-10-24 全文校验 + 整理批 | ① 状态全面回写至 v0.10.0 + 真机修正批（未发版，全绿）；② **§13.1/§14.1/§14.3/§14.4 按 TS 实况重写**（清登记⑫；T1 双义键定版；常量化键明示；热更面收窄为 admin 6 键）；③ §24.4 ⑤⑥ 测试床待办回销、§25/§26 已完成项简略化（证据归 RUNLOG/m-results）；④ §27 回写 E11 格 2/格 4 死契约行判据修正 + E14 双基址/服务晚激活注记 + E15 采样器；⑤ **新增 §29.5 审计登记册**（22 条入册，修 §29.4-2 悬空引用；§29.4-8/12 状态回写）；⑥ **§30.1 路线图定版批 A–E**（旧「执行顺序建议」作废；发版三件套纪律入册）；⑦ 附录 B 刷新（修正无 git 远程、M/E 产物行补全） |
+| **v2.4.1 定版批（本文）** | 2026-10-25 审计定版批（纯文档回写，零机制改动；v0.11.0 后登记簿收口） | ① **③ 定版**：gate1MaxAttempts = Gate1 域总尝试上限（非「重试次数」），§5.12/§5.13/§14/附录 A 统一改写，E11 格 7「mock received=3」相容不改；② **⑤ 定版**：热更面收窄封顶 6 键、逐键补 applier 拍板不做（§14.3 定版注）；③ **⑩ 定版回写降级**：standalone = CLI 自托管形态、插件侧无开关（§12.3/§13.2/§13.4/§30/§31 统一，不留「待实现开关」）；④ **低项注记定版**：⑬ 回声键=identity、⑮ 顶层→池级无继承、⑳ ahead=全队长方向保守；⑤ **⑫ 收尾**：§14.1 补 `gateway.maxResponseBytes` + 常量值速查（抄 src 实值）；⑥ **㉑㉒ 复核补漏**：§13.1 tests 700/目录清单/proxy 双形态注记；⑦ §29.5 账务刷新（高-1 落地入账 + v0.11.0 已清 ④⑦⑧⑪ 销账；余 ⑰⑱⑲） |

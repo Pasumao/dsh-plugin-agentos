@@ -130,6 +130,20 @@ export interface GatewayConfig {
   mem: { poolLimitMB: number; sessionWorkingSetMB: number; scratchTTLh: number };
   /** §14.1 console：托管池参数（P4；映射为 ConsoleHostOptions，F11/F12 同源）。 */
   console: { maxJobs: number; resultRetentionH: number; archiveBlockMaxMs: number };
+  /**
+   * §5.11（v0.11.1 低⑰）：usageInjection 配置口。'auto' = 对 stream:true 请求做
+   * 白名单注入（injectUsage 三守卫：对象体/stream===true/stream_options 缺失才补
+   * include_usage，messages 永不动）；'off'（缺省）= 零变化（不注入）。
+   * 非法值响亮忽略回 'off'（warnConfig 通道，不拒启）。
+   */
+  usageInjection: 'auto' | 'off';
+  /**
+   * §5.3（v0.11.1 低⑱）：identity.mode 身份档选择口。'auto'（缺省）= 现三档
+   * 自动择优（explicit → header → prefix → route，零变化）；'explicit'/'header'/
+   * 'prefix' = 只取对应单档，该档缺席时退化 route 档（rt:<remoteAddress>）。
+   * 非法值响亮忽略回 'auto'（warnConfig 通道，不拒启）。
+   */
+  identity: { mode: 'auto' | 'explicit' | 'header' | 'prefix' };
 }
 
 /** §14 pools.<id>：池别名 → 池配置（members 必须都在 upstreams 注册，校验失败拒启）。 */

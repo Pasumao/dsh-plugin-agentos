@@ -38,7 +38,7 @@ import type {
   UpstreamConfig,
 } from './types.js'
 
-export const VERSION = '0.11.0'
+export const VERSION = '0.11.1'
 // 常量单一事实来源 = routes.ts（避免各模块自持副本漂移——0.2.1 前 routes.ts
 // 的 PLUGIN_ID 曾停留旧插件名 'dsh-plugin-agentos'）。再导出维持 gateway 模块
 // 对外面（shell index.ts / CLI / selfcheck·smoke 从 gateway.js 取）。
@@ -352,6 +352,26 @@ export function normalizeConfig(partial: unknown): GatewayConfig {
         resultRetentionH: intOr(c['resultRetentionH'], 23),
         archiveBlockMaxMs: intOr(c['archiveBlockMaxMs'], 600_000),
       }
+    })(),
+    // ---- §5.11（v0.11.1 低⑰）usageInjection：'auto' 开白名单注入，'off'（缺省）
+    // 零变化；非法值响亮忽略回 'off'（不拒启，同 maxResponseBytes 宽解析口径）。
+    usageInjection: (() => {
+      const v = raw['usageInjection']
+      if (v === 'auto') return 'auto'
+      if (v === 'off' || v === undefined || v === null) return 'off'
+      warnConfig(`usageInjection: 非法值 ${JSON.stringify(v)}（需 'auto'|'off'）— 忽略，回缺省 'off'（§5.11）`)
+      return 'off'
+    })(),
+    // ---- §5.3（v0.11.1 低⑱）identity.mode：'auto'（缺省）三档自动择优零变化；
+    // 'explicit'|'header'|'prefix' 强制单档（该档缺席退化 route 档）；非法值响亮
+    // 忽略回 'auto'。
+    identity: (() => {
+      const io = isObj(raw['identity']) ? raw['identity'] : {}
+      const m = io['mode']
+      if (m === 'auto' || m === undefined || m === null) return { mode: 'auto' as const }
+      if (m === 'explicit' || m === 'header' || m === 'prefix') return { mode: m }
+      warnConfig(`identity.mode: 非法值 ${JSON.stringify(m)}（需 'auto'|'explicit'|'header'|'prefix'）— 忽略，回缺省 'auto'（§5.3）`)
+      return { mode: 'auto' as const }
     })(),
   }
   const adminToken = raw['adminToken']
@@ -996,7 +1016,17 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
       return
     }
 
-    const body = await readRawBody(req)
+    let body = await readRawBody(req)
+    // §5.11（v0.11.1 低⑰）usageInjection='auto'：流式请求白名单注入
+    // stream_options.include_usage（injectUsage 三守卫：对象体/stream===true/
+    // stream_options 缺失；messages 永不动）。'off'（缺省）零变化。注入在去重
+    // 指纹与转发之前——指纹与上游所见 body 对注入口径一致。
+    if (cfg.usageInjection === 'auto') {
+      try {
+        const injected = proxyMod.injectUsage(JSON.parse(body.toString('utf8')))
+        if (injected !== null) body = Buffer.from(JSON.stringify(injected), 'utf8')
+      } catch { /* 非 JSON/解析失败 → 原样转发（注入绝不影响转发，§5.11-3） */ }
+    }
     const parsed = parseBodyMessages(body)
     /** 请求 id（usage/admission/status429 事件关联键；审计行形状不变）。 */
     const requestId = randomUUID()
@@ -1034,6 +1064,13 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
     let priority: Priority = prioExplicit
       ? (prioHeader as Priority)
       : (effectiveUpstream.defaultPriority ?? 'normal')
+
+    // §5.4 A′-2（v0.11.1 低⑲）：X-AgentOS-Role 头最小消费——透传记录进 REQUEST
+    // 审计行 role 旁注（priority 旁），不参与调度/路由/优先级判定；无头时
+    // roleField 为空对象、审计行形状逐位不变（零变化）。
+    const roleHeader = req.headers['x-agentos-role']
+    const agentosRole = typeof roleHeader === 'string' && roleHeader !== '' ? roleHeader : undefined
+    const roleField: Record<string, unknown> = agentosRole === undefined ? {} : { role: agentosRole }
 
     // ---- work-steal 网关侧真实改派（§5.8.2「异步对称性保护」+ §5.8.3 六守卫）----
     // 每请求一次性：只在进入转发循环前评估一次；429 吸收重排队不重新评估
@@ -1075,6 +1112,7 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
       req.headers as Record<string, string | string[] | undefined>,
       remoteInfo,
       parsed.prefix, // §5.3：messages 前缀（非 alias）
+      cfg.identity.mode, // §5.3（v0.11.1 低⑱）：'auto' 缺省零变化；强制单档时该档缺席退化 rt:*
     )
 
     const simFault = process.env.SIM_FAULT === 'sched-error:1.0' // E10 注入钩子
@@ -1166,7 +1204,7 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
             res.writeHead(sv.status, oh)
             res.end(sv.body)
           }
-          audit.write({ event: 'REQUEST', outcome: 'dedup-follower', upstream: effectiveAlias, identity, priority, status: sv.status })
+          audit.write({ event: 'REQUEST', outcome: 'dedup-follower', upstream: effectiveAlias, identity, priority, status: sv.status, ...roleField })
           return
         }
         audit.write({ event: 'DEDUP_FALLBACK', upstream: effectiveAlias, identity })
@@ -1185,7 +1223,7 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
         gate = undefined
       }
       if (gate !== undefined && gate.allowed === false) {
-        audit.write({ event: 'REQUEST', outcome: 'BUDGET_BLOCKED', upstream: effectiveAlias, identity, priority })
+        audit.write({ event: 'REQUEST', outcome: 'BUDGET_BLOCKED', upstream: effectiveAlias, identity, priority, ...roleField })
         writeFrame(res, {
           status: 503,
           code: 'BUDGET_BLOCKED',
@@ -1252,7 +1290,7 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
       } catch (e) {
         const frame = frameOf(e)
         if (frame === null) throw e
-        audit.write({ event: 'REQUEST', outcome: frame.code, upstream: effectiveAlias, identity, priority })
+        audit.write({ event: 'REQUEST', outcome: frame.code, upstream: effectiveAlias, identity, priority, ...roleField })
         writeFrame(res, frame)
         return
       }
@@ -1277,7 +1315,7 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
         let keyPick = kp !== undefined ? kp.pick() : null
         if (kp !== undefined && keyPick === null) {
           drop('rate-limited')
-          audit.write({ event: 'REQUEST', outcome: 'KEY_POOL_EXHAUSTED', upstream: effectiveAlias, identity, priority, queuedMs })
+          audit.write({ event: 'REQUEST', outcome: 'KEY_POOL_EXHAUSTED', upstream: effectiveAlias, identity, priority, queuedMs, ...roleField })
           writeFrame(res, { status: 503, code: 'UPSTREAM_FAILED', detail: `upstream ${effectiveAlias} key pool exhausted (all keys cooling down or disabled, §29.4-15)` })
           return
         }
@@ -1328,7 +1366,7 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
             if (winner.kind === 'watchdog') {
               void fwdP.catch(() => { /* 后台转发结果丢弃 */ })
               drop('timeout-kill')
-              audit.write({ event: 'REQUEST', outcome: 'WATCHDOG', upstream: effectiveAlias, identity, priority, queuedMs, deadlineMs: args.deadlineMs })
+              audit.write({ event: 'REQUEST', outcome: 'WATCHDOG', upstream: effectiveAlias, identity, priority, queuedMs, deadlineMs: args.deadlineMs, ...roleField })
               writeFrame(res, { status: 504, code: 'WATCHDOG', detail: `request exceeded watchdogMs=${args.deadlineMs} (T2${effectiveUpstream.killAfterMs !== undefined ? ', per-upstream killAfterMs' : ''})` })
               return
             }
@@ -1423,7 +1461,7 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
           if (surfaced !== null) headers['retry-after'] = String(Math.max(1, Math.ceil(surfaced / 1000)))
           res.writeHead(429, headers)
           res.end(r.body)
-          audit.write({ event: 'REQUEST', outcome: '429-passthrough', upstream: effectiveAlias, identity, priority, queuedMs, attempts429 })
+          audit.write({ event: 'REQUEST', outcome: '429-passthrough', upstream: effectiveAlias, identity, priority, queuedMs, attempts429, ...roleField })
           return
         }
 
@@ -1502,7 +1540,7 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
           dedupLeader.settle({ status: r.status, headers: r.headers, body: r.body })
           dedupLeader = null
         }
-        audit.write({ event: 'REQUEST', outcome: 'ok', upstream: effectiveAlias, status: r.status, identity, priority, queuedMs, bytes: r.body.length })
+        audit.write({ event: 'REQUEST', outcome: 'ok', upstream: effectiveAlias, status: r.status, identity, priority, queuedMs, bytes: r.body.length, ...roleField })
         return
       } catch (e) {
         const frame = frameOf(e)
