@@ -77,6 +77,12 @@ export interface GatewayConfig {
     /** deadline 对照开关（§30-P2 丢失件恢复，v0.8.0）：fixed = P1 固定 +1000ms 豁免；
      *  adaptive = E[service] 在途剩余精细豁免（E4 对照口径；缺省 fixed 保持现状） */
     queueDeadlineMode: 'fixed' | 'adaptive';
+    /**
+     * AOSched-3（v0.15.0）调度策略档：'guardian'（缺省）= v2 守门人零变化；
+     * 'filler' = 填泵人（AIMD 不乘减 + 初始填满 maxC + WFQ/vruntime 选源 +
+     * EMA 观测分类）。见 SCHEDULER-V3-DESIGN.md（2026-10-30 压测诊断驱动）。
+     */
+    policy: 'guardian' | 'filler';
     /** §18 starve 强推高优先预留位（§30-P2 丢失件恢复，v0.8.0；默认 false 行为中性） */
     reserveSlotForHigh: boolean;
     /** §19/§5.12 park 水位门（v0.9.0 三态协调）：重入队后水位 (queueLen+1)/queueMax
@@ -327,6 +333,13 @@ export declare function forwardWithRetry(args: ForwardOnceArgs, maxAttempts: num
 export interface SchedulableRequest {
   identity: string;
   priority: Priority;
+  /**
+   * AOSched-3（v0.15.0）：优先级是否显式声明（请求头 x-agentos-priority 或
+   * upstream defaultPriority）。false 时 filler 档可按该身份的 EMA(serviceMs)
+   * 观测自动浮沉分类（<3s → high，>20s → batch，带间滞回）。缺省 undefined
+   * 视同 true（不观测重分类，v2 行为零变化）。
+   */
+  priorityExplicit?: boolean;
   enqueueTs: number;
   /** 请求 id（usage/admission 事件关联键；缺省事件载荷 id 为空串）。 */
   id?: string;

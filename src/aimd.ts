@@ -65,8 +65,10 @@ export type RateDomain = 'concurrency' | 'rate';
 /** 轨迹事件 why 全集（sem 容量轨迹 + 速率域委托留痕）。 */
 export type AimdTraceWhy =
   | 'init'
+  | 'filler-init'
   | '429-concurrency'
   | 'timeout'
+  | 'timeout-tolerated'
   | 'latency-settlement'
   | 'success-streak'
   | 'limits-clamp'
@@ -197,6 +199,15 @@ export interface AimdOptions {
   rateFloor?: number;
   /** shadow 态：只遥测不 apply（onApply 不调用），默认 false。 */
   shadow?: boolean;
+  /**
+   * AOSched-3（v0.15.0）策略档：
+   *   - 'guardian'（缺省）：v2 守门人语义逐位不变——timeout/延迟超标+积压增长乘减 sem；
+   *   - 'filler'（AOSched-3）：填泵人语义——临界资源按无限对待，slot 恒填满 maxC；
+   *     timeout/延迟通道只记账容忍（不再乘减，2026-10-30 压测实证其引发 4→1 正反馈
+   *     塌缩，见 agentos-test-20261030-2126/DIAGNOSIS.md）；仅并发域 429 仍乘减，
+   *     但连击阈值缺省收紧为 4（快探测恢复，BBR 式）。初始 sem = maxC（立即填满）。
+   */
+  policy?: 'guardian' | 'filler';
   /** 扩容注入钩子（notify_all 语义，实际唤醒是 scheduler 的事）；shadow 态不调用。 */
   onApply?: (sem: number, why: string) => void;
   /** 事件钩子（容忍/扩容被拦/结算/速率域委托）。 */
@@ -226,6 +237,8 @@ export interface AimdView {
 export interface AimdDescribe extends AimdView {
   beta: number;
   shadow: boolean;
+  /** AOSched-3 策略档（v0.15.0；stats 透出便于面板/诊断判别当前语义）。 */
+  policy: 'guardian' | 'filler';
   streak: number;
   streakNeed: number;
   latencyTargetMs: number | null;
@@ -405,6 +418,8 @@ export class AimdController {
   private readonly beta: number;
   private readonly rateFloorOpt: number;
   private readonly shadowMode: boolean;
+  /** AOSched-3 策略档（v0.15.0；见 AimdOptions.policy）。 */
+  private readonly policyOpt: 'guardian' | 'filler';
   private readonly onApplyFn: ((sem: number, why: string) => void) | null;
   private readonly onEventFn: ((event: AimdEvent) => void) | null;
 
@@ -463,11 +478,17 @@ export class AimdController {
         ? opts.rateFloor
         : 1 / 60;
     this.shadowMode = opts.shadow === true;
+    // AOSched-3（v0.15.0）：策略档。filler = 填泵人——初始即填满 maxC、连击阈值
+    // 缺省收紧为 4（快探测恢复）、timeout/延迟通道只容忍不乘减（见 AimdOptions.policy 注）。
+    this.policyOpt = opts.policy === 'filler' ? 'filler' : 'guardian';
+    if (this.policyOpt === 'filler' && opts.successStreak === undefined) {
+      this.streakNeedOpt = 4;
+    }
     this.onApplyFn = typeof opts.onApply === 'function' ? opts.onApply : null;
     this.onEventFn = typeof opts.onEvent === 'function' ? opts.onEvent : null;
-    this.current = this.initialC;
+    this.current = this.policyOpt === 'filler' ? this.maxCOpt : this.initialC;
     this.windowStartT = this.nowFn();
-    this.tracePush('init');
+    this.tracePush(this.policyOpt === 'filler' ? 'filler-init' : 'init');
   }
 
   /** 当前准入并发整数视图（读取前先惰性结算——延迟通道的减幅即时反映）。 */
@@ -485,10 +506,18 @@ export class AimdController {
     this.reduce('429-concurrency');
   }
 
-  /** 超时（T2 watchdog kill 等）：同通道一乘减。 */
+  /**
+   * 超时（T2 watchdog kill 等）：guardian 同通道一乘减；filler 只记账容忍——
+   * timeout ≠ 拥塞信号（上游挂起被杀反而是减容伤害面，2026-10-30 压测实证）。
+   */
   onTimeout(): void {
     this.maybeSettle();
     this.counts.timeouts++;
+    if (this.policyOpt === 'filler') {
+      this.streak = 0;
+      this.tracePush('timeout-tolerated');
+      return;
+    }
     this.reduce('timeout');
   }
 
@@ -678,6 +707,7 @@ export class AimdController {
       max: this.maxCOpt,
       beta: this.beta,
       shadow: this.shadowMode,
+      policy: this.policyOpt,
       streak: this.streak,
       streakNeed: this.streakNeedOpt,
       latencyTargetMs: this.latencyTargetOpt,
@@ -761,9 +791,22 @@ export class AimdController {
         if (!result.latencyOver) {
           result.reason = 'latency-ok';
         } else if (backlogGrowing) {
-          this.reduce('latency-settlement'); // 双条件全满足：真减（内部连击清零）
-          result.reduced = true;
-          result.reason = 'latency-over-backlog-growing';
+          if (this.policyOpt === 'filler') {
+            // AOSched-3：绝对延迟目标对 LLM 秒级 TTFT 天然常态超标，深队列排队更会
+            // 放大观测——filler 档只容忍不乘减（同 onTimeout 的不伤害语义）。
+            this.counts.tolerated++;
+            result.reason = 'latency-over-backlog-growing-tolerated-filler';
+            this.emit({
+              kind: 'latency-tolerated',
+              medianMs,
+              targetMs: this.latencyTargetOpt,
+              backlogLatest: this.latestBacklog,
+            });
+          } else {
+            this.reduce('latency-settlement'); // 双条件全满足：真减（内部连击清零）
+            result.reduced = true;
+            result.reason = 'latency-over-backlog-growing';
+          }
         } else {
           // 延迟超标但积压稳定/下降：只记日志容忍，防与 429 通道互打架（§5.5）。
           this.counts.tolerated++;

@@ -65,13 +65,20 @@
               to: /api/coding/paas/v4
         gateway:
           mode: enforce
-          concurrency: 4
-          # 2026-10-30 调整：10s → 30s。实测（十并发子代理）10s 下 29% 请求
-          # QUEUE_TIMEOUT（163 请求 48 超时，均匀铺满全程）：多步 agent 负载下
-          # 排队消化必然超 10s。30s 仍在 queueHardCapMs=60s T1 硬顶内，且
-          # GLM 账号物理并发 ≈5 不变——只是给排队请求更合理的等待预算。
+          # AOSched-3（2026-10-30 压测诊断驱动，SCHEDULER-V3-DESIGN.md）：
+          # policy filler = 填泵人——AIMD 不再因 timeout/延迟乘减（实测塌缩 4→1）、
+          # 初始即填满 maxConcurrency、队列内最小 vruntime 选源（WFQ）、
+          # 未显式声明优先级的请求按 EMA(serviceMs) 观测浮沉（<3s→high / >20s→batch）。
+          policy: filler
+          # 临界资源按无限对待（用户公理）：容量 4→12（覆盖 10 agent 并发 + 父会话）。
+          concurrency: 12
+          maxConcurrency: 12
           admissionTimeoutMs: 30000
-          deadlineMs: 60000
+          # T1 硬顶 60s→600s（fixed 60s 在深队列误杀队尾：压测 16 条 ADMISSION_TIMEOUT
+          # 教训）；queueDeadlineMode adaptive = 位置感知精细豁免（E4 语义）。
+          queueHardCapMs: 600000
+          watchdogMs: 60000
+          queueDeadlineMode: adaptive
           drainMs: 5000
         retry:
           gate1MaxAttempts: 3

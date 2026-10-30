@@ -245,6 +245,15 @@ export class Unit {
   readonly aimdTrack: { t: number; sem: number; why: string }[] = [];
   /** 滚动窗口（32）估计 E[service]；冷启动 30s（P1 决策）；仅成功样本（§5.5 采样口径同理）。 */
   readonly serviceMs: number[] = [];
+  /**
+   * AOSched-3（v0.15.0）filler 档：per-identity 虚拟运行时间（WFQ 记账，按
+   * serviceMs/类权重 推进——类权重 high=4 / normal=2 / batch=1，EEVDF 的
+   * vruntime 骨干；选源取最小者）与 EMA(serviceMs)（观测分类数据源，α=0.25，
+   * 滞回带 [3s, 20s]）。Map 无界风险由 identity 天然收敛（会话数有限）+
+   * vruntime 单调无漂移兜底；guardian 档不写不读（零开销零行为变化）。
+   */
+  readonly vruntime = new Map<string, number>();
+  readonly identityEma = new Map<string, number>();
   lastDispatchAt: number | null = null;
   absorbed429 = 0;
   /** §19 park 档计数（v0.9.0）：只在三态决策判 park 时 +1（快照进 statsSnapshot.stats）。 */
@@ -273,7 +282,7 @@ export class Unit {
       rpm: number | null;
       rpmBurst: number | null;
       circuit: { windowMs: number; failRatio: number; openMs: number };
-      aimd: { successStreak: number; latencyTargetMs: number | null; settlementMs: number };
+      aimd: { successStreak: number; latencyTargetMs: number | null; settlementMs: number; policy: 'guardian' | 'filler' };
     },
     hooks: { onBucketAvailable: (unit: Unit) => void; now: () => number },
   ) {
@@ -301,6 +310,7 @@ export class Unit {
       successStreak: p2.aimd.successStreak,
       latencyTargetMs: p2.aimd.latencyTargetMs,
       settlementMs: p2.aimd.settlementMs,
+      policy: p2.aimd.policy,
       shadow: this.shadow,
       onApply: (sem, why) => {
         if (this.shadow) return; // 防御：shadow 只遥测（控制器侧已不调，双保险）
@@ -308,6 +318,10 @@ export class Unit {
         this.aimdTrack.push({ t: this.nowFn(), sem, why });
       },
     });
+    // AOSched-3（v0.15.0）：filler 档控制器初始即 maxC——构造后同步进 unit.sem，
+    // 消除「stats sem 与 aimd.current 口径分裂」（2026-10-30 诊断：面板核数与
+    // 有效闸门不一致掩盖塌缩）。guardian 档 initialC=concurrency，同步为幂等。
+    if (!this.shadow) this.sem.current = this.aimd.sem;
     this.rateControl = this.bucket
       ? {
           applyPenalty: (penalty: RatePenalty) => {
@@ -326,6 +340,32 @@ export class Unit {
   /** enforce 态有效并发 = aimd.sem（惰性结算）；shadow = ∞。 */
   semLimit(): number {
     return this.shadow ? Infinity : this.aimd.sem;
+  }
+
+  /** AOSched-3 filler：类权重（EEVDF vruntime 推进的分母；见 Unit.vruntime 注）。 */
+  static classWeight(prio: Priority): number {
+    return prio === 'high' ? 4 : prio === 'normal' ? 2 : 1;
+  }
+
+  /** AOSched-3 filler：请求成功离场时推进 vruntime + 更新 EMA（仅 filler 档调用）。 */
+  observeCompletion(identity: string, serviceMs: number, prio: Priority): void {
+    const w = Unit.classWeight(prio);
+    this.vruntime.set(identity, (this.vruntime.get(identity) ?? 0) + Math.max(0, serviceMs) / w);
+    const prev = this.identityEma.get(identity);
+    this.identityEma.set(identity, prev === undefined ? serviceMs : 0.25 * serviceMs + 0.75 * prev);
+  }
+
+  /**
+   * AOSched-3 filler：观测分类（入队时，未显式声明优先级的请求）。
+   * EMA(serviceMs) < 3s → high（IO 类上浮）；> 20s → batch（长流下沉）；
+   * 带间滞回天然防抖；无观测史（冷启动）保持原 prio 不动。
+   */
+  reclassifyPrio(prio: Priority, identity: string): Priority {
+    const ema = this.identityEma.get(identity);
+    if (ema === undefined) return prio;
+    if (ema < 3000 && prio === 'normal') return 'high';
+    if (ema > 20000 && prio === 'normal') return 'batch';
+    return prio;
   }
 
   queueLen(): number {
@@ -458,6 +498,13 @@ export interface SchedulerOptions {
   /** §5.5（v0.11 中批⑧）：AIMD 并发上界，缺省 max(2, 2×base)（原硬编码式）。 */
   maxConcurrency?: number;
   /**
+   * AOSched-3（v0.15.0）：调度策略档。'guardian'（缺省）= v2 守门人语义零变化；
+   * 'filler' = 填泵人——AIMD 不再乘减（仅并发域 429 例外）且初始即填满 maxC、
+   * 队列内选源由 DRR 轮询换为最小 vruntime（WFQ，服务时间感知）、入队时按
+   * per-identity EMA(serviceMs) 观测自动浮沉分类。见 SCHEDULER-V3-DESIGN.md。
+   */
+  policy?: 'guardian' | 'filler';
+  /**
    * B3 身份台账（statsSnapshot 挂载 identities 段；实例由 gateway 注入并自行
    * attach 到 events。结构化注入：本模块不 import 实现类，测试可注入 fake）。
    */
@@ -501,6 +548,11 @@ export class LlmScheduler {
    * 容量保护：>2048 时逐出最旧（release 漏调的有界泄漏兜底）。
    */
   private readonly dispatchTs = new Map<string, number>();
+  /**
+   * AOSched-3 filler（v0.15.0）：id → {identity, prio}（release 时推进 vruntime
+   * 需要类权重；与 dispatchTs 同生命周期：pump 记、release 删、>2048 逐出最旧）。
+   */
+  private readonly dispatchMeta = new Map<string, { identity: string; prio: Priority }>();
   private readonly queuedSamples: number[] = []; // 最近 256 条排队耗时（stats 用）
   private readonly identityModeCounts: Record<string, number> = {};
   /**
@@ -512,6 +564,8 @@ export class LlmScheduler {
   /** §30-P2 恢复：热切开关（构造取配置初值；registerAdminAppliers 运行中改写）。 */
   private deadlineMode: 'fixed' | 'adaptive';
   private reserveHigh: boolean;
+  /** AOSched-3（v0.15.0）：调度策略档（缺省 guardian = v2 行为零变化）。 */
+  private readonly policy: 'guardian' | 'filler';
   /** 有 per-upstream rpm/rpmBurst 显式覆盖的 upstream（rpm 热切时跳过，§14 覆盖语义）。 */
   private readonly rpmOverridden = new Set<string>();
   private draining = false;
@@ -544,6 +598,8 @@ export class LlmScheduler {
     // §30-P2 恢复：对照开关缺省 fixed / 预留位缺省 false —— 缺省行为零变化。
     this.deadlineMode = opts.queueDeadlineMode ?? 'fixed';
     this.reserveHigh = opts.reserveSlotForHigh === true;
+    // AOSched-3（v0.15.0）：策略档缺省 guardian（v2 零变化）。
+    this.policy = opts.policy === 'filler' ? 'filler' : 'guardian';
     // §19：水位门缺省 0.9、排队上限缺省 64（= v0.9.0 前硬编码值，缺省行为零变化）。
     this.queueFullRatio = opts.queueFullRatio ?? 0.9;
     this.queueMax = opts.queueMax ?? 64;
@@ -551,7 +607,7 @@ export class LlmScheduler {
       rpm: opts.rpm ?? null,
       rpmBurst: opts.rpmBurst ?? null,
       circuit: opts.circuit ?? { windowMs: 60_000, failRatio: 0.5, openMs: 30_000 },
-      aimd: opts.aimd ?? { successStreak: 20, latencyTargetMs: 350, settlementMs: 5_000 },
+      aimd: { ...(opts.aimd ?? { successStreak: 20, latencyTargetMs: 350, settlementMs: 5_000 }), policy: this.policy },
     };
     const hooks = { onBucketAvailable: (unit: Unit) => this.pump(unit), now: this.now };
     // §5.5（v0.11 中批⑧）：AIMD 并发界可配——min 缺省 1、max 缺省按 base 派生
@@ -620,10 +676,16 @@ export class LlmScheduler {
       });
     }
     const prioExplicit = req.identity.startsWith('ext:');
+    // AOSched-3 filler：未显式声明优先级（头/defaultPriority 都没设）的请求按
+    // per-identity EMA(serviceMs) 观测浮沉（<3s → high、>20s → batch，带间滞回；
+    // 无观测史保持原值）。guardian 档零变化。
+    const effectivePrio: Priority = this.policy === 'filler' && req.priorityExplicit !== true
+      ? unit.reclassifyPrio(req.priority, req.identity)
+      : req.priority;
     const item: QItem = {
       identity: req.identity,
       ...(req.id !== undefined ? { id: req.id } : {}),
-      prio: req.priority,
+      prio: effectivePrio,
       prioExplicit,
       arrivedAt: req.enqueueTs, // 重入不重置（T1 从首次到达起算）
       ...(req.notBefore !== undefined ? { notBefore: req.notBefore } : {}), // §19 park 冷却门（缺键 = 无门）
@@ -681,7 +743,10 @@ export class LlmScheduler {
     // P1 修复（v0.14.3）：优先取本请求的派发时刻（noteDispatch 记录）；漏记兜底
     // unit.lastDispatchAt（旧行为）。无论 outcome 都即时清理，防泄漏。
     const dispTs = meta?.id !== undefined ? this.dispatchTs.get(meta.id) : undefined;
-    if (meta?.id !== undefined) this.dispatchTs.delete(meta.id);
+    if (meta?.id !== undefined) {
+      this.dispatchTs.delete(meta.id);
+      this.dispatchMeta.delete(meta.id);
+    }
     unit.busy--;
     unit.completed++;
     this.inFlight--;
@@ -728,8 +793,15 @@ export class LlmScheduler {
     switch (outcome) {
       case 'ok': {
         const base = dispTs ?? unit.lastDispatchAt;
-        unit.serviceMs.push(base !== null ? this.now() - base : 0);
+        const svcMs = base !== null ? this.now() - base : 0;
+        unit.serviceMs.push(svcMs);
         if (unit.serviceMs.length > 32) unit.serviceMs.shift();
+        // AOSched-3 filler：v3 记账——vruntime 推进（WFQ/EEVDF 骨干）+ EMA 更新
+        // （观测分类数据源）。meta.identity 缺席跳过（与 usage 段同口径）。
+        if (this.policy === 'filler' && meta?.identity !== undefined) {
+          const dm = meta.id !== undefined ? this.dispatchMeta.get(meta.id) : undefined;
+          unit.observeCompletion(meta.identity, svcMs, dm?.prio ?? 'normal');
+        }
         unit.circuit.record('ok');
         unit.aimd.recordSuccess();
         break;
@@ -888,6 +960,14 @@ export class LlmScheduler {
       unit.stats.admitted++;
       unit.markDispatched(item.identity, this.now()); // §30-P2：在途集合（elapsed 估计）
       this.bumpDispatch(item.prio, item.identity);    // §30-P2：identityDispatch 计数
+      if (this.policy === 'filler' && item.id !== undefined) {
+        // AOSched-3：v3 记账离场数据源（与 dispatchTs 同界防泄漏）。
+        if (this.dispatchMeta.size > 2048) {
+          const oldest = this.dispatchMeta.keys().next().value;
+          if (oldest !== undefined) this.dispatchMeta.delete(oldest);
+        }
+        this.dispatchMeta.set(item.id, { identity: item.identity, prio: item.prio });
+      }
       const queuedMs = this.now() - item.arrivedAt;
       this.queuedSamples.push(queuedMs);
       if (this.queuedSamples.length > 256) this.queuedSamples.shift();
@@ -922,12 +1002,12 @@ export class LlmScheduler {
     if (!opts?.ignoreStarve && batchQ.size > 0 && unit.dispatchesSinceBatch >= this.starveN
       && this.hasDispatchableHead(batchQ, now)) {
       unit.dispatchesSinceBatch = 0;
-      return this.popDrr(batchQ, now);
+      return this.policy === 'filler' ? this.popVd(batchQ, unit, now) : this.popDrr(batchQ, now);
     }
     for (const prio of PRIORITIES) {
       const qMap = q[prio];
       if (!qMap) continue;
-      const item = this.popDrr(qMap, now);
+      const item = this.policy === 'filler' ? this.popVd(qMap, unit, now) : this.popDrr(qMap, now);
       if (item) {
         if (prio !== 'batch') unit.dispatchesSinceBatch++;
         else unit.dispatchesSinceBatch = 0;
@@ -935,6 +1015,37 @@ export class LlmScheduler {
       }
     }
     return null;
+  }
+
+  /**
+   * AOSched-3 filler（v0.15.0）：最小 vruntime 选源（WFQ/EEVDF 骨干）——在
+   * 可放行的子队列队首中选 vruntime 最小者；平手按 Map 迭代序（≈FIFO）。
+   * 长服务身份的 vruntime 按真实 serviceMs/类权重推进 → 自然右移，短服务身份
+   * 快速轮转（SRTF 倾向）且有公平下界（新身份 vruntime=0 优先 = 新会话加成）。
+   * §19 冷却门语义与 popDrr 一致（门内子队列整条跳过）。guardian 档不经过本路径。
+   */
+  private popVd(qMap: Map<string, QItem[]>, unit: Unit, now: number): QItem | null {
+    let bestKey: string | null = null;
+    let bestVr = 0;
+    for (const [key, items] of qMap) {
+      if (items.length === 0) { qMap.delete(key); continue; }
+      const head = items[0];
+      if (head === undefined) continue;
+      if (head.notBefore !== undefined && head.notBefore > now) continue; // §19 冷却门：靠边
+      const vr = unit.vruntime.get(key) ?? 0;
+      if (bestKey === null || vr < bestVr) { bestKey = key; bestVr = vr; }
+    }
+    if (bestKey === null) return null;
+    const items = qMap.get(bestKey) as QItem[];
+    const item = items.shift();
+    if (item === undefined) { qMap.delete(bestKey); return null; }
+    if (items.length === 0) qMap.delete(bestKey);
+    else {
+      // 保留 Map 位次（popVd 不依赖轮转序，但维持位次让平手判定稳定 ≈ FIFO）。
+      qMap.delete(bestKey);
+      qMap.set(bestKey, items);
+    }
+    return item;
   }
 
   /** §19：任一子队列队首已过冷却门（可立即放行）？peek 只读，不动 Map 序。 */

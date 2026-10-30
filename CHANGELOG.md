@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.15.0（AOSched-3 调度器重设计批 — filler 策略档）
+
+> 2026-10-30：以 10 并发压测 + 面板「只有一个核心」排查定档的重设计批。诊断与设计：
+> `WORKSPACE\agentos-test-20261030-2126\DIAGNOSIS.md` / `SCHEDULER-V3-DESIGN.md` / `sim-results.md`。
+> 根因链：上游 60s 挂起 → watchdog 杀 → **AIMD 通道一 timeout 乘减 sem 4→2→1**（aimd.ts
+> `onTimeout()`）→ 深队列自锁（avgQ 50s）→ fixed 60s T1 硬顶误杀队尾 16 条 → dsh 透明
+> 重试掩盖。stats `sem:4` 与 `aimd.current:1` 口径分裂使面板核数失真。
+
+- **`gateway.policy: 'guardian' | 'filler'`（新配置键，缺省 guardian = v2 行为逐位零变化）**：
+  filler = 填泵人档（用户公理：临界资源无限、slot 利用率最大化、IO 最高优先级）——
+  ① AIMD 初始即填满 maxC、timeout/延迟超标通道只记账容忍**不乘减**（唯一例外：并发域
+  429 仍乘减，但 streakNeed 缺省收紧 20→4 快探测恢复）；② 构造后 `unit.sem` 与
+  `aimd.current` 强制同步（消除面板口径分裂）；③ 队列内选源 DRR 轮询 → **最小 vruntime**
+  （WFQ/EEVDF 骨干：per-identity vruntime 按真实 serviceMs/类权重推进，high=4/normal=2/
+  batch=1，新身份 vruntime=0 优先 = 新会话加成）；④ **EMA 观测分类**：未显式声明优先级
+  （无 `x-agentos-priority` 头）的请求按 per-identity EMA(serviceMs) 浮沉——<3s → high
+  （IO 上浮）、>20s → batch（长流下沉），带间滞回防抖；⑤ 头值 `io` 为 `high` 显式别名。
+- **测试**：新增 `tests/aosched3/filler.test.mjs`（7 断言组：filler/guardian 对照、超时
+  容忍、延迟容忍、429 仍减+快恢复、classWeight/EMA 滞回带、调度器分类接线、guardian
+  零变化）；全量 769 tests（隔离全绿；全量偶发 Node runner IPC 反序列化与 1ms 时钟边界
+  flake 各一，与改动无关）。
+- **live 配置（cordis.patch.yml）**：`policy: filler`、容量 4→12（concurrency/maxConcurrency）、
+  `queueHardCapMs` 60s→600s（fixed 60s 误杀教训）、`queueDeadlineMode: adaptive`。
+- **仿真佐证**（sim_v3.py，压测实测参数）：stress20 场景 v3 对 v2-实测语义吞吐 +94%
+  （平均在途 5.65 vs 2.92）、io 类 p50 排队 59.6s → 2.35s、零 ADMISSION_TIMEOUT；
+  v2 的 fixed 60s 硬顶在过载下烧尽重试丢弃 ~35% 请求。
+
 ## 0.14.4（十并发实测修复批 — 会话盐身份/日志轮转/遥测盲区/预算整数化）
 
 > 2026-10-30：以 10 并发子代理实测（163 请求：29% QUEUE_TIMEOUT、中位排队 16.5s、

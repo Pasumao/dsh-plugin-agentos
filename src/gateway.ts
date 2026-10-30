@@ -273,6 +273,15 @@ export function normalizeConfig(partial: unknown): GatewayConfig {
       drainMs: intOr(g['drainMs'], 30_000),
       // §30-P2 丢失件恢复（v0.8.0）：对照开关缺省 fixed = P1 现状行为不变
       queueDeadlineMode: g['queueDeadlineMode'] === 'adaptive' ? 'adaptive' : 'fixed',
+      // AOSched-3（v0.15.0）：策略档缺省 guardian（v2 零变化）；'filler' = 填泵人
+      //（无限临界资源公理；AIMD 不乘减 + 初始填满 maxC + WFQ 选源 + EMA 观测分类）。
+      policy: (() => {
+        const p = g['policy']
+        if (p === 'filler') return 'filler' as const
+        if (p === 'guardian' || p === undefined || p === null) return 'guardian' as const
+        warnConfig(`gateway.policy: 非法值 ${JSON.stringify(p)}（需 'guardian'|'filler'）— 忽略，回缺省 'guardian'（AOSched-3）`)
+        return 'guardian' as const
+      })(),
       reserveSlotForHigh: g['reserveSlotForHigh'] === true,
       // §19/§5.12 park 水位门（v0.9.0 契约桩）：0<r≤1；非法回缺省 0.9
       //（normalize 层宽松缺省，同 dropRatio 先例；热切层才逐条拒绝）。
@@ -725,6 +734,8 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
     ...(Object.keys(perUpstreamConcurrency).length > 0 ? { perUpstreamConcurrency } : {}),
     minConcurrency: cfg.gateway.minConcurrency,
     maxConcurrency: cfg.gateway.maxConcurrency,
+    // AOSched-3（v0.15.0）：策略档进调度核（缺省 guardian 零变化）。
+    policy: cfg.gateway.policy,
     identityLedger,
     cacheTelemetry,
     ...(Object.keys(perUpstreamRpm).length > 0 ? { perUpstreamRpm } : {}),
@@ -749,6 +760,7 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
       queueMax: cfg.gateway.queueMax,
       queueFullRatio: cfg.gateway.queueFullRatio,
       queueDeadlineMode: cfg.gateway.queueDeadlineMode,
+      policy: cfg.gateway.policy,
       rpm: cfg.rpm,
       rpmBurst: cfg.rpmBurst,
     },
@@ -1117,10 +1129,14 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
     let effectiveUpstream = cfg.upstreams[effectiveAlias] ?? upstream
 
     // §5.4 优先级判定：显式头 > upstream defaultPriority > normal（升级可提 high）。
+    // AOSched-3（v0.15.0）：头值 'io' 为 'high' 的显式别名（IO 最高优先级公理，
+    // SCHEDULER-V3-DESIGN §2.2 声明通道）；仅头声明算 priorityExplicit=true——
+    // defaultPriority 是运营缺省而非逐请求意图，仍可被 filler 观测分类浮沉。
     const prioHeader = req.headers['x-agentos-priority']
-    const prioExplicit = typeof prioHeader === 'string' && PRIORITIES.includes(prioHeader)
+    const prioHeaderNorm = typeof prioHeader === 'string' ? (prioHeader === 'io' ? 'high' : prioHeader) : undefined
+    const prioExplicit = typeof prioHeaderNorm === 'string' && PRIORITIES.includes(prioHeaderNorm)
     let priority: Priority = prioExplicit
-      ? (prioHeader as Priority)
+      ? (prioHeaderNorm as Priority)
       : (effectiveUpstream.defaultPriority ?? 'normal')
 
     // §5.4 A′-2（v0.11.1 低⑲）：X-AgentOS-Role 头最小消费——透传记录进 REQUEST
@@ -1350,6 +1366,7 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
         id: requestId, // P1 修复（v0.14.3）：透传请求 id——serviceMs 按请求采样 + 事件行可关联
         identity,
         priority,
+        priorityExplicit: prioExplicit, // AOSched-3：仅头声明算显式（观测分类的豁免面）
         enqueueTs: firstArrivalTs, // §19：重入不重置（T1 从首次到达起算）
         ...(requeueNotBefore !== undefined ? { notBefore: requeueNotBefore } : {}),
       })
