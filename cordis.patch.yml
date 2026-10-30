@@ -70,9 +70,11 @@
           # 初始即填满 maxConcurrency、队列内最小 vruntime 选源（WFQ）、
           # 未显式声明优先级的请求按 EMA(serviceMs) 观测浮沉（<3s→high / >20s→batch）。
           policy: filler
-          # 临界资源按无限对待（用户公理）：容量 4→12（覆盖 10 agent 并发 + 父会话）。
-          concurrency: 12
-          maxConcurrency: 12
+          # 临界资源 = AI API 真实并发上限（GLM 实测物理并发 ≈5，README/旧配置口径）。
+          # filler 档下 sem 恒钉此值：5/5 满载（利用率 100%），不再随 AIMD 塌缩。
+          # 套餐真实上限变化时改这两键即可（面板核心数随之变）。
+          concurrency: 5
+          maxConcurrency: 5
           admissionTimeoutMs: 30000
           # T1 硬顶 60s→600s（fixed 60s 在深队列误杀队尾：压测 16 条 ADMISSION_TIMEOUT
           # 教训）；queueDeadlineMode adaptive = 位置感知精细豁免（E4 语义）。

@@ -21,8 +21,10 @@
   容忍、延迟容忍、429 仍减+快恢复、classWeight/EMA 滞回带、调度器分类接线、guardian
   零变化）；全量 769 tests（隔离全绿；全量偶发 Node runner IPC 反序列化与 1ms 时钟边界
   flake 各一，与改动无关）。
-- **live 配置（cordis.patch.yml）**：`policy: filler`、容量 4→12（concurrency/maxConcurrency）、
-  `queueHardCapMs` 60s→600s（fixed 60s 误杀教训）、`queueDeadlineMode: adaptive`。
+- **live 配置（cordis.patch.yml）**：`policy: filler`、容量钉在 **concurrency/maxConcurrency = 5**
+  （= GLM 实测物理并发上限——核心数 ≡ API 并发上限，面板 5 核即真实容量；filler 保证
+  5/5 满载不被 AIMD 塌缩）、`queueHardCapMs` 60s→600s（fixed 60s 误杀教训）、
+  `queueDeadlineMode: adaptive`。
 - **仿真佐证**（sim_v3.py，压测实测参数）：stress20 场景 v3 对 v2-实测语义吞吐 +94%
   （平均在途 5.65 vs 2.92）、io 类 p50 排队 59.6s → 2.35s、零 ADMISSION_TIMEOUT；
   v2 的 fixed 60s 硬顶在过载下烧尽重试丢弃 ~35% 请求。
