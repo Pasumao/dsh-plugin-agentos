@@ -659,6 +659,21 @@ dsh 上游"拒绝不排队"正是为防死锁（父代理占槽等子代理、�
 
 OS 类比：任务管理器/进程表。**阶段 P5——内核+壳接线完成（2026-10-11，`lib/taskmgr/` 聚合/差量/红灯/SSE 路由 41 断言 + `lib/client.js` 右侧栏面板 47 断言 + 壳层 1s 刷新循环与 `/agentos/tasks*` 路由挂载；行点击跳转依赖的会话路由 API 与中断动作的 §6 pendingSignal 语义接线待 E13 真机核验）**。
 
+> **v0.13.0 可视化重设计（2026-10-25）**：面板推倒重写为三 tab（**概览/会话/设置**，Windows
+> 任务管理器隐喻）。① **处理器卡**：核心矩阵 = 网关并发信号量 slot 逐核可视化（忙/闲填充 +
+> 绑定会话 + 该会话 tok/s；AIMD 降容/扩容徽章，扩容核虚线）+ 利用率滚动图（canvas 双轴 1s
+> 采样）+ 三队列卡（high/normal/batch 深度）。② **tok/s 数据链**：wire additive 增
+> `TaskRow.tokensTotal`（身份台账 input+output 累计）与 `totals.queues`/`totals.upstreams`；
+> 速率 = 客户端 1s 采样滑动窗口差分（`createRateEngine`：平峰样本入环、累计回退重立基线防负
+> 贡献、5×窗口回收），宿主不做速率统计——与 CPU jiffies/用户态差分同构。核心分配 `planCores`
+> 用 **slotUsed 真实口径**（console job 不占 LLM slot）。③ **设置页**（localStorage
+> `dsh-plugin-agentos.settings.v1`）：tok/s 窗口/图表历史/核心列数/动画 + 网关与七子模块开关
+> + 处理器信息只读卡（`/agentos/status` additive 增 `gatewayConfig`）；并发数无热切键，改动
+> 走 profile 配置重启。④ **归档会话不进任何视图**（ghost 过滤无条件化，「已结束」开关删除）。
+> ⑤ **identities 接线 bug 修复**（v0.7.0 重建以来）：壳层原样透传 `/scheduler/stats`，而顶层
+> `identities` 是台账快照 `{modes, top, tracked}` 非 Record ⇒ per-row 在途/排队恒 0；新增
+> `taskmgr/normalize.ts` 归一化（top[] 摊平 + `identityTokens`，防御式全收敛不抛）。
+
 ### 10.1 数据源（全部复用 dsh 既有能力，事件驱动不轮询）
 
 | 数据 | 来源 |
@@ -672,7 +687,8 @@ OS 类比：任务管理器/进程表。**阶段 P5——内核+壳接线完成�
 ### 10.2 呈现与交互（F5 修订：按身份档分级渲染）
 
 - **形态**：dsh 插件（host 聚合 + 客户端 UI slot 渲染，`webServer.register` + slot 模式，image-tools/table-zoom 先例）。
-- **行结构**：`会话名 │ 状态 │ 父+N子 │ 在途 │ 排队 │ slot占用条 │ 内存条 │ 最近token`。
+- **行结构（v0.12.0 可视化批：卡片化）**：每会话一张卡——行1 状态 chip + 标题（`session/title` 折叠，wire `TaskRow.title`）+ 阻塞徽章；行2 工作区徽章（`header.cwd` basename，wire `TaskRow.workspace`，tooltip 全路径）+ 短会话 id（`#前8位`，等宽，全量 id 在 tooltip）+ 子代理数；行3 在途│排队│slot占用条│内存条│最近token；行4 管理动作。**人读三要素 = 标题/工作区/短 id**——旧版唯一显示名 `header.title` 在 v4 会话格式里根本不存在（title 走 `session/title` 事件折叠，壳层 `readTitleSnapshots` 批量取 + 60s 缓存 + 负缓存 + 单批 32 上限 + fail-open），旧面板实际全是 `#id8` 无法分辨。
+- **状态细分（可视化批，客户端 sessionState）**：wire 状态+流量信号折算人读五态——**阻塞**（§29.4-18 红灯在场）＞**运行中**（在途>0 或 agent running）＞**就绪**（排队>0 且在途=0）＞**挂起**（live agent 空闲）＞**已结束**（ghost，历史归档）；默认只看活跃四态（历史会话不再淹没面板），状态 chips 可单态细看、可附显已结束；排序按态权重；prefix/route 档归底部折叠区不参与过滤。
 - **分级渲染（F5）**：头档身份 → per-session 行 + 中断按钮；前缀类/路由档 → per-class/per-route 行，**中断按钮隐藏**（而非点了报错）；"结束子代理"动作不依赖网关身份（走 dsh 原生 interrupt），始终可用。
 - **点击跳转**：行带 `sessionId` → 客户端路由切到该会话；子代理行 → 跳到父会话并定位对应 subagent 工具行。
 - **管理动作**：`中断`（→ §6 pendingSignal 语义，绝不断在途原语）、`暂停准入`（该会话新请求降 batch，nice+10）、`结束子代理`（复用 subagent control interrupt；注意 authority 必须是 exact live ancestor agent——插件需借 `ctx.agents.get(父)` 句柄间接调用，兼容性分析 #11）。

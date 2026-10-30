@@ -44,11 +44,11 @@ function collector() {
   return { got, fn: (e) => got.push(e) };
 }
 
-// ---------- 1 七频道注册表 ----------
+// ---------- 1 频道注册表 ----------
 
-test('BUS_CHANNELS：恰 7 频道、内容与顺序精确（§29.4-1 收拢面）', () => {
-  assert.deepEqual([...BUS_CHANNELS], ['gateway', 'console', 'mem', 'budget', 'reconcile', 'sentinel', 'taskmgr']);
-  assert.equal(BUS_CHANNELS.length, 7);
+test('BUS_CHANNELS：恰 8 频道、内容与顺序精确（§29.4-1 收拢面；v0.12.0 +control）', () => {
+  assert.deepEqual([...BUS_CHANNELS], ['gateway', 'console', 'mem', 'budget', 'reconcile', 'sentinel', 'taskmgr', 'control']);
+  assert.equal(BUS_CHANNELS.length, 8);
 });
 
 test('BUS_RING_CAPACITY = 512（§29.4-1 有界重放容量字面值）', () => {

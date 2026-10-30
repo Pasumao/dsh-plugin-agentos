@@ -13,7 +13,12 @@
  *     console job     ConsoleHost.listJobs()
  *     内存用量        MemPool.stat()（pool.json 同源）
  *     限流红灯        scheduler admission 事件（backpressure/timeout）→ §29.4-18
- *   §10.2 行结构        会话名│状态│父+N子│在途│排队│slot占用条│内存条│最近token
+ *   §10.2 行结构        会话卡片（可视化批 v0.12.0）：行1 态chip+标题(session/title
+ *                       折叠)+阻塞徽章；行2 工作区徽章(header.cwd)+短会话id+子代理数；
+ *                       行3 在途│排队│slot占用条│内存条│最近token；行4 动作按钮
+ *   §10.2 状态细分      客户端 sessionState 五态：阻塞(红灯)>运行中(在途>0/running)>
+ *                       就绪(排队>0)>挂起(live 空闲)>已结束(ghost)；默认只看活跃，
+ *                       chips 单态过滤；prefix/route 档入底部折叠区不参与过滤
  *   §10.2 分级渲染 F5   identityClass='session'（头档）→ per-session 行 + 中断按钮；
  *                       'prefix'|'route' → per-class/per-route 行，中断按钮隐藏
  *                      （而非点了报错）；「结束子代理」不依赖网关身份，始终可用
@@ -49,6 +54,12 @@ export interface TaskRow {
   sessionId: string | null;
   /** 显示名（会话名 / class 键 / upstream id）。 */
   name: string;
+  /** session 档：折叠出的会话标题（session/title 事件；无折叠 null）。
+   *  人读主字段——客户端优先渲染 title，缺失回退 name（§10.2 v0.12.0 可视化批）。 */
+  title: string | null;
+  /** session 档：会话工作区（header.cwd，绝对路径；fork 继承；未知 null）。
+   *  客户端取 basename 做工作区徽章、tooltip 显全路径。 */
+  workspace: string | null;
   status: TaskRowStatus;
   /** 父会话 id（子代理行有值；顶级 null）。 */
   parentSessionId: string | null;
@@ -64,6 +75,18 @@ export interface TaskRow {
   mem: { bytes: number; limitBytes: number };
   /** 最近 token（该行最近一次 usage 的 output+input 合计；无数据 null）。 */
   lastTokens: number | null;
+  /** 累计 token（该身份台账 input+output 运行时合计；v0.13.0 additive——客户端
+   *  按帧差分得 tok/s，宿主不做速率统计；无数据/网关旧形状 null）。 */
+  tokensTotal: number | null;
+  /** v0.14.2 additive：inFlight 来自启发式归因（剩余 slot busy 分给运行会话）——
+   *  客户端标「≈」估读。缺席 = 精确值。仅 session 档行会出现。 */
+  inFlightEst?: true;
+  /** v0.14.2 additive：tokensTotal 来自启发式归因（非网关精确台账）——客户端标
+   *  「≈」估读。缺席 = 精确值。仅 session 档行会出现。 */
+  tokensEst?: true;
+  /** v0.14.2 additive：归因时本帧多个运行会话均摊（tok/s 为共享份额下界）——
+   *  客户端标「共享」。缺席 = 单会话归因或精确值。 */
+  tokensShared?: true;
   /** 子代理是否 live（幽灵=已结束未归档）。 */
   live: boolean;
 }
@@ -81,6 +104,15 @@ export interface RedEntry {
   detail?: string;
 }
 
+/** totals 内单 upstream 容量视图（v0.13.0 additive；核心矩阵按 upstream 分组用）。 */
+export interface UpstreamTotalsView {
+  id: string;
+  busy: number;
+  /** AIMD 当前并发（动态核心数）。 */
+  sem: number;
+  queues: { high: number; normal: number; batch: number };
+}
+
 /** 全量快照帧（seq 单调递增；客户端首连/重连收全量）。 */
 export interface TaskSnapshot {
   seq: number;
@@ -89,7 +121,16 @@ export interface TaskSnapshot {
   rows: TaskRow[];
   reds: RedEntry[];
   /** 池级视图（顶部合计条）。 */
-  totals: { inFlight: number; queued: number; slotUsed: number; slotCap: number };
+  totals: {
+    inFlight: number;
+    queued: number;
+    slotUsed: number;
+    slotCap: number;
+    /** 三队列深度合计（v0.13.0 additive；概览页队列卡）。 */
+    queues: { high: number; normal: number; batch: number };
+    /** per-upstream 容量视图（v0.13.0 additive；stats 缺席 = 空数组）。 */
+    upstreams: UpstreamTotalsView[];
+  };
 }
 
 /** 差量帧（§10.2 无变化零流量——无行变化时 publisher 不发帧）。 */
@@ -107,16 +148,36 @@ export interface TaskDelta {
 /** wire 帧 = 快照 | 差量（SSE data: 一帧一 JSON；心跳注释帧 :ping）。 */
 export type TaskWireFrame = TaskSnapshot | TaskDelta;
 
-/** §10.2 管理动作（route.ts POST /agentos/tasks/action {action, key}）。 */
-export type TaskAction = 'interrupt' | 'pause-admission' | 'kill-subagent';
+/**
+ * §10.2 管理动作（route.ts POST /agentos/tasks/action {action, key}）。
+ * v0.12.0 起扩入控制面四动作（additive，旧客户端不受影响）：
+ *   gateway-on / gateway-off —— 网关管理员开关（key 恒 'gateway'）；
+ *   module-on / module-off   —— 子模块开关（key = 模块名，见壳层 modules 开关板）。
+ * v0.14.0 扩入运行时调参动作：
+ *   admin-set                —— 热切键写值（key = 白名单键名，value = 新值；白名单
+ *                               由壳层执行体持有：rpm / queueDeadlineMode /
+ *                               reserveSlotForHigh / queueFullRatio /
+ *                               budget.dayLimitTokens / budget.taskLimitTokens）。
+ */
+export type TaskAction =
+  | 'interrupt'
+  | 'pause-admission'
+  | 'kill-subagent'
+  | 'gateway-on'
+  | 'gateway-off'
+  | 'module-on'
+  | 'module-off'
+  | 'admin-set';
 
 /** 动作请求体。 */
 export interface TaskActionRequest {
   action: TaskAction;
-  /** 行键（sess:<id>）。 */
+  /** 行键（sess:<id>）；控制面四动作 = 'gateway' 或模块名；admin-set = 白名单键名。 */
   key: string;
   /** kill-subagent 可选指定子会话 id；缺省 = 该行全部子代理。 */
   childSessionId?: string;
+  /** admin-set 的新值（JSON 任意；合法性与否由壳层执行体按键校验）。 */
+  value?: unknown;
 }
 
 /** 动作结果（统一 JSON；执行在壳层——本契约只定 wire）。 */
@@ -143,6 +204,17 @@ export interface TaskSources {
   memStat(): TaskMemSeed | null;
   /** 身份台账可选源（最近 token；无则 lastTokens=null）。 */
   recentTokens(): TaskTokensSeed[];
+  /** v0.14.2 additive：会话级归因 token 源（identity 键空间与会话不相交时的插件层
+   *  启发式分摊——见 attribute.ts；缺省无此源 = 会话 tokensTotal 恒 null）。 */
+  attributedTokens?(): AttributedTokensSeed | null;
+}
+
+/** attributedTokens() 种子（v0.14.2 additive）。 */
+export interface AttributedTokensSeed {
+  /** 会话 id → 归因累计 token。 */
+  cumulative: Record<string, number>;
+  /** 多源共享分摊到的会话 id 集（面板标「共享」）。 */
+  sharedSessionIds?: ReadonlySet<string>;
 }
 
 /** sessions() 种子行。 */
@@ -154,12 +226,22 @@ export interface TaskSessionSeed {
   children: number;
   /** 最近 token（壳层从身份台账/usage 侧取；无 null）。 */
   lastTokens?: number | null;
+  /** 会话标题（session/title 折叠；壳层缓存批量取；无/未取 null——additive）。 */
+  title?: string | null;
+  /** 工作区绝对路径（header.cwd；未知 null——additive）。 */
+  workspace?: string | null;
 }
 
-/** schedulerStats() 种子（网关 stats 的最小面）。 */
+/** schedulerStats() 种子（网关 stats 的最小面）。
+ *  v0.13.0 起 identities 由壳层归一化（normalizeSchedulerStats：台账 top[] →
+ *  Record；旧行为直接透传 /scheduler/stats 原始形状是**接线 bug**——台账快照
+ *  是 {modes,top,tracked} 不是 Record，per-row 在途/排队恒 0）。 */
 export interface SchedulerStatsSeed {
   upstreams: Record<string, { busy: number; sem: { current: number }; queues: { high: number; normal: number; batch: number } }>;
   identities?: Record<string, { inFlight: number; queued: number }>;
+  /** 身份累计 token（identityKey → input+output 运行时合计；v0.13.0 additive，
+   *  聚合层映射进行 tokensTotal；缺省无该段 = 无 token 数据）。 */
+  identityTokens?: Record<string, number>;
 }
 
 /** consoleJobs() 种子。 */

@@ -49,6 +49,7 @@ node WORKSPACE/agentos-sim/assert.mjs --exp E2-a --mock http://127.0.0.1:9001 \
 | `src/tokenbucket.ts` | 令牌桶：rate=RPM/60、burst=C、对称小 AIMD 罚与恢复窗校准面（§5.6/F13） |
 | `src/aimd.ts` | AIMD 三通道：错误/延迟（TTFT median 双条件门控）/成功 + 429 归因（头优先+启发式）（§5.5） |
 | `src/pool.ts` | PoolManager：绑定键 sess:/pfx:+盐子键 / pow2+有界负载+θ / CACHE_MIGRATE 三类 / big.LITTLE 升级 / work-steal 谓词 / 池持久化（§5.8/P2.5） |
+| `src/modules.ts` | 子模块开关板（v0.12.0）：gateway/taskmgr/console/mem/sentinel/discipline/budget 七模块启停状态 + `<logDir>/agentos-modules.json` temp+rename 原子持久化（fail-open，非法键响亮忽略回缺省） |
 | `src/gateway.ts` | normalizeConfig / 单例二次探活 / 429 吸收循环 / 归因喂送 / 反馈升级 / 池路由 / fail-open / drain / admin（§5.4/5.8/5.9/12/13/14） |
 | `src/gateway/index.ts` | standalone CLI |
 | `src/index.ts` | dsh 插件壳：webServer 可选探测（`ctx.get('webServer')`，无服务得 undefined）+ `/agentos/status` 诊断路由 + effect 优雅停机 + §12.4 降级（`npm run shellcheck` 17 项） |
@@ -102,6 +103,49 @@ parsePath 不可寻址抛 UnknownRouteError(404)、AuditLog.write 单参形态�
   启动参数第三项），插件以 `file:WORKSPACE/plugins/...` + bundles 挂载。
 - **pnpm 对 `file:` 依赖不会自动刷新副本**：源码 rebuild 后需
   `Remove-Item -Recurse -Force node_modules\dsh-plugin-agentos` 再 `pnpm install`。
+
+## v0.13.0 面板可视化重设计：CPU 核心矩阵 + tok/s + 设置页（2026-10-25）
+
+- **面板推倒重设计（Windows 任务管理器隐喻）**，三 tab：
+  - **概览**：KPI 行（聚合 tok/s + 核心占用率 + 在途/排队/活跃会话）+ **处理器卡**——
+    核心矩阵，每核 = 网关并发信号量一个 slot，忙/闲填充 + 绑定会话 + 该会话 tok/s；
+    AIMD 降容/扩容徽章（扩容核虚线边）+ **利用率滚动图**（canvas：占用率面积 +
+    tok/s 折线，1s 采样）+ **调度队列卡**（high/normal/batch 三队列深度）。
+  - **会话**：活跃四态过滤 + 卡片（增 per-会话 tok/s 与累计 token）；
+    **已归档（ghost）会话一律不显示**（v0.13.0 移除「已结束」开关——历史会话不进任何视图）。
+  - **设置**（新页，localStorage 持久化）：tok/s 窗口（5/10/30s）、图表历史（1/2/5 分钟）、
+    核心列数、动画开关；网关 + 七子模块运行时开关（自头部移入）；处理器信息
+    （配置并发/AIMD 区间/上游数/mode/端口/版本，只读——改并发需改 profile 配置重启）。
+- **tok/s 数据链**：wire additive 增 `TaskRow.tokensTotal`（身份台账 input+output 累计）、
+  `totals.queues`/`totals.upstreams`；客户端 1s 采样滑动窗口差分（`createRateEngine`，
+  累计回退防负贡献）+ 历史环（`createHistory`）+ 核心分配（`planCores`，busy = slotUsed
+  真实口径）。速率/历史全客户端，宿主不做速率统计。
+- **identities 接线 bug 修复（v0.7.0 重建以来）**：壳层原样透传 `/scheduler/stats`，而顶层
+  `identities` 是台账快照 `{modes, top, tracked}` 非 Record ⇒ per-row 在途/排队恒 0。
+  新增 `src/taskmgr/normalize.ts` 归一化（top[] 摊平 + identityTokens；防御式全收敛）。
+  `/agentos/status` additive 增 `gatewayConfig`（设置页处理器信息数据源）。
+
+## v0.12.0 任务管理器面板 + 控制面（2026-10-25）
+
+- **可视化任务管理器修通**：0.7.0 版客户端面板把正文注册进 keyed slot
+  `sidebar.right.pane.tab` 但 key 是自造的 `agentos-taskmgr`，且从未注册 tab 类型
+  定义——keyed slot 按「tab 类型定义的 id」分发正文（KB sidebar-right 契约），
+  无定义即永不分发 = 面板写了但从不渲染。现按文档两步注册：
+  `ctx.sidebarRightTabs.register({ id, kind: 'agentos', title, guide })` + 正文
+  keyed by 定义 id；另挂 `conversation.input.left` chip（future-session 同款已验证
+  挂点）一键 `openTab('agentos')`；guide 入场框让面板出现在侧栏「+」引导页。
+- **网关开/关**：gateway 原生管理员开关（`StartedGateway.setEnabled/isEnabled` +
+  admin 热切键 `gateway.enabled`）。off = 拒收**新**调度请求（503
+  `GATEWAY_DISABLED`，错误契约表已登记；在途跑完；可逆不关端口——与 DRAIN 停机态
+  的区别）。面板头部按钮 + `/agentos/tasks/action` 的 `gateway-on|off` 动作 +
+  `POST /scheduler/admin/config {"gateway.enabled": false}` 三口同断。
+- **子模块开关**：七模块（gateway/taskmgr/console/mem/sentinel/discipline/budget）
+  面板 chip 行独立启停，host 侧 `src/modules.ts` 开关板持久化
+  `<logDir>/agentos-modules.json`（跨重启保持）；门控点：taskmgr tick、console
+  工具（CONSOLE_MODULE_DISABLED）、mem 建池（工具自然落 MEM_DISABLED）、sentinel
+  巡检启停、纪律段运行时摘/挂（宿主 section() 返回注销器才可运行时摘，否则注明
+  重启生效）、budget 影子+enforce 闸门直通。状态视图在 `/agentos/status` 的
+  `gatewayEnabled`/`modules`/`modulesState`（additive 字段）。
 
 ## 相关插件
 

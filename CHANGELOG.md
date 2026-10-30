@@ -1,5 +1,218 @@
 # Changelog
 
+## 0.14.4（十并发实测修复批 — 会话盐身份/日志轮转/遥测盲区/预算整数化）
+
+> 2026-10-30：以 10 并发子代理实测（163 请求：29% QUEUE_TIMEOUT、中位排队 16.5s、
+> 10 子代理塌缩成 1 个 `pfx:` 身份）定档的修复批。分析报告：
+> `WORKSPACE\agentos-test-20261030\agentos-analysis.md`。
+
+- **身份塌缩（网关侧，根因三治本第一步）**：`src/gateway.ts` 新增 `sessionSaltOf()`——
+  请求带 `x-agentos-session`（首选）/`x-deepseek-harness-session-id`（兼容）头且身份
+  为 `pfx:` 档时，身份键升级为 `pfx:<hash>:sess:<sid>`（与 pool.ts 盐子键同形态），
+  调度器三队列 DRR 天然按会话公平；无头逐位一致。宿主侧 pi-ai provider 直连不带
+  会话头，尚无注入拦截点（P3 接管层为建议接入点）——待上游。
+- **审计日志轮转**：`src/stats.ts` AuditLog 新增 `maxFileBytes`（默认 16MiB，null 关
+  闭）——flush 前 stat 超限先 rm+rename 单代轮转 `.1`，失败吞错计 writeErrors；
+  LOG_ROTATED 行进 recent 环。NDJSON 无界增长终结。
+- **serviceMs 并发采样失真（P1）**：`src/scheduler.ts` 采样改按请求级派发时刻
+  （dispatchTs Map id→ts，>2048 逐旧；无 id 兜底旧行为）——并发>1 时原采的是
+  「任意两次派发间隔」而非真实服务时长，自适应 deadline 估计系统性偏差。
+- **超时遥测盲区（P1）**：acquire 拒绝帧审计行补 `queuedMs`（+调度核 `waitedMs`）；
+  **网关启动落盘 `CONFIG` 行**（concurrency/admissionTimeoutMs/queueHardCapMs/
+  watchdogMs/queueMax/rpm 等有效值）——实测首日即解开「deadline 120s 却大量超时」
+  悬案（实为 cordis.patch.yml 显式配 10s）。acquire 透传 requestId。
+- **预算整数化（P2）**：`src/budget.ts` record() 对 weightedTokens 四舍五入——
+  台账不再出现 2325159.2 这类小数 token。
+- **配置调整**：cordis.patch.yml `admissionTimeoutMs` 10s → 30s（十并发实测 10s 下
+  29% QUEUE_TIMEOUT；30s 仍在 T1 硬顶 60s 内，GLM 物理并发 ≈5 不变）。
+- **撤回项**：①曾实现「park 重入队 deadline 按重入时刻重算」，实测破坏 §5.2 语义
+  （park 循环应被自适应 deadline 以 QUEUE_TIMEOUT 优雅收场；重置后熬到 T1 真死，
+  rt3-b/c 断言佐证）——「重入消耗总准入预算」为 §19 刻意设计，撤回并留注。
+  ②echo 按身份记 key 复核为正确设计（dsh 重发换 requestId 但前缀哈希不变），不修。
+- 回归：selfcheck 15 / smoke 29 / node:test 766（新增 identity 5 + rotate 4 +
+  既有；p8 budget-enforce ⑥ 存在预存时序 flake——审计 flush 与测试读文件竞态，
+  1/4 复现率，与本批无关）。版本三件套 0.14.4。
+
+## 0.14.2（会话级 token 归因——根因三插件层修复 — 未提交未发版）
+
+> 2026-10-30：根因一/二修复后聚合 KPI 与身份档 tok/s 已活，但**会话级**仍恒 0
+> （identity 键 `pfx:<sha16>` 与会话键 `sess:<uuid>` 键空间不相交；pi-ai provider
+> 直连网关不带 `x-deepseek-harness-session-id`，插件层无法精确归因）。本版在
+> **插件层尽可能**：启发式归因——网关身份 token 增量分摊给运行中会话。
+
+- **`src/taskmgr/attribute.ts`（新）TokenAttributor 归因引擎**：每帧（aggregate
+  Promise.all 后）观察 identityTokens 与上帧基线差分 → 增量分摊给运行会话：
+  1 个 = 全额（单源估读）；N 个 = 均摊+余数、标「共享」；0 个 = 10s 粘滞窗内
+  仍归因（状态翻转空隙不丢增量），超窗丢弃且基线照常前移（陈旧增量不回魂）。
+  累计回退（网关重启/台账驱逐重建）重置基线不产生负增量；`sess:` 键透传不参与
+  分摊（未来上游带会话头时精确数据不被双计）；不运行且 5min 无增量回收状态（有界）。
+- **wire additive**：`TaskRow.tokensEst?`（tokensTotal 来自归因估读——客户端标
+  「≈」）/ `TaskRow.tokensShared?`（多运行会话均摊——标「共享」）；
+  `TaskSources.attributedTokens?()` 可选源 + `AttributedTokensSeed`。
+- **aggregate**：会话行 `tokensTotal` 精确台账（`identityTokens[sess:]`）优先，
+  缺席回退归因值并带标记——客户端速率引擎零改动（照常按 tokensTotal 差分，
+  会话卡/核心矩阵 tok/s 自动复活）。
+- **壳层接线（index.ts）**：schedulerStats() 每帧缓存 identityTokens、sessions()
+  每帧刷新运行会话 id 集，attributedTokens() 观察点在 aggregate 的 Promise.all
+  之后（两源均为本帧值）；网关未起不观察（基线不动，恢复首帧按首见处理）。
+- **客户端（lib/client.js）**：会话卡 tok/s / 累计 token、核心矩阵 tooltip 与
+  核心角标，估读值前缀「≈」、共享标「共享」——不假装精确。
+- 测试：新增 `tests/p5/attribute.test.mjs`（归因引擎 8 例 + aggregate 接线 3 例）；
+  全量 node:test **752** 全绿（739 基线 + 13）+ selfcheck 15。
+- **在途归因（同日追加，核心矩阵变绿接线面）**：根因三同样使会话行 `inFlight`
+  恒 0 ⇒ 客户端 `planCores` 候选恒空 ⇒ **处理器四核永不变绿**（`slotUsed` 本身
+  正确）。aggregate 增补：精确 `sess:` 身份 inFlight 先占位，剩余 slot busy
+  （Σbusy − 精确占位）按 key 稳定序轮询分给 running 且无精确身份的会话行
+  （每轮 +1 至耗尽，Σ恒不超真实 busy），分到的行标 `inFlightEst`（wire additive，
+  客户端「在途≈」估读）。测试 +4（单会话吃满/双会话轮询/精确占位优先/网关未起
+  不改行），全量 node:test **756** 全绿。
+- **tok/s 语义改为「一段时间平均速率」（同日追加，纯客户端）**：GLM 流式 usage
+  在末 chunk 一次性落账，token 累计呈阶梯跳变——旧「两样本差分 ÷ 样本间隔」在
+  10s 窗内于「尖峰→归零」间振荡。改：① 速率分母锚定**观察时刻**（时间加权，
+  空闲段计入——`rate = Δcum ÷ (now − 基线 t)`，停采 key 速率随时间自然衰减不
+  冻结）；② 缺省统计窗口 **10s → 60s**（≥ 请求周期 2–3 倍，显示平滑），本地
+  已存设置含历史缺省 10 的一次性迁移到 60（显式改回 10 不再被迁移）；面板
+  「设置」仍可自由调 1–600s。测试 +1（时间加权衰减）+ 缺省断言更新，全量
+  node:test **757** 全绿。
+- **已知边界（诚实声明）**：多会话并发运行时归因是均摊近似（真实各会话占比
+  未知——网关侧无会话元数据）；精确归因需 dsh 核心 provider 层带会话头
+  （`identityOf` 的 `hdr:` 档现成），属上游正解。
+
+## 0.14.1（可视化「数据不动」双根因修复 + ghost 剔除 — 未提交未发版）
+
+> 2026-10-30 真机排查：面板能渲染但 tok/s / 累计 token 恒 0。三个根因两修一记录。
+
+- **usageInjection 缺省 off（配置根因）**：`gateway.ts` 的 `usageInjection` 缺省
+  `'off'`，挂载配置从未启用 ⇒ 流式请求不注入 `stream_options.include_usage` ⇒ GLM
+  不回 usage chunk。已实测 GLM coding 端点支持（末 chunk 附 usage，
+  `prompt_tokens_details.cached_tokens` 走 `openai-details` 档识别）。修：cordis.patch.yml
+  顶层加 `usageInjection: auto`（⚠️ **顶层键**，`parseConfig` 读 `raw['usageInjection']`，
+  放 `gateway:` 块内被静默忽略——首次修复即栽此坑）。
+- **proxy.ts SSE 收口丢 usage（接线根因，主凶）**：`upRes.on('end')` 构造
+  ForwardResultDetail 时 `canonical` 只由**非流式 JSON body** 分支赋值，
+  `usagePresent = canonical !== null` 对流式请求恒 false——`SseTap` 逐帧
+  mergeUsage(MAX) 合并出的 `tap.canonical`（`finish()` 已 flush 并挂 `detail.tap`）
+  从未被消费 ⇒ 真实流量（全部流式）usage 恒 absent ⇒ 身份台账 tokens 恒 0 ⇒
+  面板 tok/s / 累计 token / 图表黄线全零。修：SSE 收口取 `tap.canonical/tap.vendor`。
+- **ghost 会话剔除 wire（性能债）**：sessions 源把全部历史会话作 ghost 行发上 wire
+  （实测 641 行里 637 行 ghost，全量帧 256KB、每条 SSE 新连接连发两帧、delta 引擎
+  每秒全量 JSON 指纹），而客户端 v0.13.0 起一律不显示已结束会话。修：壳层
+  `sessions()` 只发非 ghost 行（children 统计仍用全量 records）。
+- **遗留（记录在案）**：会话行 `sess:<uuid>` 与身份键 `pfx:<hash>` 键空间不相交 ⇒
+  会话卡片级 token 仍为 0（数据在聚合 KPI 与身份档可见）。`identityOf` 已支持
+  `x-deepseek-harness-session-id`（hdr: 档），但 pi-ai provider 走 baseURL 直连网关
+  不带会话头——需上游在 provider 请求层带会话元数据，插件层无法干净修复。
+
+## 0.14.0（「网关未运行」假警修复 + 设置页大扩充：全可输入化 + 运行时调参 — 未提交未发版）
+
+> 未发布。两个真机痛点直击：① 面板「处理器」卡恒显「网关未运行」假警（网关明明在跑）；
+> ② 设置页选项太少、档位写死。wire 全部 additive。
+
+- **「网关未运行」假警根修（normalize 形状接线 bug）**：真机 `/scheduler/stats` 的
+  upstreams 嵌在 `scheduler.upstreams`（statsSnapshot 分组壳）且 `sem` 是**数字**
+  （`sem: 4`，快照层已摊平 `u.sem.current`）——v0.13.0 归一化只读顶层 `upstreams`
+  且只认 `sem: {current}` 对象 ⇒ upstreams 恒空 ⇒ `slotCap` 恒 0 ⇒ 面板「网关未运行
+  ——无核心可显示」假警（`/agentos/status` 的 `gatewayEnabled:true` 与面板显示打架，
+  用户困惑「我启动了啊」）。修：`normalizeSchedulerStats` 两级回退（顶层优先，缺席读
+  `scheduler.*`）+ `sem` 数字/对象双形状收；`/agentos/tasks` 的 totals自此带出真实
+  核数/队列/上游视图。测试补真机形状回归（嵌套 + 数字 sem）。
+- **设置页大扩充（lib/client.js）——「能输入的不要写死」**：
+  - 原 5 项全部**自由输入化**（clamp 收敛，非法回缺省）：tok/s 统计窗口 1–600s、
+    图表历史 30–3600s、核心列数 0(自动)–16。
+  - 新增本地自定义项（localStorage `dsh-plugin-agentos.settings.v1` 同键扩容）：
+    采样间隔 250–5000ms、控制面轮询 5–120s、界面缩放 80–150%、tok/s 小数位 0–2、
+    **强调色**（color picker，状态点/占用率/开关/tab 高亮/核心填充全跟随——CSS 变量
+    `--agtm-accent` 族注入面板根）、图表高度 60–300px、利用率面积/tok/s 折线/网格线
+    三组显隐、**概览 KPI 五卡逐卡显隐**、调度队列卡显隐、核心填充模式（按 tok/s 相对
+    峰值 / 忙即满格）、身份档折叠区默认展开（持久化）。
+  - **运行时调参组（新）**：面板直接热切网关——全局 RPM、队列截止模式 fixed/adaptive、
+    high 优预留槽开关、park 水位门 0.05–1、全局/单身份日限额（加权 token，0=不限）；
+    显式「应用」键 + Enter，回执行（最近动作行）+ 现值回显（读 `/agentos/status` 新
+    `runtime` 段）。语义与 HTTP `/scheduler/admin/config` 一致：运行时生效、不回写
+    profile 配置，重启回配置文件值。
+- **宿主配套（v0.14.0 桥）**：
+  - `StartedGateway.adminApply/adminSnapshot`（primary 态）：进程内直调 admin applier
+    注册表——挂载态缺省不配 `adminToken`，HTTP admin 401 不可用，面板调参走此桥免
+    HTTP 免 token（ADMIN_CONFIG 审计行 `via:'shell-bridge'`）。
+  - `scheduler.adminConfigSnapshot()` 加 `rpm` 现值（首个未覆盖桶 snapshot().rate×60）。
+  - tasks 动作面新增 `admin-set`（key=白名单键；预算两键壳层 `BudgetManager.setLimits`
+    直调，调度键经 `adminApply` 桥）；wire `TaskActionRequest` 加 `value?: unknown`。
+  - `/agentos/status` 新 `runtime` 段（additive）：rpm/queueDeadlineMode/
+    reserveSlotForHigh/queueFullRatio + budget 两限额现值。
+  - 客户端采样器/轮询定时器随设置重建（sampleMs/pollSec 独立 effect）；postAction/act
+    支持 value + 动作回执 note。
+
+## 0.13.0（可视化重设计批：CPU 核心矩阵 + tok/s 速率引擎 + 设置页 + identities 接线修复 — 未提交未发版）
+
+> 未发布。面板推倒重设计（Windows 任务管理器隐喻）；wire 全部 additive 不破坏旧客户端。
+> 回归 node:test **739** 全绿（0.12.0 WIP 基线 729 → +10）+ selfcheck 15 + smoke 29 + shellcheck 21。
+
+- **空白面板事故修复（2026-10-26 真机，headless 克隆 + 浏览器自动化定位）**：`mergeFrame`
+  的 `applyFull`/`applyDelta` 返回裸三字段新对象，把组件本地状态（tab/settings 等）剥掉——
+  SSE 全量帧到达（<1s）后 tab 变 undefined → 落进设置分支 → `settings.rateWindow` TypeError
+  → `slot entry crashed in 'sidebar.right.pane.tab'` → 面板空白（v0.12.0 埋雷：剥掉的
+  filter/showGhost 仅轻症；v0.13.0 的 tab 分支踩中）。修：① 帧合并 `Object.assign({}, data, …)`
+  保留非 wire 字段（回归测试锁死，全量/差量各一）；② 纵深防御——`tab`/`settings` 缺失一律回
+  缺省（renderSettings/sample/tabs/分支链全量替换）；③ 教训：组件冒烟 shim **每次渲染必须重置
+  hook 指针**，否则读错槽位漏报（本次冒烟首跑即栽在这）。
+
+- **面板三 tab 重设计（lib/client.js 推倒重写）**：
+  - **概览**：KPI 行（聚合 tok/s 大字 + 核心占用率% + 在途/排队/活跃会话）+ **处理器卡**
+    （核心矩阵——每核 = 网关并发信号量一个 slot，忙/闲填充 + 绑定会话 + 该会话 tok/s 填充位；
+    AIMD 降容/扩容徽章，扩容核虚线边）+ **利用率滚动图**（canvas 双轴：核心占用率面积 +
+    tok/s 折线，1s 采样，60/120/300s 窗口）+ **调度队列卡**（high/normal/batch 三队列深度）+
+    prefix/route 身份档折叠区（保留）。
+  - **会话**：活跃四态过滤 chips（运行中/就绪/挂起/阻塞）+ 卡片（增 per-会话 tok/s 实时速率 +
+    累计 token）；**已归档（ghost）会话一律不显示**——v0.13.0 用户拍板移除「已结束」开关与
+    chips，历史会话不进任何视图（`filterRows` ghost 无条件挡掉）。
+  - **设置**（新页面，localStorage 持久化 `dsh-plugin-agentos.settings.v1`）：
+    外观与采样（tok/s 统计窗口 5/10/30s、图表历史 60/120/300s、核心列数 自动/4/6/8、动画开关）
+    + 运行时开关（网关开关行 + 七子模块 chips，自头部/主视图移入）+ 处理器信息（配置并发/
+    AIMD 区间/上游数/网关模式/端口/版本——只读；改并发需改 profile 配置重启，无热切键）。
+- **tok/s 数据链（宿主→客户端）**：
+  - wire additive：`TaskRow.tokensTotal`（身份台账 input+output 运行时累计；缓存读写不计），
+    `totals.queues`（三队列合计）+ `totals.upstreams`（per-upstream busy/sem/queues 视图）。
+  - 客户端 `createRateEngine` 滑动窗口差分（平峰样本入环保时间前进、累计回退重立基线防负
+    贡献、5×窗口未见回收）+ `createHistory` 历史环 + `planCores` 核心分配（busy = slotUsed
+    真实口径——console job 不占 LLM slot；态权重序铺核）；速率/历史全客户端，宿主不做速率统计。
+  - `/agentos/status` additive 增 `gatewayConfig`（concurrency/minConcurrency/maxConcurrency/
+    mode/port/upstreams）——设置页处理器信息数据源。
+- **identities 接线 bug 修复（v0.7.0 重建以来）**：壳层此前把 `/scheduler/stats` 原样透传聚合层，
+  而端点顶层 `identities` 是台账快照 `{modes, top, tracked}` **不是** Record ⇒ per-row 在途/排队
+  恒 0（会话「就绪/运行中」流量信号失真）。新增 `src/taskmgr/normalize.ts` 归一化（top[] 摊平
+  Record + 带出 identityTokens；Record 旧形状兼容；缺字段/类型漂移全收敛不抛；台账保留键
+  modes/tracked 不当身份键）。
+- 测试：client 5 新用例（设置纯函数/速率引擎/历史环/核心规划/速率人读+旧 wire 防御）+
+  normalize 4 新用例 + taskmgr-core/route totals 形状更新（+identityTokens 用例）；版本三件套
+  0.13.0（gateway.ts VERSION 自 0.11.1 直升，补 0.12.0 未升的欠账）。
+
+## 0.12.0（WIP：可视化任务管理器 + 网关/子模块开关 + 可视化批·人类适用性 — 未提交未发版）
+
+> 未发布。含 2026-10-25 guide 数组契约启动事故修复（guide 单对象 → 数组，0.2.1-rc.3 实测
+> 契约；三注册口逐口 try/catch fail-open）。gateway.ts VERSION 三件套补升随批 A' 收口。
+
+- **可视化任务管理器修通**：两步注册 sidebar tab（类型定义 + keyed slot）+ guide 入场框 +
+  conversation.input.left chip 一键 openTab（0.7.0 版注册进 keyed slot 但 key 自造且从未注册
+  tab 类型定义 = 从不渲染）。
+- **网关开/关**：`StartedGateway.setEnabled` 原生开关 + 503 `GATEWAY_DISABLED` + admin 热切键
+  `gateway.enabled`；**子模块开关板**：`src/modules.ts` 七模块独立启停，持久化
+  `<logDir>/agentos-modules.json`，面板四动作 `gateway-on|off` / `module-on|off`。
+- **可视化批·人类适用性（2026-10-25）**：
+  - **数据面**：wire additive 加 `TaskRow.title/workspace`（seed 透传，prefix/route 恒 null）。
+    标题 = `session/title` 事件折叠（v4 header 无 title 字段——旧 `header.title` 恒缺失是
+    面板全是 `#id8` 的根因），壳层 `readTitleSnapshots` 批量取 + 60s TTL 缓存（含负缓存防
+    无题会话每 tick 重折）+ 单批 32 上限 + 只折活跃候选（live agent / record.live）+ 整体
+    fail-open；工作区 = `header.cwd`（fork 继承）。
+  - **状态细分**：客户端 `sessionState` 五态 阻塞(红灯)>运行中(在途>0/running)>就绪(排队>0
+    且在途=0)>挂起(live 空闲)>已结束(ghost)；**默认只看活跃**——历史归档会话不再淹没面板；
+    状态过滤 chips 单态细看 / 附显已结束；排序按态权重；prefix/route 档归底部折叠区。
+  - **卡片化渲染**：态 chip + 标题 + 阻塞徽章 / 工作区徽章(tooltip 全路径) + 短会话 id
+    (`#前8位`，标题之后) + 子代理数 / 在途·排队·slot条·内存条·最近token / 动作按钮；
+    替代 10 列窄栏表格；空态按过滤态给文案。
+  - 测试：client 4 新用例（五态映射/过滤/排序/人读纯函数）+ taskmgr-core 1 新用例
+    （title/workspace 透传）+ guide 契约断言修为数组形（0.11.1 单对象断言系 WIP 遗留）；
+    回归 node:test **729** 全绿 + selfcheck 15 + shellcheck 21 + smoke 29。
+
 ## 0.11.1（登记簿收官批：文档定版 ③⑤⑩⑫⑬⑮⑳㉑㉒ + 配置口接线 ⑰⑱⑲ — v0.10.0 审计 22 条全清）
 
 > 两线并行（文档批独占 DESIGN.md/docs/，代码批独占 src/tests/scripts/），主会话集成收口。

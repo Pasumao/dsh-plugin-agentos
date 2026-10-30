@@ -29,8 +29,8 @@
  * 零依赖：不 import 任何模块（连 node: 内置也不需要）。
  */
 
-/** 七频道注册表（§29.4-1 收拢面；扩频道 = 只增不改，消费者兼容）。 */
-export const BUS_CHANNELS = ['gateway', 'console', 'mem', 'budget', 'reconcile', 'sentinel', 'taskmgr'] as const;
+/** 八频道注册表（§29.4-1 收拢面；扩频道 = 只增不改，消费者兼容）。 */
+export const BUS_CHANNELS = ['gateway', 'console', 'mem', 'budget', 'reconcile', 'sentinel', 'taskmgr', 'control'] as const;
 
 /** 频道名类型。 */
 export type BusChannel = (typeof BUS_CHANNELS)[number];

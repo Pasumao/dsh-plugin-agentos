@@ -150,7 +150,11 @@ test('§10.2 GET TASKS_PATH：全量快照 JSON（stub 六源 → 行/红灯/tot
   assert.equal(snap.rows.length, 1);
   assert.equal(snap.rows[0].key, 'sess:a');
   assert.equal(snap.rows[0].inFlight, 2);
-  assert.deepEqual(snap.totals, { inFlight: 2, queued: 1, slotUsed: 2, slotCap: 8 });
+  assert.deepEqual(snap.totals, {
+    inFlight: 2, queued: 1, slotUsed: 2, slotCap: 8,
+    queues: { high: 0, normal: 1, batch: 0 }, // v0.13.0 additive
+    upstreams: [{ id: 'deepseek', busy: 2, sem: 8, queues: { high: 0, normal: 1, batch: 0 } }],
+  });
   assert.deepEqual(snap.reds.map((e) => e.key), ['sess:a']);
   assert.equal(snap.seq >= 1, true);
 });

@@ -537,18 +537,38 @@ test('热切非法值逐条 throw（rpm 非正数/非数值、queueDeadlineMode 
   } finally { s.dispose(); }
 });
 
-test('缺省构造：adminConfigSnapshot = {fixed,false,0.9}，statsSnapshot 顶层 identityDispatch 常驻空表', () => {
+test('缺省构造：adminConfigSnapshot = {fixed,false,0.9,rpm:null}，statsSnapshot 顶层 identityDispatch 常驻空表', () => {
   const ck = makeClock();
   const s = makeSched(ck, { concurrency: 1 });
   try {
     // §19（v0.9.0）：queueFullRatio 第三键进快照（缺省 0.9 = park 水位门缺省值）。
-    assert.deepEqual(s.adminConfigSnapshot(), { queueDeadlineMode: 'fixed', reserveSlotForHigh: false, queueFullRatio: 0.9 });
+    // v0.14.0：rpm 现值键（缺省无桶 → null；面板调参读面）。
+    assert.deepEqual(s.adminConfigSnapshot(), { queueDeadlineMode: 'fixed', reserveSlotForHigh: false, queueFullRatio: 0.9, rpm: null });
     const snap = s.statsSnapshot();
     assert.ok(snap.identityDispatch, 'identityDispatch 常驻（可选字段，空表形态）');
     assert.equal(snap.identityDispatch.total, 0);
     assert.equal(snap.identityDispatch.truncated, 0);
     assert.deepEqual(snap.identityDispatch.entries, {});
   } finally { s.dispose(); }
+});
+
+test('v0.14.0 adminConfigSnapshot.rpm 现值：有桶 = 配置 rpm；热调后 = 新值；per-upstream 覆盖全表 = null', () => {
+  const ck = makeClock();
+  // 构造即带 rpm（桶 rate = rpm/60，snapshot×60 还原）
+  const s = makeSched(ck, { concurrency: 1, rpm: 120 });
+  try {
+    assert.equal(s.adminConfigSnapshot().rpm, 120);
+    // 全局热调 240 → 现值跟手
+    const map = new Map();
+    s.registerAdminAppliers(map);
+    map.get('rpm')(240);
+    assert.equal(s.adminConfigSnapshot().rpm, 240);
+  } finally { s.dispose(); }
+  // per-upstream 显式覆盖（§14）：覆盖过的 upstream 桶不被全局 rpm 冲；全表覆盖 → 无全局桶可读
+  const s2 = makeSched(ck, { concurrency: 1, rpm: 120, perUpstreamRpm: { u1: { rpm: 30, rpmBurst: null } } });
+  try {
+    assert.equal(s2.adminConfigSnapshot().rpm, null);
+  } finally { s2.dispose(); }
 });
 
 // ---------- 22-26 reserveSlotForHigh（§18） ----------

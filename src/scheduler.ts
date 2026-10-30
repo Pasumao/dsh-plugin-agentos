@@ -493,6 +493,14 @@ export class LlmScheduler {
   private readonly semCaps = new Map<string, () => number | null>();
   /** 指纹回声窗口：fingerprint → 过期时间（QUEUE_TIMEOUT 记录；60s 窗，P1 决策）。 */
   private readonly echo = new Map<string, number>();
+  /**
+   * 请求级派发时刻（id → dispatchedAt）。P1 修复（v0.14.3）：serviceMs 采样原用
+   * unit.lastDispatchAt（每次 acquire 都刷新），并发>1 时记录的是「任意两次派发的
+   * 间隔」而非该请求真实服务时长 → meanServiceMs 失真 → 自适应 deadline/豁免估计
+   * 系统性偏差。现按请求 id 记真实派发时刻，release 时消费；无 id/漏记兜底旧行为。
+   * 容量保护：>2048 时逐出最旧（release 漏调的有界泄漏兜底）。
+   */
+  private readonly dispatchTs = new Map<string, number>();
   private readonly queuedSamples: number[] = []; // 最近 256 条排队耗时（stats 用）
   private readonly identityModeCounts: Record<string, number> = {};
   /**
@@ -632,6 +640,10 @@ export class LlmScheduler {
     this.identityModeCounts[mode] = (this.identityModeCounts[mode] ?? 0) + 1;
     this.applyEcho(item);
     item.deadline = unit.computeDeadline(item, this.opts.admissionTimeoutMs, this.defaultServiceMs);
+    // 注：曾尝试「park 重入队 deadline 基项按重入时刻重算」（v0.14.4 草案），实测
+    // 破坏 §5.2 语义——park 循环应被自适应 deadline 以 QUEUE_TIMEOUT 优雅收场
+    //（预算内杀），重置后反而熬到 T1 硬顶以 ADMISSION_TIMEOUT 真死（rt3-b/c
+    // 断言 + 60s 实跑佐证）。「重入消耗总准入预算」为 §19 刻意设计，已撤回。
     // 先挂 gate resolver 再入队——pump 可能在 push 的同一轮内放行（空载直通）。
     const gate = new Promise<void>((resolve, reject) => {
       item.resolveGate = resolve;
@@ -646,6 +658,7 @@ export class LlmScheduler {
     await gate;
     // resolve 只在 dispatched 路径发生；error/aborted 走 reject。
     unit.lastDispatchAt = this.now();
+    if (item.id !== undefined) this.noteDispatch(item.id, unit.lastDispatchAt);
     this.inFlight++;
     this.events.emit('admission', {
       id: req.id ?? '', upstream, action: 'admitted',
@@ -665,6 +678,10 @@ export class LlmScheduler {
   release(upstream: string, outcome: ReleaseOutcome = 'ok', meta?: ReleaseMeta): void {
     const unit = this.unitOf(upstream);
     if (!unit) return;
+    // P1 修复（v0.14.3）：优先取本请求的派发时刻（noteDispatch 记录）；漏记兜底
+    // unit.lastDispatchAt（旧行为）。无论 outcome 都即时清理，防泄漏。
+    const dispTs = meta?.id !== undefined ? this.dispatchTs.get(meta.id) : undefined;
+    if (meta?.id !== undefined) this.dispatchTs.delete(meta.id);
     unit.busy--;
     unit.completed++;
     this.inFlight--;
@@ -709,12 +726,14 @@ export class LlmScheduler {
       if (this.usageRecent.length > 32) this.usageRecent.pop();
     }
     switch (outcome) {
-      case 'ok':
-        unit.serviceMs.push(unit.lastDispatchAt !== null ? this.now() - unit.lastDispatchAt : 0);
+      case 'ok': {
+        const base = dispTs ?? unit.lastDispatchAt;
+        unit.serviceMs.push(base !== null ? this.now() - base : 0);
         if (unit.serviceMs.length > 32) unit.serviceMs.shift();
         unit.circuit.record('ok');
         unit.aimd.recordSuccess();
         break;
+      }
       case 'timeout-kill':
         unit.circuit.record('timeout-kill');
         unit.aimd.onTimeout();
@@ -1105,6 +1124,15 @@ export class LlmScheduler {
     if (exp !== undefined && exp > this.now()) item.prio = promote(item.prio);
   }
 
+  /** 请求级派发时刻登记（P1 修复 v0.14.3；>2048 逐出最旧，release 漏调兜底）。 */
+  private noteDispatch(id: string, ts: number): void {
+    if (this.dispatchTs.size > 2048) {
+      const oldest = this.dispatchTs.keys().next().value;
+      if (oldest !== undefined) this.dispatchTs.delete(oldest);
+    }
+    this.dispatchTs.set(id, ts);
+  }
+
   /**
    * 优雅停机：停收新请求；等在途归零或超时（§13.2，P1 默认 30s）。
    * 时钟刻意用真实 Date.now：drain 等的是真实在途结算（真时钟睡 100ms 轮询），
@@ -1246,9 +1274,19 @@ export class LlmScheduler {
     return { entries, total: size, truncated };
   }
 
-  /** 热切开关现值（selfcheck / 面板核对用；只读视图，不承载控制）。 */
-  adminConfigSnapshot(): { queueDeadlineMode: 'fixed' | 'adaptive'; reserveSlotForHigh: boolean; queueFullRatio: number } {
-    return { queueDeadlineMode: this.deadlineMode, reserveSlotForHigh: this.reserveHigh, queueFullRatio: this.queueFullRatio };
+  /** 热切开关现值（selfcheck / 面板核对用；只读视图，不承载控制）。
+   *  v0.14.0 加 rpm 现值：首个「有桶且未被 per-upstream 覆盖」的 unit 桶速率×60
+   *  （rpm 热调写的就是这批桶，§14 覆盖过的 upstream 不被全局值冲）；全被覆盖/
+   *  无桶 → null（面板显示「—」，热调仍可发，只是无现值可显）。 */
+  adminConfigSnapshot(): { queueDeadlineMode: 'fixed' | 'adaptive'; reserveSlotForHigh: boolean; queueFullRatio: number; rpm: number | null } {
+    let rpm: number | null = null;
+    for (const unit of this.units.values()) {
+      if (this.rpmOverridden.has(unit.id)) continue;
+      if (unit.bucket === undefined || unit.bucket === null) continue;
+      rpm = unit.bucket.snapshot().rate * 60;
+      break;
+    }
+    return { queueDeadlineMode: this.deadlineMode, reserveSlotForHigh: this.reserveHigh, queueFullRatio: this.queueFullRatio, rpm };
   }
 
   /**

@@ -357,6 +357,14 @@ export function forwardOnce(args: ForwardOnceArgs): Promise<ForwardResult> {
               }
             } catch { /* 旁路解析绝不影响转发 */ }
           }
+          // B4 流式旁路收口（2026-10-30 接线 bug 修复）：SSE 的 usage 由 SseTap 逐帧
+          // mergeUsage(MAX) 合并进 tap.canonical（finish() 已 flush+挂 detail.tap），
+          // 此前 detail 只看非流式 body 分支 ⇒ 流式请求 usagePresent 恒 false、
+          // 台账恒 usage_absent ⇒ 面板 tok/s / 累计 token 全零（可视化「数据不动」根因二）。
+          if (isSse) {
+            canonical = tap.canonical;
+            vendor = tap.vendor;
+          }
           const detail: ForwardResultDetail = {
             status,
             headers: head,

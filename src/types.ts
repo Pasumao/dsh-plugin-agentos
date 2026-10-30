@@ -240,7 +240,10 @@ export type ErrorCode =
   // §15-7 响应字节超限（高-1 专项批）：资源保护击杀，非中断——同请求重试必然
   // 再次超限（计费已发生），retryable=false；缓冲路径 502 错误帧，SSE 路径为
   // 已透出部分 + 流内中止帧（proxy.ts / DESIGN §5.2 注记）。
-  | 'KILLED_OVERSIZE';
+  | 'KILLED_OVERSIZE'
+  // v0.12.0 管理员开关：网关被面板/admin 关闭时拒收新调度（可逆——重新开启即
+  // 恢复；与 DRAIN 的区别 = 不停机不关端口，属运行态而非停机态）。
+  | 'GATEWAY_DISABLED';
 
 /** 机器可读码头：响应头 X-AgentOS-Error + 结构化 body */
 export interface ErrorFrame {
@@ -534,6 +537,28 @@ export interface StartedGateway {
    * 缺省（调用侧 `?.`）。热切值是运行时语义，不回写配置文件。
    */
   registerAdminApplier?(key: string, fn: (v: unknown) => void): void;
+  /**
+   * v0.12.0 管理员开关 seam：off = 拒收**新**调度请求（503 GATEWAY_DISABLED，
+   * 在途跑完为止；可逆，不关端口不停机）。primary 态实现；client 模式复用既有
+   * 网关时为 no-op（真开关在 primary 实例，调用侧按 mode 判别）。开关状态不回写
+   * 配置文件（运行时语义）；持久化由壳层 modules 开关板承担（agentos-modules.json）。
+   */
+  setEnabled?(v: boolean): void;
+  /** v0.12.0：管理员开关读面（true = 接收调度请求）。primary 之外的形态恒 true。 */
+  isEnabled?(): boolean;
+  /**
+   * v0.14.0 面板调参桥：进程内直调 /scheduler/admin/config 同款 applier 注册表
+   * （免 HTTP + 免 adminToken——挂载态缺省不配 token，HTTP admin 401 不可用，
+   * 面板设置页的运行时调参走此口）。entries = { key: value }；语义与 HTTP 路由
+   * 逐位一致：逐键 try/catch、单键拒绝不影响他键、落 ADMIN_CONFIG 审计行（via
+   * 'shell-bridge'）。仅 primary 态实现；client 模式缺省（调用侧 `?.`）。
+   */
+  adminApply?(entries: Record<string, unknown>): { applied: string[]; rejected: Record<string, string> };
+  /**
+   * v0.14.0 面板调参读面：热切键现值快照（scheduler.adminConfigSnapshot + rpm
+   * 现值 + enabled 旗标）。仅 primary 态实现；client 模式缺省（调用侧 `?.`）。
+   */
+  adminSnapshot?(): Record<string, unknown> | null;
 }
 
 // ---------- 预算准入闸门 seam（§29.4-2，v0.9.0 契约桩） ----------

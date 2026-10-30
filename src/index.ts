@@ -57,6 +57,9 @@ import { ShellLedger } from './console/ledger.js'
 import { RedLightBoard } from './taskmgr/redlight.js'
 import { TaskPublisher } from './taskmgr/publisher.js'
 import { createTasksRoutes } from './taskmgr/route.js'
+import { normalizeSchedulerStats } from './taskmgr/normalize.js'
+import { TokenAttributor } from './taskmgr/attribute.js'
+import type { AttributionSnapshot } from './taskmgr/attribute.js'
 import { TASKS_PATH, TASKS_STREAM_PATH, TASKS_ACTION_PATH } from './taskmgr/types.js'
 import type { TaskActionRequest, TaskActionResult, TaskSources, TaskSessionSeed, TaskConsoleSeed } from './taskmgr/types.js'
 import { Sentinel, checkInstanceCount } from './sentinel.js'
@@ -66,6 +69,8 @@ import { createConsoleTools } from './tools/console-tools.js'
 import { steerCompletion, createArchiveWiring } from './tools/lifecycle.js'
 import type { SteerPayload } from './tools/lifecycle.js'
 import type { RawToolDef } from './tools/types.js'
+import { MODULE_NAMES, isModuleName, loadModuleStates, saveModuleStates } from './modules.js'
+import type { ModuleName, ModulesStore } from './modules.js'
 
 export { defaultConfig, HEALTH_PATH, normalizeConfig, PLUGIN_ID, startGateway, VERSION } from './gateway.js'
 export type { AdmissionGate, AdmissionGateContext, AdmissionGateVerdict, GatewayConfig, StartedGateway } from './types.js'
@@ -184,6 +189,8 @@ interface AgentsService {
 /** dsh sessionQuery 消费面（§10.1 会话行；字段级防御）。 */
 interface SessionQueryService {
   listSessions(): Promise<Array<Record<string, unknown>>>
+  /** 批量标题折叠（v0.12.0 可视化批：面板人读标题；缺席 = 回退名，不报错）。 */
+  readTitleSnapshots?(sessionIds: readonly string[]): Promise<Array<Record<string, unknown>>>
 }
 
 /** 从杂形会话/agent 记录里抠会话 id（E13 前字段名防御）。 */
@@ -426,6 +433,29 @@ export function apply(ctx: HostContext, config: unknown): void {
     stderr(`budget config invalid, ignored — unlimited: ${budgetLimits.invalid.join(', ')}`)
   }
 
+  // ============ 0) 子模块开关板（v0.12.0：面板可视化开关的宿主状态机） ============
+  // 状态持久化 <logDir>/agentos-modules.json（logDir 未配置 = 纯内存，重启回全开）。
+  // 装载 fail-open：文件缺失/损坏/非法键 → 缺省全起 + 诊断字段（status 路由可见）。
+  // 各消费点直读 modEnabled（tick/工具/池/闸门/纪律段），gateway 项经启动态应用。
+  const modStore: ModulesStore = loadModuleStates(cfg.logDir !== undefined ? join(cfg.logDir, 'agentos-modules.json') : undefined)
+  if (modStore.invalid.length > 0) {
+    stderr(`modules state invalid keys ignored: ${modStore.invalid.join(', ')}`)
+  }
+  if (modStore.loaded) {
+    const off = MODULE_NAMES.filter((n) => !modStore.states[n])
+    if (off.length > 0) stderr(`modules disabled by persisted state: ${off.join(', ')}`)
+  }
+  const modEnabled = (n: ModuleName): boolean => modStore.states[n]
+  const setModuleState = (n: ModuleName, v: boolean): boolean => {
+    modStore.states[n] = v
+    return saveModuleStates(modStore)
+  }
+  /**
+   * 纪律段子开关出口（§9 块回填；此处先声明占位——动作面在 §7 定义但调用发生在
+   * apply 完成后，无 TDZ 问题）。undefined = 纪律段尚未挂载（systemPrompt 缺席）。
+   */
+  const disciplineFace: { switch?: (v: boolean) => { ok: boolean; note?: string } } = {}
+
   // ============ 1) 网关内核（v1 原样） ============
   let gw: StartedGateway | null = null
   const started: Promise<StartedGateway | null> = startGateway(cfg)
@@ -438,6 +468,18 @@ export function apply(ctx: HostContext, config: unknown): void {
       stderr(`gateway failed to start: ${String((e as Error)?.message ?? e)} — degraded (§12.4), see /agentos/status`)
       return null
     })
+
+  // v0.12.0：持久化的网关关态在启动后应用（面板关掉的网关跨重启保持关闭；
+  // 关 = 拒新调度 503 GATEWAY_DISABLED，面板可随时再开）。
+  void started.then((g) => {
+    if (g === null || modEnabled('gateway')) return
+    try {
+      g.setEnabled?.(false)
+      stderr('gateway starts disabled (persisted admin switch; panel/tasks action can re-enable)')
+    } catch (e: unknown) {
+      stderr(`gateway disable-on-boot failed: ${String((e as Error)?.message ?? e)} (§12.4 fail-open)`)
+    }
+  })
 
   // ============ 2) 数据内核（bus/budget/ledger——构造恒成功，桥接随网关） ============
   const bus = new AgentosBus()
@@ -492,7 +534,9 @@ export function apply(ctx: HostContext, config: unknown): void {
   // 超限 → 503 BUDGET_BLOCKED 契约帧 + Retry-After（宁停不超）；影子告警通道照旧
   // （near-limit 上升沿仍由上方 shadowBudgetCheck 在 telemetry 桥承担）。闸门本体
   // fail-open 与审计细节见 createBudgetAdmissionGate 头注。
-  const budgetAdmissionGate = createBudgetAdmissionGate({ budget, audit: shellAudit })
+  const budgetGateRaw = createBudgetAdmissionGate({ budget, audit: shellAudit })
+  // v0.12.0：budget 子模块开关直读（面板关掉 = 闸门直通，影子告警同关；重开即恢复）。
+  const budgetAdmissionGate: AdmissionGate = (gctx) => (modEnabled('budget') ? budgetGateRaw(gctx) : undefined)
   // enforce 开 on 才安装（缺省 off → setAdmissionGate 从未被调，闸门 seam 保持
   // 缺省直通）。网关降级（g=null）无对象可装，闸门随 §12.4 一并缺席；安装失败
   // 只落 stderr 不反噬宿主。`?.` 在 admissionGateIo 内防 client 模式（无此方法）。
@@ -527,6 +571,9 @@ export function apply(ctx: HostContext, config: unknown): void {
   // mem 池注册表（§9.4：按 cwd 惰性建池；两内核互不 import，此处桥接）
   const memPools = new Map<string, MemPool>()
   const memPoolFor = (cwd: string): MemPool | null => {
+    // v0.12.0：mem 子模块开关（面板关掉 = 不再建新池；既有池的归档 GC 照常）。
+    // 工具侧经 pool===null 自然落到 MEM_DISABLED 降级，console jobsDirOf 落 fallbackRoot。
+    if (!modEnabled('mem')) return null
     try {
       const key = cwd
       const found = memPools.get(key)
@@ -681,16 +728,22 @@ export function apply(ctx: HostContext, config: unknown): void {
   let offStop: unknown = null
   let offDisposed: unknown = null
   try {
-    offActivity = ctx.on('workspace/session-activity', (payload: unknown) => {
+    offActivity = ctx.on('workspace/session-activity', async (payload: unknown, next?: () => Promise<readonly unknown[]>) => {
+      // cordis waterfall 契约：监听器必须调用并 await next()，其返回值与 next()
+      // 的结果拼接成数组返回；不调 next 会否决整条链（含注册表兜底 []），本监听器
+      // 的返回值直接成为询问结果。旧实现漏调 next 且通常返回 undefined，令
+      // dsh-workspace 在 activity.length 处抛 TypeError，所有会话归档请求一律以
+      // gateway/internal 失败（GUI 端只 console.warn，表现为点归档毫无反应）。
+      const rest = (await next?.()) ?? []
       const sid = sessionOfPayload(payload)
-      if (sid === null) return undefined
+      if (sid === null) return rest
       const probe = archiveWiring.onSessionActivity(sid)
       if (probe.blocked) {
-        // F12：在途 job 请求归档方等待。返回形状（waterfall 决策契约）E13 真机核验；
-        // 上报本身无副作用，形状不符时归档照常进行（降级为可观测）。
-        return { kind: 'agentos-in-flight-jobs', items: probe.jobs }
+        // F12：在途 job 以标准 family 形状（数组元素 { kind, items }）前插上报，
+        // 非空数组令注册表以 workspace/session-active 拒绝归档（互锁真正生效）。
+        return [{ kind: 'agentos-in-flight-jobs', items: probe.jobs }, ...rest]
       }
-      return undefined
+      return rest
     })
     offStop = ctx.on('workspace/session-stop', (payload: unknown) => {
       const sid = sessionOfPayload(payload)
@@ -727,6 +780,8 @@ export function apply(ctx: HostContext, config: unknown): void {
         consoleHost: trackedConsoleHost,
         onNotify: onConsoleNotify,
         onSessionSeen,
+        // v0.12.0：console 子模块开关（面板关掉 = 工具结构化拒绝，重开即恢复）。
+        isEnabled: () => modEnabled('console'),
       })
       for (const def of consoleTools) { toolsSvc.register(def); registeredToolNames.push(def.name) }
     }
@@ -735,6 +790,65 @@ export function apply(ctx: HostContext, config: unknown): void {
   // ============ 7) 任务管理器（§10：六源 + tick + 三路由） ============
   const taskmgrOffs: Array<() => void> = []
   try {
+    // ---- 会话标题折叠缓存（v0.12.0 可视化批）：人读标题由 session/title 事件折叠 ----
+    // v4 header 无 title 字段（persistence catalog 实核），旧 `header.title` 恒缺失 →
+    // 面板全是 #id8。readTitleSnapshots 要读全量日志折叠，故：只折活跃候选（sessions()
+    // 内圈定）、命中缓存不重折（TTL 60s，含负缓存防「无标题会话」每 tick 重折）、
+    // 单次批量上限 TITLE_BATCH、整体 fail-open（缺 = 回退名，绝不炸聚合）。
+    const titleCache = new Map<string, { title: string | null; at: number }>()
+    const TITLE_TTL_MS = 60_000
+    const TITLE_BATCH = 32
+    let titleApiWarned = false
+    const fillTitles = async (rows: TaskSessionSeed[], candidates: ReadonlySet<string>): Promise<void> => {
+      const q = sessionQuerySvc()
+      if (!q || typeof q.readTitleSnapshots !== 'function') {
+        if (!titleApiWarned) {
+          titleApiWarned = true
+          stderr('session titles: sessionQuery.readTitleSnapshots unavailable — 面板标题回退 #短id（0.2.1-rc.3 应有该 API，见排障手册）')
+        }
+        return
+      }
+      const now = Date.now()
+      const missing: TaskSessionSeed[] = []
+      for (const row of rows) {
+        if (row.sessionId === undefined || !candidates.has(row.sessionId)) continue
+        const hit = titleCache.get(row.sessionId)
+        if (hit !== undefined && now - hit.at < TITLE_TTL_MS) {
+          if (hit.title !== null) row.title = hit.title
+          continue
+        }
+        missing.push(row)
+      }
+      if (missing.length === 0) return
+      const ids = missing.slice(0, TITLE_BATCH).map((r) => r.sessionId)
+      try {
+        const results = await q.readTitleSnapshots(ids)
+        const byId = new Map<string, string | null>()
+        for (const res of results) {
+          if (res === null || typeof res !== 'object' || res.status !== 'fulfilled') continue
+          const sid = typeof res.sessionId === 'string' ? res.sessionId : null
+          if (sid === null) continue
+          const value = res.value as Record<string, unknown> | undefined
+          const snap = value?.title as Record<string, unknown> | undefined
+          byId.set(sid, typeof snap?.title === 'string' && snap.title !== '' ? snap.title : null)
+        }
+        for (const row of missing) {
+          const cached: { title: string | null; at: number } = { title: byId.get(row.sessionId) ?? null, at: now }
+          titleCache.set(row.sessionId, cached)
+          if (cached.title !== null) row.title = cached.title
+        }
+      } catch (e: unknown) {
+        stderr(`session titles fold failed (fail-open, 回退 #短id): ${String((e as Error)?.message ?? e)}`)
+      }
+    }
+    // ---- v0.14.2 会话级 token 归因（插件层方案，根因三：identity 键 pfx: 与会话键
+    // sess: 不相交 ⇒ 会话 tokensTotal 恒 null ⇒ 会话卡/核心矩阵 tok/s 恒 0）。
+    // 每帧（aggregate 内 Promise.all 之后）观察一次：pfx 增量分摊给运行中会话
+    // （1 个 = 全额，N 个 = 均摊标共享；精确 sess: 台账在聚合层优先）。----
+    const tokenAttributor = new TokenAttributor()
+    let runningSessionIds: string[] = [] // sessions() 每帧刷新（status==='running'）
+    let lastStatsIdentityTokens: Record<string, number> | null = null // schedulerStats() 每帧缓存
+    let lastAttribution: AttributionSnapshot = { cumulative: {}, sharedSessionIds: new Set() }
     const sources: TaskSources = {
       async sessions(): Promise<TaskSessionSeed[]> {
         const rows: TaskSessionSeed[] = []
@@ -747,6 +861,15 @@ export function apply(ctx: HostContext, config: unknown): void {
             live.set(sid, a.status === 'running' ? 'running' : 'idle')
           }
         } catch { /* agents 不可用 → ghost 推导 */ }
+        // 标题折叠候选：live agent 的会话 + 桌面当前打开的会话（record.live）——
+        // 归档历史会话不折（readTitleSnapshots 要读全量日志，语料大时贵；它们默认
+        // 被面板「只看活跃」过滤隐藏，人读场景不需要）。
+        const titleCandidates = new Set<string>()
+        // 短 id：剥 `session-` 前缀再截 8 位（0.2.1-rc.3 实测 id 形如 `session-<uuid>`，
+        // 直接截前 8 位得 "#session-"，毫无分辨力——可视化批沙箱实测修）
+        const shortName = (sid: string): string => `#${sid.replace(/^session-/, '').slice(0, 8)}`
+        const cwdOf = (header: Record<string, unknown> | undefined): string | null =>
+          typeof header?.cwd === 'string' && header.cwd !== '' ? header.cwd : null
         try {
           const records = (await sessionQuerySvc()?.listSessions()) ?? []
           const childrenOf = new Map<string, number>()
@@ -766,9 +889,12 @@ export function apply(ctx: HostContext, config: unknown): void {
             const parent = typeof header?.parentSession === 'string' ? header.parentSession
               : typeof rec.parentSessionId === 'string' ? rec.parentSessionId : null
             const st = live.get(sid)
+            if (st !== undefined || rec.live === true) titleCandidates.add(sid)
             rows.push({
               sessionId: sid,
-              name: typeof header?.title === 'string' && header.title !== '' ? header.title : `#${sid.slice(0, 8)}`,
+              name: typeof header?.title === 'string' && header.title !== '' ? header.title : shortName(sid),
+              title: null,
+              workspace: cwdOf(header),
               status: st ?? 'ghost',
               parentSessionId: parent,
               children: childrenOf.get(sid) ?? 0,
@@ -778,14 +904,42 @@ export function apply(ctx: HostContext, config: unknown): void {
         } catch { /* sessionQuery 不可用 → 仅活 agent 行 */ }
         for (const [sid, status] of live) {
           if (!rows.some((r) => r.sessionId === sid)) {
-            rows.push({ sessionId: sid, name: `#${sid.slice(0, 8)}`, status, parentSessionId: null, children: 0, lastTokens: null })
+            titleCandidates.add(sid)
+            rows.push({ sessionId: sid, name: shortName(sid), title: null, workspace: null, status, parentSessionId: null, children: 0, lastTokens: null })
           }
         }
-        return rows
+        // v0.14.1（2026-10-30 ghost 剔除）：ghost（历史归档）会话**不进 wire**——
+        // 客户端 v0.13.0 起「已结束会话一律不显示」，ghost 行在 wire 上是纯开销：
+        // 641 行里 637 行 ghost，全量帧 256KB、每条 SSE 新连接连发两帧、delta 引擎
+        // 每秒对全量行做 JSON 指纹。会话存在性/children 统计仍用全量 records（上方
+        // childrenOf 不受影响），只是不再把 ghost 行发给客户端。
+        const activeRows = rows.filter((r) => r.status !== 'ghost')
+        await fillTitles(activeRows, titleCandidates)
+        runningSessionIds = activeRows
+          .filter((r) => r.status === 'running' && typeof r.sessionId === 'string')
+          .map((r) => r.sessionId as string)
+        return activeRows
       },
       async schedulerStats() {
         if (gw === null) return null
-        return (await fetchJson(gw.port, '/scheduler/stats', cfg.adminToken)) as never
+        // v0.13.0：归一化后再进聚合——原样透传是接线 bug（端点顶层 identities 是
+        // 台账快照 {modes,top,tracked} 不是 Record，per-row 在途/排队恒 0）；
+        // normalize 同时带出身份累计 token（identityTokens → tokensTotal → 客户端 tok/s）。
+        const raw = (await fetchJson(gw.port, '/scheduler/stats', cfg.adminToken)) as unknown
+        const seed = normalizeSchedulerStats(raw)
+        if (seed !== null) lastStatsIdentityTokens = seed.identityTokens ?? {}
+        return seed
+      },
+      attributedTokens() {
+        // 归因观察点：aggregate 在 Promise.all（sessions + schedulerStats）之后调本源，
+        // 此时 runningSessionIds / lastStatsIdentityTokens 均为本帧值。网关未起/无数据
+        // → 不观察（基线不动，恢复后首帧按首见处理，不产生虚假增量）。
+        if (lastStatsIdentityTokens === null) return lastAttribution ? { cumulative: { ...lastAttribution.cumulative }, sharedSessionIds: lastAttribution.sharedSessionIds } : null
+        lastAttribution = tokenAttributor.observe({
+          identityTokens: lastStatsIdentityTokens,
+          runningSessionIds,
+        })
+        return { cumulative: { ...lastAttribution.cumulative }, sharedSessionIds: lastAttribution.sharedSessionIds }
       },
       consoleJobs(): TaskConsoleSeed[] {
         const rows: TaskConsoleSeed[] = []
@@ -813,8 +967,92 @@ export function apply(ctx: HostContext, config: unknown): void {
       recentTokens() { return [] }, // E15 校准后接身份/usage 账本
     }
     const publisher = new TaskPublisher({ sources, reds: redBoard })
+    // v0.12.0 子模块开关板：控制面四动作（gateway-on/off、module-on/off）的执行体。
+    // 语义：改状态 → 落地运行时效果 → 持久化（fail-open）→ 审计 + 总线广播。
+    // 回执 ok:true + reason = 带提示的成功（如 disposer-unavailable / persist-failed）。
+    const applyModuleSwitch = (name: ModuleName, v: boolean): { ok: boolean; reason?: string } => {
+      let note: string | undefined
+      try {
+        if (name === 'gateway') {
+          const g = gw
+          if (g !== null && typeof g.setEnabled === 'function') {
+            g.setEnabled(v)
+            if (g.mode !== 'primary') note = 'gateway-not-primary (client mode: real switch lives in primary instance)'
+          } else {
+            note = 'gateway-absent-or-legacy (state persisted; applies next start)'
+          }
+        } else if (name === 'sentinel') {
+          if (sentinel !== null) { if (v) sentinel.start(); else sentinel.stop() }
+          else note = 'sentinel-not-mounted'
+        } else if (name === 'discipline') {
+          const r = disciplineFace.switch?.(v)
+          if (r === undefined) note = 'discipline-not-mounted'
+          else if (!r.ok) return { ok: false, ...(r.note !== undefined ? { reason: r.note } : {}) }
+          else if (r.note !== undefined) note = r.note
+        }
+        // taskmgr/console/mem/budget：消费点直读 modEnabled（tick/工具/池/闸门），无独立动作。
+      } catch (e: unknown) {
+        return { ok: false, reason: String((e as Error)?.message ?? e) }
+      }
+      const saved = setModuleState(name, v)
+      if (!saved) note = [note, 'persist-failed (in-memory only)'].filter(Boolean).join('; ')
+      try { shellAudit.write({ event: 'MODULE_TOGGLE', module: name, enabled: v }) } catch { /* 审计失败不阻断 */ }
+      bus.publish('control', 'module', { module: name, enabled: v })
+      stderr(`module ${name} -> ${v ? 'on' : 'off'}${note !== undefined ? ` (${note})` : ''}`)
+      return { ok: true, ...(note !== undefined ? { reason: note } : {}) }
+    }
     const taskActions = {
       async execute(req: TaskActionRequest): Promise<TaskActionResult> {
+        // ---- v0.12.0 控制面四动作（key = 'gateway' 或模块名）----
+        if (req.action === 'gateway-on' || req.action === 'gateway-off') {
+          return { ...applyModuleSwitch('gateway', req.action === 'gateway-on'), action: req.action, key: req.key }
+        }
+        if (req.action === 'module-on' || req.action === 'module-off') {
+          if (!isModuleName(req.key)) return { ok: false, action: req.action, key: req.key, reason: 'unknown-module' }
+          return { ...applyModuleSwitch(req.key, req.action === 'module-on'), action: req.action, key: req.key }
+        }
+        // ---- v0.14.0 运行时调参（admin-set；白名单 = HTTP /scheduler/admin/config 键面）----
+        // 预算两键走壳层自有 BudgetManager.setLimits（免 HTTP 免 token）；调度键经
+        // StartedGateway.adminApply 进程内直调 applier 注册表（HTTP admin 在缺省
+        // 不配 adminToken 时 401，面板调参由此桥承担）。值语义与 HTTP 热切一致：
+        // 运行时值不回写配置文件，重启回配置文件值。
+        if (req.action === 'admin-set') {
+          const key = req.key
+          const value = req.value
+          if (key === 'budget.dayLimitTokens' || key === 'budget.taskLimitTokens') {
+            if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
+              return { ok: false, action: req.action, key, reason: 'value must be a non-negative finite number' }
+            }
+            const n = Math.floor(value)
+            try {
+              // 0 = 不限（面板语义：清空/0 → null；n>0 → 日加权 token 限额）
+              if (key === 'budget.dayLimitTokens') budget.setLimits({ dayLimitTokens: n === 0 ? null : n })
+              else budget.setLimits({ taskLimitTokens: n === 0 ? null : n })
+              stderr(`admin-set ${key} -> ${n === 0 ? 'unlimited' : n} (shell BudgetManager)`)
+              return { ok: true, action: req.action, key }
+            } catch (e: unknown) {
+              return { ok: false, action: req.action, key, reason: String((e as Error)?.message ?? e) }
+            }
+          }
+          const SCHEDULER_KEYS = ['rpm', 'queueDeadlineMode', 'reserveSlotForHigh', 'queueFullRatio', 'gateway.enabled']
+          if (!SCHEDULER_KEYS.includes(key)) {
+            return { ok: false, action: req.action, key, reason: 'key-not-whitelisted' }
+          }
+          const g = gw
+          if (g === null || typeof g.adminApply !== 'function') {
+            return { ok: false, action: req.action, key, reason: 'gateway-absent-or-legacy (client mode / pre-0.14)' }
+          }
+          try {
+            const r = g.adminApply({ [key]: value })
+            if (r.rejected[key] !== undefined) {
+              return { ok: false, action: req.action, key, reason: r.rejected[key] }
+            }
+            stderr(`admin-set ${key} -> ${JSON.stringify(value) ?? 'null'} (gateway bridge)`)
+            return { ok: true, action: req.action, key }
+          } catch (e: unknown) {
+            return { ok: false, action: req.action, key, reason: String((e as Error)?.message ?? e) }
+          }
+        }
         if (req.action === 'kill-subagent') {
           const child = typeof req.childSessionId === 'string' && req.childSessionId !== ''
             ? req.childSessionId
@@ -856,11 +1094,12 @@ export function apply(ctx: HostContext, config: unknown): void {
       stderr(`taskmgr routes mounted: ${TASKS_PATH} ${TASKS_STREAM_PATH} ${TASKS_ACTION_PATH}`)
     }
     mountOnService('webServer', 'taskmgr route register', wsRegisterRoutes)
-    // 1s tick（无订阅者 5s 降频，§10.2）；unref 不阻停机
+    // 1s tick（无订阅者 5s 降频，§10.2）；v0.12.0：taskmgr 模块关 = tick 停（面板
+    // 路由仍在——控制面动作还要走它；重开模块后下一 tick 自动恢复刷新）。
     let tickCount = 0
     const tick = setInterval(() => {
       tickCount += 1
-      if (publisher.subscriberCount() > 0 || tickCount % 5 === 0) {
+      if (modEnabled('taskmgr') && (publisher.subscriberCount() > 0 || tickCount % 5 === 0)) {
         void publisher.refresh().catch(() => { /* 六源抖动吸收，下一 tick 重试 */ })
       }
     }, 1_000)
@@ -916,6 +1155,11 @@ export function apply(ctx: HostContext, config: unknown): void {
     })
     void started.then((g) => {
       if (g === null || sentinel === null) return
+      // v0.12.0：sentinel 子模块开关（持久化关态 = 不启动周期巡检；面板可再开）。
+      if (!modEnabled('sentinel')) {
+        stderr('sentinel not started (module disabled by persisted state)')
+        return
+      }
       void sentinel.checkOnce().catch(() => { /* 首轮失败留给周期 */ })
       sentinel.start()
     })
@@ -923,19 +1167,49 @@ export function apply(ctx: HostContext, config: unknown): void {
     stderr(`sentinel init failed: ${String((e as Error)?.message ?? e)} (§12.4 fail-open)`)
   }
 
-  // ============ 9) AGENTS 纪律段（§30-P3：enforce 才注入） ============
+  // ============ 9) AGENTS 纪律段（§30-P3：enforce 才注入；v0.12.0 可运行时开关） ============
   try {
     const section = buildDisciplineSection({
       mode: cfg.gateway.mode,
       upstreamNames: Object.keys(cfg.upstreams),
     })
+    // v0.12.0 纪律段运行时开关：保存服务引用与注销器——面板 module-off 即摘段、
+    // module-on 即重挂（section() 返回值非函数的宿主形态降级为「重启生效」，回执注明）。
+    let systemPromptSvc: SystemPromptService | null = null
+    let disciplineOff: (() => void) | null = null
+    const mountDiscipline = (): { ok: boolean; note?: string } => {
+      if (systemPromptSvc === null) return { ok: false, note: 'systemPrompt-service-absent' }
+      if (disciplineOff !== null) return { ok: true, note: 'already-mounted' }
+      if (section === null) return { ok: false, note: 'section-unavailable' }
+      const off = systemPromptSvc.section(section)
+      disciplineOff = typeof off === 'function' ? (off as () => void) : null
+      stderr(`discipline section injected (mode=${cfg.gateway.mode})`)
+      return disciplineOff === null ? { ok: true, note: 'disposer-unavailable (removal needs restart)' } : { ok: true }
+    }
+    const unmountDiscipline = (): { ok: boolean; note?: string } => {
+      if (disciplineOff === null) return { ok: false, note: 'disposer-unavailable (removal needs restart)' }
+      try { disciplineOff() } catch (e: unknown) {
+        disciplineOff = null
+        return { ok: false, note: `disposer-threw: ${String((e as Error)?.message ?? e)}` }
+      }
+      disciplineOff = null
+      stderr('discipline section removed (module-off)')
+      return { ok: true }
+    }
+    /** 面板动作面出口（module-on/off 的 discipline 分支用）。 */
+    const disciplineSwitch = (v: boolean): { ok: boolean; note?: string } => (v ? mountDiscipline() : unmountDiscipline())
     mountOnService('systemPrompt', 'discipline section', (svcInstance) => {
       const spSvc = svcInstance as SystemPromptService
-      if (section !== null && typeof spSvc.section === 'function') {
-        spSvc.section(section)
-        stderr(`discipline section injected (mode=${cfg.gateway.mode})`)
+      if (section === null || typeof spSvc.section !== 'function') {
+        stderr('systemPrompt service has no section — discipline not mounted')
+        return
       }
+      systemPromptSvc = spSvc
+      if (modEnabled('discipline')) mountDiscipline()
+      else stderr('discipline section skipped (module disabled by persisted state)')
     })
+    // 挂到动作面可达的壳层记录（applyModuleSwitch 闭包引用）。
+    disciplineFace.switch = disciplineSwitch
   } catch (e: unknown) {
     stderr(`discipline section failed: ${String((e as Error)?.message ?? e)} (§12.4 fail-open)`)
   }
@@ -953,7 +1227,7 @@ export function apply(ctx: HostContext, config: unknown): void {
         if (p.action === 'admitted') {
           try { ledger.commit(p.id, p.upstream) } catch { /* 对账面失败不阻断转发 */ }
           // 影子预算闸门（§29.4-2，只告警不拦截）：准入侧 check 上升沿告警
-          shadowBudgetCheck(p.identityKey)
+          if (modEnabled('budget')) shadowBudgetCheck(p.identityKey)
         }
         if ((p.action === 'timeout' || p.action === 'backpressure') && p.identityKey.startsWith('sess:')) {
           redBoard.mark(p.identityKey, p.action === 'backpressure' ? 'backpressure' : 'queue-timeout', typeof p.code === 'string' ? p.code : undefined)
@@ -967,7 +1241,7 @@ export function apply(ctx: HostContext, config: unknown): void {
         }
         try { ledger.deliver(p.id) } catch { /* 同上 */ }
         // 影子预算闸门（§29.4-2，只告警不拦截）：记账后 check，超限上升沿告警
-        shadowBudgetCheck(p.identityKey)
+        if (modEnabled('budget')) shadowBudgetCheck(p.identityKey)
       })
       offRest = [
         ev.on('status429', (p) => { bus.publish('gateway', 'status429', p as unknown) }),
@@ -1035,6 +1309,42 @@ export function apply(ctx: HostContext, config: unknown): void {
         version: VERSION,
         shellMode: g.mode,
         gateway: health,
+        // v0.12.0 面板控制面视图（additive 字段，旧消费方不受影响）：
+        // gatewayEnabled = 网关管理员开关现值；modules = 七模块启停态；
+        // modulesPath/persisted = 开关板持久化诊断。
+        gatewayEnabled: typeof g.isEnabled === 'function' ? g.isEnabled() : null,
+        // v0.13.0 面板设置页视图（additive）：处理器信息卡——配置并发（=核心数基准）、
+        // AIMD 区间（热身/降容边界）、upstream 数与网关模式；改并发需改 profile 配置
+        // 并重启（无热切键），面板只读展示。
+        gatewayConfig: {
+          concurrency: cfg.gateway.concurrency,
+          minConcurrency: cfg.gateway.minConcurrency,
+          maxConcurrency: cfg.gateway.maxConcurrency,
+          mode: cfg.gateway.mode,
+          port: cfg.port,
+          upstreams: Object.keys(cfg.upstreams).length,
+        },
+        modules: { ...modStore.states } as Record<ModuleName, boolean>,
+        modulesState: { path: modStore.path ?? null, loaded: modStore.loaded, invalid: modStore.invalid },
+        // v0.14.0 面板设置页「运行时调参」读面：热切键现值（调度键经 adminSnapshot
+        // ——client 模式/旧版缺缺席；预算两键直读壳层 BudgetManager 现值）。
+        // 客户端以「有键才显示现值」降级渲染，不炸面板。
+        runtime: (() => {
+          let limits: { dayLimitTokens: number | null; taskLimitTokens: number | null } = { dayLimitTokens: null, taskLimitTokens: null }
+          try { limits = budget.snapshot().limits } catch { /* 保持缺省（不限） */ }
+          const snap = g !== null && typeof g.adminSnapshot === 'function' ? g.adminSnapshot() : null
+          return {
+            ...(snap !== null ? {
+              rpm: typeof snap.rpm === 'number' ? snap.rpm : null,
+              queueDeadlineMode: typeof snap.queueDeadlineMode === 'string' ? snap.queueDeadlineMode : null,
+              reserveSlotForHigh: typeof snap.reserveSlotForHigh === 'boolean' ? snap.reserveSlotForHigh : null,
+              queueFullRatio: typeof snap.queueFullRatio === 'number' ? snap.queueFullRatio : null,
+              gatewayEnabledSnapshot: snap.enabled === true,
+            } : {}),
+            budgetDayLimitTokens: limits.dayLimitTokens,
+            budgetTaskLimitTokens: limits.taskLimitTokens,
+          }
+        })(),
         // E14 D1b（v0.11 中批⑪）：doctor 视图工具名回显（注册清单原样，重复
         // 本身就是 doctor 要抓的信号——不在这里去重）。
         doctor: { toolNames: [...registeredToolNames] },
@@ -1046,7 +1356,7 @@ export function apply(ctx: HostContext, config: unknown): void {
           console: { mounted: consoleHost !== null, activeJobs: consoleJobIndex.size },
           // auth：taskmgr 鉴权是否启用（配置显式 adminToken 才启用；生成态网关
           // token 不回灌 taskmgr——E14 D2 据此判 SKIP 而非 FAIL，e-gates.md §D2）。
-          taskmgr: { mounted: taskmgrOffs.length > 0, auth: typeof cfg.adminToken === 'string' && cfg.adminToken !== '', reds: redBoard.list().length },
+          taskmgr: { mounted: taskmgrOffs.length > 0, auth: typeof cfg.adminToken === 'string' && cfg.adminToken !== '', reds: redBoard.list().length, refreshPaused: !modEnabled('taskmgr') },
           sentinel: { mounted: sentinel !== null, active: sentinel?.activeItems() ?? [], alerts: sentinelAlerts.length },
           discipline: cfg.gateway.mode,
         },

@@ -163,6 +163,38 @@ test('§10.2 session 档行：种子逐行成行、key=sess:<id>、按 name 排�
   assert.equal(snap.rows[2].live, false); // ghost = 已结束未归档
 });
 
+test('§10.2 可视化批：seed title/workspace 透传行（缺省 null、prefix/route 恒 null）', async () => {
+  const sources = stubSources({
+    sessions: async () => [
+      seed('a', 'alpha', { title: '修登录 bug', workspace: 'WORKSPACE\\plugins' }),
+      seed('b', 'bravo', {}), // 无 title/workspace 字段 → null
+    ],
+  });
+  const snap = await aggregateSnapshot(sources, [], { seq: 1 });
+  const a = snap.rows.find((r) => r.sessionId === 'a');
+  const b = snap.rows.find((r) => r.sessionId === 'b');
+  assert.equal(a.title, '修登录 bug');
+  assert.equal(a.workspace, 'WORKSPACE\\plugins');
+  assert.equal(b.title, null);
+  assert.equal(b.workspace, null);
+  // 空串同 null（防御：不往 wire 喂空串）
+  const snap2 = await aggregateSnapshot(stubSources({
+    sessions: async () => [seed('c', 'charlie', { title: '', workspace: '' })],
+  }), [], { seq: 2 });
+  assert.equal(snap2.rows[0].title, null);
+  assert.equal(snap2.rows[0].workspace, null);
+  // prefix/route 档行不携带人读字段（无会话语义）
+  const snap3 = await aggregateSnapshot(stubSources({
+    schedulerStats: async () => ({
+      upstreams: { up1: { busy: 0, sem: { current: 2 }, queues: { high: 0, normal: 0, batch: 0 } } },
+      identities: { 'pfx:code-review': { inFlight: 1, queued: 0 } },
+    }),
+  }), [], { seq: 3 });
+  const pfx = snap3.rows.find((r) => r.identityClass === 'prefix');
+  assert.equal(pfx.title, null);
+  assert.equal(pfx.workspace, null);
+});
+
 test('§10.2/F5 prefix/route 档行：identities 键生成、排 session 档后（prefix 再 route）', async () => {
   const sources = stubSources({
     sessions: async () => [seed('a', 'alpha')],
@@ -218,13 +250,54 @@ test('§10.1 slot/totals：Σbusy/Σsem；identities 缺席时 totals 按 busy/q
   }), [], { seq: 1 });
   const row = withIds.rows[0];
   assert.deepEqual(row.slot, { used: 4, cap: 16 }); // 每行 slot 条 = 池级合计
-  assert.deepEqual(withIds.totals, { inFlight: 2, queued: 1, slotUsed: 4, slotCap: 16 }); // identities 在 → 按行合计
+  // identities 在 → 在途/排队按行合计；v0.13.0 totals 附三队列合计 + per-upstream 视图
+  assert.deepEqual(withIds.totals, {
+    inFlight: 2, queued: 1, slotUsed: 4, slotCap: 16,
+    queues: { high: 1, normal: 2, batch: 4 },
+    upstreams: [
+      { id: 'a', busy: 3, sem: 10, queues: { high: 1, normal: 2, batch: 0 } },
+      { id: 'b', busy: 1, sem: 6, queues: { high: 0, normal: 0, batch: 4 } },
+    ],
+  });
 
   const noIds = await aggregateSnapshot(stubSources({
     sessions: async () => [seed('x', 'x')],
     schedulerStats: async () => stats, // 无 identities：旧形状兜底
   }), [], { seq: 1 });
-  assert.deepEqual(noIds.totals, { inFlight: 4, queued: 7, slotUsed: 4, slotCap: 16 }); // busy/queues 合计
+  assert.deepEqual(noIds.totals, {
+    inFlight: 4, queued: 7, slotUsed: 4, slotCap: 16, // busy/queues 合计
+    queues: { high: 1, normal: 2, batch: 4 },
+    upstreams: [
+      { id: 'a', busy: 3, sem: 10, queues: { high: 1, normal: 2, batch: 0 } },
+      { id: 'b', busy: 1, sem: 6, queues: { high: 0, normal: 0, batch: 4 } },
+    ],
+  });
+});
+
+test('§10.1 v0.13.0 identityTokens：身份累计 token → 行 tokensTotal（input+output）', async () => {
+  const snap = await aggregateSnapshot(stubSources({
+    sessions: async () => [seed('a', 'alpha'), seed('b', 'bravo')],
+    schedulerStats: async () => ({
+      upstreams: { u: { busy: 0, sem: { current: 2 }, queues: { high: 0, normal: 0, batch: 0 } } },
+      identities: { 'sess:a': { inFlight: 1, queued: 0 }, 'pfx:c': { inFlight: 0, queued: 0 } },
+      identityTokens: { 'sess:a': 1234, 'pfx:c': 42, 'sess:bad': -1 },
+    }),
+  }), [], { seq: 1 });
+  const byKey = new Map(snap.rows.map((r) => [r.key, r]));
+  assert.equal(byKey.get('sess:a').tokensTotal, 1234);
+  assert.equal(byKey.get('sess:b').tokensTotal, null); // 无台账段 → null
+  const pfx = snap.rows.find((r) => r.key === 'pfx:c');
+  assert.equal(pfx.tokensTotal, 42); // prefix/route 档同样带累计
+  // 负数防御：不进映射 → null
+  assert.equal(byKey.get('sess:bad'), undefined); // 无此行
+  // 无 identityTokens 段（旧网关）→ 全 null
+  const legacy = await aggregateSnapshot(stubSources({
+    sessions: async () => [seed('a', 'alpha')],
+    schedulerStats: async () => ({
+      upstreams: { u: { busy: 0, sem: { current: 1 }, queues: { high: 0, normal: 0, batch: 0 } } },
+    }),
+  }), [], { seq: 1 });
+  assert.equal(legacy.rows[0].tokensTotal, null);
 });
 
 test('§10.1 console job 并入会话行 inFlight（本地资源不占 slot 条）；未知会话跳过', async () => {
@@ -306,7 +379,10 @@ test('§10.1 网关未起（schedulerStats null）：行照常、totals 全零�
   }), [], { seq: 7 });
   assert.equal(snap.rows.length, 1);
   assert.equal(snap.rows[0].inFlight, 1); // console 可见性仍在
-  assert.deepEqual(snap.totals, { inFlight: 0, queued: 0, slotUsed: 0, slotCap: 0 });
+  assert.deepEqual(snap.totals, {
+    inFlight: 0, queued: 0, slotUsed: 0, slotCap: 0,
+    queues: { high: 0, normal: 0, batch: 0 }, upstreams: [],
+  });
   assert.equal(snap.seq, 7);
   assert.equal(typeof snap.ts, 'number');
 });
@@ -516,5 +592,8 @@ test('§10.1 source 抛错兜底：sessions/schedulerStats reject 不炸 refresh
   const frame = await publisher.refresh();
   assert.equal(frame.full, true); // 空行全量帧——降级可见，不炸循环
   assert.deepEqual(frame.rows, []);
-  assert.deepEqual(frame.totals, { inFlight: 0, queued: 0, slotUsed: 0, slotCap: 0 });
+  assert.deepEqual(frame.totals, {
+    inFlight: 0, queued: 0, slotUsed: 0, slotCap: 0,
+    queues: { high: 0, normal: 0, batch: 0 }, upstreams: [],
+  });
 });

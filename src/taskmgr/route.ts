@@ -62,8 +62,12 @@ export interface TasksRoutes {
   dispose(): void;
 }
 
-/** 合法动作集（wire 冻结）。 */
-const KNOWN_ACTIONS: readonly TaskAction[] = ['interrupt', 'pause-admission', 'kill-subagent'];
+/** 合法动作集（wire 冻结；v0.12.0 起含控制面四动作；v0.14.0 起 admin-set）。 */
+const KNOWN_ACTIONS: readonly TaskAction[] = [
+  'interrupt', 'pause-admission', 'kill-subagent',
+  'gateway-on', 'gateway-off', 'module-on', 'module-off',
+  'admin-set',
+];
 
 /** 动作请求体上限（防误用；合法请求远小于此）。 */
 const MAX_BODY_BYTES = 64 * 1024;
@@ -269,6 +273,11 @@ export function createTasksRoutes(
     const request: TaskActionRequest = { action: action as TaskAction, key };
     if (typeof shape.childSessionId === 'string' && shape.childSessionId.length > 0) {
       request.childSessionId = shape.childSessionId;
+    }
+    // v0.14.0：admin-set 的 value 透传（undefined 键不落——exactOptionalPropertyTypes；
+    // 值合法性由壳层执行体按键校验，route 层不预判类型）。
+    if (action === 'admin-set' && 'value' in shape && shape.value !== undefined) {
+      request.value = shape.value;
     }
     try {
       const result = await actions.execute(request);

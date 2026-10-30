@@ -110,15 +110,18 @@ test('README ModuleLoader 注册：恰一次 load、id 正确、factory 函数',
   assert.equal(typeof def.factory, 'function');
 });
 
-test('README factory 返回 exports：apply 函数 + inject=[slots] + __internals', () => {
+test('README factory 返回 exports：apply 函数 + inject 三服务 + __internals', () => {
   assert.equal(typeof mod.apply, 'function');
-  assert.deepEqual(mod.inject, ['slots']);
+  assert.deepEqual(mod.inject, ['slots', 'sidebarRightTabs', 'sidebarRight']);
   assert.ok(internals);
   assert.equal(typeof internals.mergeFrame, 'function');
   assert.equal(typeof internals.rowActions, 'function');
   assert.equal(typeof internals.postAction, 'function');
+  assert.equal(typeof internals.fetchSys, 'function');
   assert.equal(typeof internals.createStream, 'function');
   assert.equal(typeof internals.TaskManagerPanel, 'function');
+  assert.equal(typeof internals.AgentosChip, 'function');
+  assert.equal(typeof internals.tabDefinition, 'object');
 });
 
 test('README require 白名单：factory 只 require react', () => {
@@ -137,23 +140,75 @@ test('§12 apply 防御式：ctx 缺 slots 服务 → 不抛不挂', () => {
   assert.doesNotThrow(() => mod.apply({ slots: { inject: () => {} } })); // 缺 register 同样不挂
 });
 
-test('§10.2 keyed slot：SLOT_KEY 正确；条目 key/priority 唯一值锁死', () => {
+test('§10.2 keyed slot：正文按 tab 类型定义 id 分发（v0.12.0 挂点修正）', () => {
   const { ctx, state } = fakeCtx();
   mod.apply(ctx);
-  assert.equal(state.effects.length, 1);
+  assert.equal(state.effects.length, 1); // 仅正文挂点（tab 类型/chip 需各自服务）
   state.effects[0].fn(); // effect 执行 → 触发 slots.inject
   assert.equal(state.injects.length, 1);
   assert.equal(state.injects[0].slotKey, 'sidebar.right.pane.tab');
   state.injects[0].factory(); // owner 生命周期内 → register
   assert.equal(state.registers.length, 1);
   const { descriptor, component } = state.registers[0];
-  assert.equal(descriptor.name, 'agentos-taskmgr');
-  assert.equal(descriptor.key, 'agentos-taskmgr');
-  assert.equal(descriptor.priority, 424242); // 唯一值：撞 key/priority = 整槽白屏
+  // 契约（sidebar-right.md）：正文按「tab 类型定义的 id」keyed——旧版自造 key
+  // 'agentos-taskmgr' 无 tab 分发即永不渲染（E15 真机复盘根因），在此锁死正确形状。
+  assert.equal(descriptor.name, 'sidebar.right.pane.tab');
+  assert.equal(descriptor.key, 'dsh-plugin-agentos');
+  assert.equal(descriptor.priority, undefined); // keyed slot 无 priority 概念
   assert.equal(typeof component, 'function');
-  assert.equal(internals.constants.ENTRY_KEY, 'agentos-taskmgr');
-  assert.equal(internals.constants.ENTRY_PRIORITY, 424242);
+  assert.equal(internals.constants.TAB_DEF_ID, 'dsh-plugin-agentos');
   assert.equal(internals.constants.SLOT_KEY, 'sidebar.right.pane.tab');
+});
+
+test('v0.12.0 tab 类型定义：id/kind/title/guide 入场框（sidebarRightTabs 在场才挂）', () => {
+  const tabCalls = [];
+  const { ctx, state } = fakeCtx();
+  ctx.sidebarRightTabs = { register: (def) => tabCalls.push(def) };
+  mod.apply(ctx);
+  assert.equal(state.effects.length, 2); // tab 类型（先注册）+ 正文
+  state.effects[0].fn(); // tab 类型定义注册
+  assert.equal(tabCalls.length, 1);
+  const def = tabCalls[0];
+  assert.equal(def.id, 'dsh-plugin-agentos');
+  assert.equal(def.kind, 'agentos');
+  assert.equal(typeof def.title, 'function');
+  // guide 是数组（dsh 0.2.1-rc.3 实测契约：register 取 `guide ?? []` 逐项查
+  // entry.id——传单对象 TypeError 炸客户端 entry → web boot 门禁拒绝启动，10-25 事故）
+  assert.ok(Array.isArray(def.guide) && def.guide.length === 1 &&
+    typeof def.guide[0].order === 'number' && typeof def.guide[0].id === 'string',
+    'guide 入场框是数组且每项带 id/order（0.2.1-rc.3 契约）');
+  assert.equal(typeof internals.tabDefinition.guide[0].title, 'function');
+  state.effects[1].fn(); // 正文挂点照常
+  assert.equal(state.injects.length, 1);
+  // 缺 sidebarRightTabs：不挂定义、不炸
+  const plain = fakeCtx();
+  assert.doesNotThrow(() => mod.apply(plain.ctx));
+  assert.equal(plain.state.effects.length, 1);
+  plain.state.effects[0].fn();
+  assert.equal(plain.state.injects.length, 1);
+});
+
+test('v0.12.0 composer chip：conversation.input.left 挂载 + 点击 openTab(kind)', () => {
+  const opened = [];
+  const { ctx, state } = fakeCtx();
+  ctx.sidebarRight = { openTab: (kind) => opened.push(kind) };
+  mod.apply(ctx);
+  assert.equal(state.effects.length, 2); // 正文 + chip（tab 类型未挂：无 sidebarRightTabs）
+  for (const e of state.effects) e.fn(); // 触发两个挂点
+  const injects = state.injects;
+  assert.equal(injects.length, 2);
+  assert.deepEqual(injects.map((i) => i.slotKey).sort(), ['conversation.input.left', 'sidebar.right.pane.tab']);
+  const chipInject = injects.find((i) => i.slotKey === 'conversation.input.left');
+  chipInject.factory();
+  const chipReg = state.registers.find((r) => r.descriptor.name === 'conversation.input.left');
+  assert.ok(chipReg, 'chip 经两步挂载注册');
+  assert.equal(chipReg.descriptor.id, 'agentos-toggle');
+  // 渲染 chip 组件 → 点击 → openTab('agentos')（渲染需 React 假件）
+  internals.config.token = '';
+  const el = chipReg.component();
+  assert.ok(el && el.$$fake, 'chip 返回 React 元素');
+  el.props.onClick();
+  assert.deepEqual(opened, ['agentos']);
 });
 
 test('README 无 effect 服务时直接 inject 兜底（防御式不依赖 ctx.effect）', () => {
@@ -180,19 +235,34 @@ test('§10.2 apply 注入 token（动作 Bearer 从注入 opts）', () => {
 
 // ================= wire 帧合并 =================
 
-test('§10.2 mergeFrame 全量帧：整体替换 rows/reds/totals', () => {
-  const prev = { rows: [row('sess:old', 'session')], reds: [{ key: 'sess:old', reason: 'backpressure', t: 1, until: 2 }], totals: { inFlight: 9 } };
+test('§10.2 mergeFrame 全量帧：wire 三字段整体替换；**非 wire 字段保留**（2026-10-26 空白面板事故）', () => {
+  const prev = {
+    rows: [row('sess:old', 'session')], reds: [{ key: 'sess:old', reason: 'backpressure', t: 1, until: 2 }], totals: { inFlight: 9 },
+    // 组件本地字段（事故根因：applyFull 曾返回裸三字段新对象，全量帧一到
+    // tab 变 undefined → 落进设置分支 → settings.rateWindow TypeError → 面板空白）
+    tab: 'overview', settings: { rateWindow: 10, chartWindow: 120, animations: true, coreColumns: 0 },
+    connected: true, rates: { 'sess:a': 5 }, tick: 3,
+  };
   const frame = { seq: 2, ts: 2, full: true, rows: [row('sess:a', 'session')], reds: [], totals: { inFlight: 1, queued: 0, slotUsed: 0, slotCap: 4 } };
   const next = internals.mergeFrame(prev, frame);
   assert.deepEqual(next.rows.map((r) => r.key), ['sess:a']); // 旧行被换掉
   assert.deepEqual(next.reds, []);
   assert.equal(next.totals.slotCap, 4);
+  // 本地字段原样保留（回归锁死）
+  assert.equal(next.tab, 'overview');
+  assert.equal(next.settings.rateWindow, 10);
+  assert.equal(next.connected, true);
+  assert.deepEqual(next.rates, { 'sess:a': 5 });
+  assert.equal(next.tick, 3);
+  // 原 prev 不被改写（纯函数）
+  assert.equal(prev.rows[0].key, 'sess:old');
+  assert.equal(prev.tab, 'overview');
 });
 
-test('§10.2 mergeFrame 差量帧：upsert 就位替换/新增追加/remove 删除；空数组不炸', () => {
+test('§10.2 mergeFrame 差量帧：upsert 就位替换/新增追加/remove 删除；空数组不炸；本地字段保留', () => {
   const a = row('sess:a', 'session', { name: 'alpha' });
   const b = row('sess:b', 'session');
-  const prev = { rows: [a, b], reds: [], totals: { inFlight: 0 } };
+  const prev = { rows: [a, b], reds: [], totals: { inFlight: 0 }, tab: 'sessions', settings: { rateWindow: 5 } };
   const frame = {
     seq: 3, ts: 3, full: false,
     upsert: [row('sess:a', 'session', { name: 'alpha-v2', inFlight: 2 }), row('pfx:c', 'prefix')],
@@ -205,6 +275,8 @@ test('§10.2 mergeFrame 差量帧：upsert 就位替换/新增追加/remove 删�
   assert.equal(next.rows[0].name, 'alpha-v2');
   assert.equal(next.rows[0].inFlight, 2);
   assert.equal(next.totals.inFlight, 2);
+  assert.equal(next.tab, 'sessions'); // 差量帧同样保留本地字段
+  assert.equal(next.settings.rateWindow, 5);
 });
 
 test('§29.4-18 mergeFrame 红灯：reds 并入、redsClear 按行键撤灯', () => {
@@ -246,6 +318,272 @@ test('§29.4-18 joinReds：红灯按行键 join 进 row（同行多条取最近 
   assert.equal(joined[1].redDetail.detail, '×2');
   assert.equal(joined[2].redDetail, undefined); // prefix 行无灯
   assert.equal(internals.joinReds(rows, null)[0].redDetail, undefined); // 无灯容错
+});
+
+// ================= 可视化批：会话态细分 / 过滤 / 排序 / 卡片信息 =================
+
+test('可视化批 sessionState：wire 状态+流量+红灯 → 人读五态（优先级定序）', () => {
+  const { sessionState } = internals;
+  // 运行中：agent running / 在途>0
+  assert.equal(sessionState(row('sess:a', 'session', { status: 'running' })), 'running');
+  assert.equal(sessionState(row('sess:b', 'session', { status: 'idle', inFlight: 2 })), 'running');
+  // 就绪：排队>0 且在途=0（等 slot）
+  assert.equal(sessionState(row('sess:c', 'session', { status: 'idle', queued: 3 })), 'ready');
+  // 挂起：live agent 空闲（开着没出活）
+  assert.equal(sessionState(row('sess:d', 'session', { status: 'idle' })), 'suspended');
+  // 已结束：ghost（历史归档）
+  assert.equal(sessionState(row('sess:e', 'session', { status: 'ghost' })), 'ghost');
+  // 阻塞：红灯在场最高优先——即使运行中也按阻塞示警
+  const blocked = row('sess:f', 'session', { status: 'running', inFlight: 1 });
+  blocked.redDetail = { key: 'sess:f', reason: 'backpressure', t: 1, until: 2 };
+  assert.equal(sessionState(blocked), 'blocked');
+  // 防御：非对象行归已结束（不炸渲染）
+  assert.equal(sessionState(null), 'ghost');
+  assert.equal(sessionState(undefined), 'ghost');
+});
+
+test('v0.13.0 filterRows：ghost 一律挡掉（归档会话不进任何视图），单态过滤照常', () => {
+  const { filterRows } = internals;
+  const rows = [
+    row('sess:r', 'session', { name: 'run', status: 'running' }),
+    row('sess:s', 'session', { name: 'susp', status: 'idle' }),
+    row('sess:g', 'session', { name: 'gone', status: 'ghost' }),
+    row('sess:q', 'session', { name: 'queued', status: 'idle', queued: 1 }),
+    row('pfx:p', 'prefix'),
+  ];
+  // 默认（filter=null）：活跃四态；ghost **无条件**隐藏（v0.13.0 用户拍板：
+  // 去掉「已结束」开关——归档会话不再出现在任何视图）；prefix 由 splitRows 负责
+  assert.deepEqual(filterRows(rows, null).map((r) => r.name), ['run', 'susp', 'queued']);
+  // 单态过滤：只看就绪
+  assert.deepEqual(filterRows(rows, 'ready').map((r) => r.name), ['queued']);
+  // ghost 不是可选态：filter='ghost' 恒空（chips 也不再提供该键）
+  assert.deepEqual(filterRows(rows, 'ghost'), []);
+  // 容错：null/undefined 行集
+  assert.deepEqual(filterRows(null, null), []);
+});
+
+test('v0.14.0 设置纯函数：缺省/归一化/读写（自由数字 clamp、非法值回缺省、未知键丢弃）', () => {
+  const { defaultSettings, normalizeSettings, loadSettings, saveSettings, constants } = internals;
+  // v0.14.0 扩充缺省面（自由数字 + 图表/KPI/强调色/缩放等新组）
+  assert.deepEqual(defaultSettings(), {
+    tab: 'overview',
+    rateWindow: 60, chartWindow: 120, sampleMs: 1000, pollSec: 10, // v0.14.2：10→60（平均速率语义）
+    animations: true, coreColumns: 0, accent: '', zoom: 100, decimals: 1,
+    chartHeight: 110, chartUtil: true, chartTok: true, chartGrid: true,
+    kpi: { rate: true, util: true, inflight: true, queued: true, sessions: true },
+    showQueues: true, coreFill: 'rate', identOpen: false,
+  });
+  assert.equal(constants.SETTINGS_KEY, 'dsh-plugin-agentos.settings.v1');
+  // 非法值逐键回缺省（原枚举档位值现在走 clamp：7 在 1–600 内合法收 7）
+  assert.deepEqual(
+    normalizeSettings({ tab: 'bogus', animations: 'yes', accent: 'red', junk: 1 }),
+    defaultSettings());
+  // 自由数字：原枚举外的档位照收（v0.14.0「能输入不写死」）；越界 clamp
+  assert.equal(normalizeSettings({ rateWindow: 7 }).rateWindow, 7);
+  assert.equal(normalizeSettings({ rateWindow: 45 }).rateWindow, 45);
+  assert.equal(normalizeSettings({ chartWindow: 600 }).chartWindow, 600);
+  assert.equal(normalizeSettings({ rateWindow: 0 }).rateWindow, 1);        // 下界 clamp
+  assert.equal(normalizeSettings({ rateWindow: 99999 }).rateWindow, 600);  // 上界 clamp
+  assert.equal(normalizeSettings({ sampleMs: 100 }).sampleMs, 250);
+  assert.equal(normalizeSettings({ zoom: 200 }).zoom, 150);
+  assert.equal(normalizeSettings({ decimals: 5 }).decimals, 2);
+  assert.equal(normalizeSettings({ coreColumns: 99 }).coreColumns, 16);
+  assert.equal(normalizeSettings({ coreFill: 'busy' }).coreFill, 'busy');
+  assert.equal(normalizeSettings({ coreFill: 'x' }).coreFill, 'rate');
+  assert.deepEqual(normalizeSettings({ accent: '#4cc07c' }).accent, '#4cc07c');
+  assert.deepEqual(normalizeSettings({ accent: '#4cc' }).accent, '');
+  // kpi 子对象：合法布尔收、非法回缺省、缺对象整组缺省
+  assert.deepEqual(normalizeSettings({ kpi: { rate: false, junk: 1 } }).kpi,
+    { rate: false, util: true, inflight: true, queued: true, sessions: true });
+  assert.deepEqual(normalizeSettings({ kpi: 'nope' }).kpi, defaultSettings().kpi);
+  // 合法值保留（partial 合并）
+  assert.equal(normalizeSettings({ rateWindow: 30, animations: false }).animations, false);
+  // 读写走注入 storage（内存 Map 形状的 getItem/setItem）
+  const store = new Map();
+  const fake = { getItem: (k) => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, v) };
+  assert.equal(saveSettings({ rateWindow: 5, tab: 'sessions' }, fake), true);
+  const loaded = loadSettings(fake);
+  assert.equal(loaded.tab, 'sessions');
+  assert.equal(loaded.rateWindow, 5);
+  assert.equal(loaded.chartWindow, 120);
+  assert.equal(loaded.sampleMs, 1000);
+  // 损坏 JSON → 缺省；无 storage → 缺省不炸
+  store.set(constants.SETTINGS_KEY, '{bad json');
+  assert.deepEqual(loadSettings(fake), defaultSettings());
+  assert.deepEqual(loadSettings(null), defaultSettings());
+  assert.equal(saveSettings({ rateWindow: 5 }, null), false);
+  // v0.14.2 迁移：历史缺省 rateWindow=10 → 60（平均速率语义）；显式 5 不迁移
+  store.set(constants.SETTINGS_KEY, JSON.stringify({ rateWindow: 10 }));
+  assert.equal(loadSettings(fake).rateWindow, 60);
+  store.set(constants.SETTINGS_KEY, JSON.stringify({ rateWindow: 5 }));
+  assert.equal(loadSettings(fake).rateWindow, 5);
+});
+
+test('v0.14.2 速率引擎：分母时间加权（观察时刻锚定）——停采的 key 速率随时间衰减', () => {
+  const { createRateEngine } = internals;
+  const eng = createRateEngine(10);
+  let r = eng.observe([{ key: 'sess:a', cum: 0 }], 0);
+  assert.equal(r.total, 0);
+  r = eng.observe([{ key: 'sess:a', cum: 1000 }], 10_000);
+  assert.equal(Math.round(r.perKey['sess:a']), 100);
+  // key 停采但未超回收窗（5×10s）：速率按观察时刻摊平（旧两样本差分会冻结在 100）
+  r = eng.observe([], 20_000);
+  assert.equal(Math.round(r.perKey['sess:a']), 50); // 1000 tok ÷ 20s
+  r = eng.observe([], 40_000);
+  assert.equal(Math.round(r.perKey['sess:a']), 25); // 1000 tok ÷ 40s
+});
+
+test('v0.13.0 速率引擎：滑动窗口差分、累计回退防负贡献、未见回收', () => {
+  const { createRateEngine } = internals;
+  const eng = createRateEngine(10);
+  // t=0..10s：sess:a 累计 0→1000（窗口均速 100 tok/s）
+  let r = eng.observe([{ key: 'sess:a', cum: 0 }], 0);
+  assert.equal(r.total, 0); // 单点不成差分
+  r = eng.observe([{ key: 'sess:a', cum: 1000 }], 10_000);
+  assert.equal(Math.round(r.total), 100);
+  assert.equal(Math.round(r.perKey['sess:a']), 100);
+  // 停流：平峰样本逐秒入环 → 基线滑过停流时刻后速率归零（窗口内无新 token）
+  for (let t = 11; t <= 40; t++) {
+    r = eng.observe([{ key: 'sess:a', cum: 1000 }], t * 1000);
+  }
+  assert.equal(r.total, 0);
+  // 累计回退（网关重启）：重立基线，不产生负差分
+  r = eng.observe([{ key: 'sess:a', cum: 5 }], 41_000);
+  assert.equal(r.total, 0);
+  // 新窗口重新累计：10s 内 1000 tok → 100/s
+  r = eng.observe([{ key: 'sess:a', cum: 1005 }], 51_000);
+  assert.equal(Math.round(r.perKey['sess:a']), 100);
+  // 多 key 合计
+  r = eng.observe([
+    { key: 'sess:a', cum: 2005 },
+    { key: 'sess:b', cum: 500 },
+  ], 61_000);
+  // a：51→61s 窗口 1000 tok → 100/s；b：单点基线 → 0
+  assert.equal(Math.round(r.total), 100);
+  // 非法样本防御：负/NaN/缺 key 不炸
+  r = eng.observe([{ key: 'sess:c', cum: -5 }, { key: 'sess:d', cum: NaN }, { cum: 3 }], 62_000);
+  assert.equal(r.total >= 0, true);
+  // 未见 5×窗口回收：a/b 最后见 t=61s、c/d 见 t=62s，t=115s 时全超 50s → 回收
+  r = eng.observe([], 115_000);
+  assert.deepEqual(Object.keys(r.perKey), []);
+});
+
+test('v0.13.0 历史环：cap 逐出 + series(win) 近窗切片', () => {
+  const { createHistory } = internals;
+  const hist = createHistory(300);
+  for (let s = 0; s < 400; s += 10) hist.push({ t: s * 1000, util: s, tok: s });
+  // cap=300s：t<90s 的点被逐出（严格小于——t=90s 这一点保留）
+  const all = hist.series(300);
+  assert.equal(all.length, 31);
+  assert.equal(all[0].t, 90_000);
+  // 近窗切片：近 60s → t>=330s
+  const win = hist.series(60);
+  assert.equal(win[0].t, 330_000);
+  assert.equal(win[win.length - 1].t, 390_000);
+  hist.clear();
+  assert.deepEqual(hist.series(300), []);
+});
+
+test('v0.13.0 核心规划：busy=slotUsed 口径、每行最多铺 inFlight 核、态权重序', () => {
+  const { planCores } = internals;
+  const mk = (key, inFlight, status = 'running', name = key) =>
+    row(key, 'session', { inFlight, status, name });
+  // 4 核 busy=3：运行中（inFlight=2）铺 2 核 + 就绪? 就绪 inFlight=0 不占核 → 挂起行 inFlight=1 铺 1
+  const rows = [
+    mk('sess:run', 2, 'running', 'run'),
+    mk('susp', 1, 'idle', 'susp'),
+  ];
+  const cores = planCores(rows, 4, 3);
+  assert.equal(cores.length, 4);
+  assert.equal(cores[0].holder.name, 'run');
+  assert.equal(cores[1].holder.name, 'run');
+  assert.equal(cores[2].holder.name, 'susp');
+  assert.equal(cores[3].holder, null);
+  // busy 钳到核心数：8 忙 4 核 → 全占
+  const cores2 = planCores([mk('sess:x', 8)], 4, 8);
+  assert.equal(cores2.every((c) => c.holder !== null), true);
+  // busy=0：全闲
+  assert.equal(planCores(rows, 4, 0).every((c) => c.holder === null), true);
+  // prefix/route 行不占核
+  assert.equal(planCores([row('pfx:p', 'prefix', { inFlight: 2 })], 2, 2).every((c) => c.holder === null), true);
+  // 容错：cores=0
+  assert.deepEqual(planCores(rows, 0, 2), []);
+});
+
+test('v0.13.0 fmtRate/totalsView/coreFillPct：速率人读、旧 wire 防御、填充归一', () => {
+  const { fmtRate, totalsView, coreFillPct } = internals;
+  assert.equal(fmtRate(0), '0.0');
+  assert.equal(fmtRate(87.4), '87.4');
+  assert.equal(fmtRate(876), '876');
+  assert.equal(fmtRate(1234), '1234');
+  assert.equal(fmtRate(null), '—');
+  // 旧 wire（无 queues/upstreams）→ 缺省
+  const old = totalsView({ inFlight: 1, queued: 2, slotUsed: 1, slotCap: 4 });
+  assert.deepEqual(old.queues, { high: 0, normal: 0, batch: 0 });
+  assert.deepEqual(old.upstreams, []);
+  assert.deepEqual(totalsView(null).slotCap, 0);
+  // 填充：无 holder=0；有速率按峰值归一（下限 8%）；无速率满格忙
+  assert.equal(coreFillPct(null, 5, 10), 0);
+  assert.equal(coreFillPct({}, 5, 10), 50);
+  assert.equal(coreFillPct({}, 0.4, 10), 8);
+  assert.equal(coreFillPct({}, 0, 0), 100);
+});
+
+test('可视化批 sortRows：态权重 阻塞>运行中>就绪>挂起>已结束，同态按 name/key 稳定', () => {
+  const { sortRows } = internals;
+  const blocked = row('sess:b1', 'session', { name: 'b-run', status: 'running' });
+  blocked.redDetail = { key: 'sess:b1', reason: 'backpressure', t: 1, until: 2 };
+  const rows = [
+    row('sess:g', 'session', { name: 'gone', status: 'ghost' }),
+    row('sess:s', 'session', { name: 'susp', status: 'idle' }),
+    blocked,
+    row('sess:r', 'session', { name: 'run', status: 'running' }),
+    row('sess:q', 'session', { name: 'queued', status: 'idle', queued: 1 }),
+    row('sess:r2', 'session', { name: 'aaa', status: 'running' }), // 同态按 name 在 run 前
+  ];
+  assert.deepEqual(sortRows(rows).map((r) => r.name),
+    ['b-run', 'aaa', 'run', 'queued', 'susp', 'gone']);
+  assert.deepEqual(sortRows(null), []);
+});
+
+test('可视化批 splitRows/countStates：会话档与身份档分列；计数供 chips 角标', () => {
+  const { splitRows, countStates } = internals;
+  const rows = [
+    row('sess:a', 'session', { status: 'running' }),
+    row('sess:b', 'session', { status: 'idle', queued: 2 }),
+    row('sess:c', 'session', { status: 'ghost' }),
+    row('route:up1', 'route'),
+    row('pfx:c1', 'prefix'),
+  ];
+  const split = splitRows(rows);
+  assert.deepEqual(split.sessions.map((r) => r.key), ['sess:a', 'sess:b', 'sess:c']);
+  assert.deepEqual(split.identities.map((r) => r.key), ['route:up1', 'pfx:c1']);
+  assert.deepEqual(countStates(split.sessions), { running: 1, ready: 1, ghost: 1 });
+  assert.deepEqual(countStates([]), {});
+});
+
+test('可视化批 displayTitle/basename/shortId/fmtTokens：人读信息纯函数', () => {
+  const { displayTitle, basename, shortId, fmtTokens } = internals;
+  // 标题：折叠标题优先 → name 回退 → 未命名兜底
+  assert.equal(displayTitle({ title: '修登录 bug', name: '#abc' }), '修登录 bug');
+  assert.equal(displayTitle({ title: null, name: '#abc12345' }), '#abc12345');
+  assert.equal(displayTitle({}), '未命名会话');
+  // 工作区 basename：Windows \ 与 POSIX / 通吃
+  assert.equal(basename('WORKSPACE\\plugins'), 'plugins');
+  assert.equal(basename('/home/u/proj'), 'proj');
+  assert.equal(basename('WORKSPACE\\'), 'dsh');
+  assert.equal(basename(''), null);
+  assert.equal(basename(undefined), null);
+  assert.equal(basename('plain'), 'plain');
+  // 短 id：#前8位
+  assert.equal(shortId('a1b2c3d4e5f6'), '#a1b2c3d4');
+  assert.equal(shortId(''), null);
+  assert.equal(shortId(undefined), null);
+  // token 人读
+  assert.equal(fmtTokens(950), '950');
+  assert.equal(fmtTokens(1234), '1.2k');
+  assert.equal(fmtTokens(3_400_000), '3.4M');
+  assert.equal(fmtTokens(null), '—');
 });
 
 // ================= 动作 POST =================

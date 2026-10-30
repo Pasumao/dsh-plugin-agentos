@@ -257,7 +257,10 @@ export class BudgetManager {
    */
   record(taskId: string, usage: CanonicalUsage): void {
     this.ensureDay();
-    const w = weightedTokens(usage, this.weightsOpt);
+    // P2 修复（v0.14.3）：weightedTokens 带权重（cacheRead 折算）产出小数，浮点累加
+    // 使台账出现 2325159.2 这类小数 token 且误差随累计放大。记账口径整数化（每条
+    // 记录四舍五入，单条误差 <1 token，不改变限额判定方向）。
+    const w = Math.round(weightedTokens(usage, this.weightsOpt));
     this.dayUsed += w;
     this.tasks.set(taskId, (this.tasks.get(taskId) ?? 0) + w);
     if (this.persistPathOpt !== null) this.persistNow();

@@ -16,8 +16,8 @@
  *
  * 专测见 tests/stats/（audit-log.test.mjs：批量 flush / 背压丢弃 / followEvents 行种）。
  */
-import { appendFile, mkdir } from 'node:fs/promises';
-import { join } from 'node:path';
+import { appendFile, mkdir, rename, rm, stat } from 'node:fs/promises';
+import { basename, join } from 'node:path';
 import type { GatewayEvents } from './gateway/events.js';
 
 /** 审计计数（/scheduler/self 快速查看；dropped/writeErrors 可见即纪律）。 */
@@ -37,6 +37,11 @@ export interface AuditLogOptions {
   maxBuffered?: number;
   /** 内存环形 recent 上限（默认 100）。 */
   recentMax?: number;
+  /**
+   * 审计文件轮转阈值字节（默认 16 MiB）：flush 追加前文件超限则先 rename 为
+   * `<file>.1`（单代轮转，旧 .1 覆盖丢弃）。null = 关闭轮转（行为与无轮转版一致）。
+   */
+  maxFileBytes?: number | null;
 }
 
 /**
@@ -52,6 +57,8 @@ export class AuditLog {
   private readonly buf: string[] = [];
   private readonly maxBuffered: number;
   private readonly recentMax: number;
+  /** 轮转阈值字节；null = 关闭轮转。 */
+  private readonly maxFileBytes: number | null;
   /** followEvents 幂等登记（同一事件流只跟一次）。 */
   private readonly followed = new Set<GatewayEvents>();
   private flushing = false;
@@ -63,6 +70,7 @@ export class AuditLog {
     this.file = logDir === undefined ? undefined : join(logDir, 'scheduler.ndjson');
     this.maxBuffered = opts.maxBuffered ?? 256;
     this.recentMax = opts.recentMax ?? 100;
+    this.maxFileBytes = opts.maxFileBytes === null ? null : opts.maxFileBytes ?? 16 * 1024 * 1024;
     const every = opts.flushEveryMs ?? 0;
     if (this.file !== undefined && every > 0) {
       this.timer = setInterval(() => {
@@ -102,6 +110,7 @@ export class AuditLog {
         await mkdir(join(this.file, '..'), { recursive: true });
         this.dirEnsured = true;
       }
+      await this.maybeRotate();
       await appendFile(this.file, `${batch.join('\n')}\n`, 'utf8');
     } catch {
       this.stats.writeErrors += batch.length;
@@ -110,6 +119,39 @@ export class AuditLog {
       if (this.buf.length > 0) queueMicrotask(() => {
         void this.flush();
       });
+    }
+  }
+
+  /**
+   * 追加前轮转检查（单代轮转）：文件超过 maxFileBytes 时把现有文件 rename 为
+   * `<file>.1`（旧 .1 先删后改名 = 覆盖丢弃；Windows rename 不覆盖已存在目标），
+   * 轮转成功在 recent 插一行 LOG_ROTATED（审计对账用，不进 stats.lines/不落盘）。
+   * stat/rename/rm 失败按现有纪律吞掉并计 writeErrors（+1），不阻断本次 append。
+   */
+  private async maybeRotate(): Promise<void> {
+    if (this.maxFileBytes === null || this.file === undefined) return;
+    try {
+      const st = await stat(this.file).catch((e: NodeJS.ErrnoException) => {
+        if (e?.code === 'ENOENT') return undefined; // 首次落盘前文件不存在 = 无需轮转
+        throw e;
+      });
+      if (st === undefined || st.size <= this.maxFileBytes) return;
+      const rotated = `${this.file}.1`;
+      try {
+        await rm(rotated, { force: true });
+      } catch {
+        // 旧 .1 删除失败随外层吞掉（rename 会再失败一次并入计数）。
+      }
+      await rename(this.file, rotated);
+      const line = JSON.stringify({
+        event: 'LOG_ROTATED',
+        file: basename(this.file),
+        bytes: st.size,
+      });
+      this.recent.push(line);
+      if (this.recent.length > this.recentMax) this.recent.shift();
+    } catch {
+      this.stats.writeErrors += 1;
     }
   }
 

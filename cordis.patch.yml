@@ -47,6 +47,13 @@
         # E15 影子序列无从采样——故挂载态显式指定（= 0.9.0 时代 scheduler.ndjson 的既有位置）。
         logDir: DSH_HOME\agentos
         port: 8391
+        # usageInjection: auto（2026-10-30 排查定案）——⚠️ 顶层键（与 port 同级，
+        # gateway.ts parseConfig 读 raw['usageInjection']；放 gateway: 块内会被静默
+        # 忽略——首次修复就栽在这）。缺省 'off' 时流式请求不注入
+        # stream_options.include_usage，GLM 不回 usage chunk ⇒ usagePresent 43/43 false，
+        # 身份台账 tokens 恒 0 ⇒ 面板 tok/s / 累计 token 全零（可视化「数据不动」根因一）。
+        # 已实测 GLM coding 端点支持 include_usage（末 chunk 附 usage，openai-details 档）。
+        usageInjection: auto
         upstreams:
           glm-main:
             baseUrl: https://open.bigmodel.cn
@@ -59,7 +66,11 @@
         gateway:
           mode: enforce
           concurrency: 4
-          admissionTimeoutMs: 10000
+          # 2026-10-30 调整：10s → 30s。实测（十并发子代理）10s 下 29% 请求
+          # QUEUE_TIMEOUT（163 请求 48 超时，均匀铺满全程）：多步 agent 负载下
+          # 排队消化必然超 10s。30s 仍在 queueHardCapMs=60s T1 硬顶内，且
+          # GLM 账号物理并发 ≈5 不变——只是给排队请求更合理的等待预算。
+          admissionTimeoutMs: 30000
           deadlineMs: 60000
           drainMs: 5000
         retry:

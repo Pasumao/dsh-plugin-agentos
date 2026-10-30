@@ -115,6 +115,12 @@ export const ERROR_CONTRACT: Readonly<Record<ErrorCode, Readonly<ErrorContractEn
       retryable: false,
       doc: '响应字节超限中止转发（§15-7 资源保护非中断；SSE 路径=已透出部分+流内中止帧，缓冲路径=本帧错误响应）',
     }),
+    GATEWAY_DISABLED: Object.freeze({
+      status: 503,
+      retryAfter: 'none',
+      retryable: true,
+      doc: '网关被管理员开关关闭（v0.12.0 面板/admin 可逆开关；拒绝新调度，在途跑完，重开即恢复）',
+    }),
   });
 
 /** 构造 GatewayError 的额外上下文。context 会平铺进响应 body 的 error 对象（脱敏：绝不含 API key）。 */

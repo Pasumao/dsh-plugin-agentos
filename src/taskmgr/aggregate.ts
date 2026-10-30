@@ -44,7 +44,7 @@ export interface AggregateOptions {
 
 /** 空 totals（网关未起 / 无源时的全零视图）。 */
 function emptyTotals(): TaskSnapshot['totals'] {
-  return { inFlight: 0, queued: 0, slotUsed: 0, slotCap: 0 };
+  return { inFlight: 0, queued: 0, slotUsed: 0, slotCap: 0, queues: { high: 0, normal: 0, batch: 0 }, upstreams: [] };
 }
 
 /** identities 键 → 身份档映射（pfx: → prefix、route: → route，其余非 sess 键忽略）。 */
@@ -84,13 +84,25 @@ export async function aggregateSnapshot(
   let slotUsed = 0;
   let slotCap = 0;
   let upstreamQueued = 0;
+  const queuesTotal = { high: 0, normal: 0, batch: 0 };
+  const upstreamViews: TaskSnapshot['totals']['upstreams'] = [];
   const upstreams = stats?.upstreams ?? {};
   for (const id of Object.keys(upstreams)) {
     const u = upstreams[id];
     if (!u) continue;
+    const q = {
+      high: u.queues?.high ?? 0,
+      normal: u.queues?.normal ?? 0,
+      batch: u.queues?.batch ?? 0,
+    };
     slotUsed += u.busy;
     slotCap += u.sem?.current ?? 0;
-    upstreamQueued += (u.queues?.high ?? 0) + (u.queues?.normal ?? 0) + (u.queues?.batch ?? 0);
+    upstreamQueued += q.high + q.normal + q.batch;
+    queuesTotal.high += q.high;
+    queuesTotal.normal += q.normal;
+    queuesTotal.batch += q.batch;
+    // v0.13.0 additive：per-upstream 容量视图（客户端核心矩阵按 upstream 分组）
+    upstreamViews.push({ id, busy: u.busy, sem: u.sem?.current ?? 0, queues: q });
   }
   const identities = stats?.identities ?? null;
   const identityOf = (key: string): { inFlight: number; queued: number } | null =>
@@ -101,6 +113,21 @@ export async function aggregateSnapshot(
   for (const t of tokens) {
     if (typeof t?.identityKey === 'string') tokenMap.set(t.identityKey, t.tokens);
   }
+  // v0.13.0 additive：身份累计 token（壳层归一化 stats 带出；客户端按帧差分算 tok/s）
+  const cumulativeTokens = stats?.identityTokens ?? null;
+  const cumulativeOf = (key: string): number | null => {
+    const v = cumulativeTokens?.[key];
+    return typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : null;
+  };
+  // v0.14.2 additive：会话级归因（identity 键空间 sess:/pfx: 不相交时的插件层
+  // 启发式分摊——精确台账优先，缺席才回退；估读行带 tokensEst/tokensShared 标记）
+  const attributed = sources.attributedTokens?.() ?? null;
+  const attributedShared = attributed?.sharedSessionIds ?? null;
+  const attributedOf = (sessionId: string): { tokens: number; est: boolean; shared: boolean } | null => {
+    const v = attributed?.cumulative?.[sessionId];
+    if (typeof v !== 'number' || !Number.isFinite(v) || v < 0) return null;
+    return { tokens: v, est: true, shared: attributedShared?.has(sessionId) === true };
+  };
 
   const rows: TaskRow[] = [];
 
@@ -116,6 +143,8 @@ export async function aggregateSnapshot(
       identityClass: 'session',
       sessionId: seed.sessionId,
       name: String(seed.name ?? seed.sessionId),
+      title: typeof seed.title === 'string' && seed.title !== '' ? seed.title : null,
+      workspace: typeof seed.workspace === 'string' && seed.workspace !== '' ? seed.workspace : null,
       status: seed.status,
       parentSessionId: seed.parentSessionId ?? null,
       children: seed.children ?? 0,
@@ -124,9 +153,49 @@ export async function aggregateSnapshot(
       slot: { used: slotUsed, cap: slotCap },
       mem: { bytes: memBytes, limitBytes: mem ? mem.poolLimitBytes : 0 },
       lastTokens: token,
+      // 精确台账（sess: 身份）优先；缺席回退 v0.14.2 归因值（估读——带标记，
+      // 客户端速率引擎照常按 tokensTotal 差分得 tok/s）
+      ...(cumulativeOf(key) !== null
+        ? { tokensTotal: cumulativeOf(key) }
+        : (() => {
+            const a = attributedOf(seed.sessionId);
+            if (a === null) return { tokensTotal: null };
+            const est: { tokensEst?: true; tokensShared?: true } = { tokensEst: true };
+            if (a.shared) est.tokensShared = true;
+            return { tokensTotal: a.tokens, ...est };
+          })()),
       // 种子无 live 标志（wire 行要填）：ghost 状态即「已结束未归档」→ live=false
       live: seed.status !== 'ghost',
     });
+  }
+
+  // ---- v0.14.2 在途归因（插件层，与 token 归因同构）：核心矩阵变绿的接线面 ----
+  // 根因三（identity 键 sess:/pfx: 不相交）使会话行 inFlight 恒 0 ⇒ 客户端
+  // planCores 候选恒空 ⇒ 核心永不变绿（slotUsed 本身是对的）。规则：精确
+  // sess: 身份的 inFlight 先占位，剩余 slot busy（Σbusy − 精确占位）按稳定序
+  // 轮询分给 running 且无精确身份的会话行，每轮 +1 至耗尽——分到的行标
+  // inFlightEst（客户端「在途≈」估读），Σ恒不超真实 busy。
+  {
+    let exactClaimed = 0;
+    if (identities) {
+      for (const [k, v] of Object.entries(identities)) {
+        if (k.startsWith('sess:')) exactClaimed += v?.inFlight ?? 0;
+      }
+    }
+    let pool = Math.max(0, slotUsed - exactClaimed);
+    if (pool > 0) {
+      const cands = rows
+        .filter((r) => r.identityClass === 'session' && r.status === 'running' && identityOf(r.key) === null)
+        .sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0)); // 稳定序（seed 序不定，差分指纹要确定）
+      while (pool > 0 && cands.length > 0) {
+        for (const r of cands) {
+          if (pool <= 0) break;
+          r.inFlight += 1;
+          r.inFlightEst = true;
+          pool -= 1;
+        }
+      }
+    }
   }
 
   // ---- console 并入（本地资源不占 slot：只加在途列，slot 条不动） ----
@@ -154,6 +223,8 @@ export async function aggregateSnapshot(
         identityClass: klass,
         sessionId: null,
         name: key.slice(klass === 'prefix' ? 'pfx:'.length : 'route:'.length) || key,
+        title: null,
+        workspace: null,
         status: 'running',
         parentSessionId: null,
         children: 0,
@@ -162,6 +233,7 @@ export async function aggregateSnapshot(
         slot: { used: slotUsed, cap: slotCap },
         mem: { bytes: 0, limitBytes: 0 },
         lastTokens: tokenMap.get(key) ?? null,
+        tokensTotal: cumulativeOf(key),
         live: true,
       });
     }
@@ -186,9 +258,9 @@ export async function aggregateSnapshot(
         inFlight += r.inFlight;
         queued += r.queued;
       }
-      totals = { inFlight, queued, slotUsed, slotCap };
+      totals = { inFlight, queued, slotUsed, slotCap, queues: queuesTotal, upstreams: upstreamViews };
     } else {
-      totals = { inFlight: slotUsed, queued: upstreamQueued, slotUsed, slotCap };
+      totals = { inFlight: slotUsed, queued: upstreamQueued, slotUsed, slotCap, queues: queuesTotal, upstreams: upstreamViews };
     }
   }
 

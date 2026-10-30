@@ -41,6 +41,12 @@ export interface ConsoleToolsDeps {
   onNotify?(payload: unknown): void;
   /** 会话↔cwd 学习钩子（壳层维护 sessionId→cwd 表，供 host jobsDirOf → mem scratch）。 */
   onSessionSeen?(sessionId: string, cwd: string): void;
+  /**
+   * v0.12.0 子模块开关读面（壳层 modules 开关板）：缺省/true = 启用；false =
+   * console 子模块被面板关闭——工具以 CONSOLE_MODULE_DISABLED 结构化拒绝（不炸、
+   * 不误报成功），面板重新开启后即恢复，无需重启。
+   */
+  isEnabled?: () => boolean;
 }
 
 /** throw（如 CONSOLE_POOL_BUSY 错误体）→ 结构化结果。 */
@@ -55,6 +61,8 @@ function toResult(value: unknown): unknown {
 /** console_run / console_status 两工具（§8.1/§8.2）。 */
 export function createConsoleTools(deps: ConsoleToolsDeps): RawToolDef[] {
   const disabled = { ok: false, error: { code: 'CONSOLE_DISABLED', message: 'console 托管未启用（宿主降级或未配置）' } };
+  const moduleDisabled = { ok: false, error: { code: 'CONSOLE_MODULE_DISABLED', message: 'console 子模块已被关闭（AgentOS 面板可重新开启）' } };
+  const gated = (): boolean => deps.isEnabled !== undefined && deps.isEnabled() === false;
   const sidOf = (exec: ToolExecFace): string | null => sessionIdOf(exec);
 
   const run: RawToolDef = {
@@ -76,6 +84,7 @@ export function createConsoleTools(deps: ConsoleToolsDeps): RawToolDef[] {
     },
     execute: (args, exec) => {
       if (deps.consoleHost === null) return disabled;
+      if (gated()) return moduleDisabled;
       const sid = sidOf(exec);
       if (sid === null) {
         return { ok: false, error: { code: 'CONSOLE_NO_SESSION', message: 'console_run 须在会话内调用（job 归属会话，会话销毁级联终止）' } };
@@ -121,6 +130,7 @@ export function createConsoleTools(deps: ConsoleToolsDeps): RawToolDef[] {
     },
     execute: (args) => {
       if (deps.consoleHost === null) return disabled;
+      if (gated()) return moduleDisabled;
       const jobId = String(args.jobId);
       try {
         return toResult(

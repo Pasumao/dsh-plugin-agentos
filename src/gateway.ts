@@ -38,7 +38,7 @@ import type {
   UpstreamConfig,
 } from './types.js'
 
-export const VERSION = '0.11.1'
+export const VERSION = '0.14.0'
 // 常量单一事实来源 = routes.ts（避免各模块自持副本漂移——0.2.1 前 routes.ts
 // 的 PLUGIN_ID 曾停留旧插件名 'dsh-plugin-agentos'）。再导出维持 gateway 模块
 // 对外面（shell index.ts / CLI / selfcheck·smoke 从 gateway.js 取）。
@@ -65,6 +65,7 @@ const FRAME_STATUS: Record<ErrorCode, number> = {
   PRIMITIVE_BROKEN: 502,
   KILLED_OVERSIZE: 502,
   WATCHDOG: 504,
+  GATEWAY_DISABLED: 503,
 }
 
 const isObj = (v: unknown): v is Record<string, unknown> =>
@@ -473,6 +474,19 @@ function parseBodyMessages(body: Buffer): { messages: unknown; prefix: string; s
   }
 }
 
+/**
+ * 身份塌缩修复（2026-10-30）网关侧会话盐头读取：`x-agentos-session`
+ * （首选）与 `x-deepseek-harness-session-id`（兼容，pool.ts SESSION_HEADER 同名）。
+ * 返回头原文（pool.ts 盐子键同口径，不哈希）；两头俱缺 → ''（行为与现状逐位一致）。
+ */
+function sessionSaltOf(headers: IncomingMessage['headers']): string {
+  const a = headers['x-agentos-session']
+  if (typeof a === 'string' && a !== '') return a
+  const b = headers['x-deepseek-harness-session-id']
+  if (typeof b === 'string' && b !== '') return b
+  return ''
+}
+
 /** 错误帧码头 + 结构化 body（§5.12 机器可读错误契约）。 */
 function frameOf(e: unknown): ErrorFrame | null {
   const code = (e as { code?: unknown } | null)?.code
@@ -689,6 +703,9 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
   })
   /** §29.4-16 热更键 → applier 注册表（v0.8.0 调度批次填充：rpm/queueDeadlineMode/reserveSlotForHigh）。 */
   const adminConfigAppliers = new Map<string, (v: unknown) => void>()
+  // v0.12.0 管理员开关：网关启停（off = 拒收**新**调度请求 503 GATEWAY_DISABLED，
+  // 在途请求不受影响跑完为止；与 drain 的区别 = 不停机不关端口，面板随时可再开）。
+  let disabled = false
   const scheduler = new schedulerMod.LlmScheduler(Object.keys(cfg.upstreams), cfg.gateway.concurrency, {
     mode: cfg.gateway.mode,
     admissionTimeoutMs: cfg.gateway.admissionTimeoutMs,
@@ -716,6 +733,39 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
   // reserveSlotForHigh；非法值 applier 内 throw，路由逐条拒绝 207 收敛）。
   scheduler.registerAdminAppliers(adminConfigAppliers)
   const audit = new statsMod.AuditLog(cfg.logDir)
+  // P1 修复（v0.14.3）：启动即落盘运行时有效配置（normalizeConfig 后的最终值）。
+  // 此前 NDJSON 无处可查有效配置（含热切换前基线），「deadline≥120s 却大量超时」
+  // 这类问题只能存疑。不含 key/baseUrl 等敏感字段（§14.2 脱敏纪律）。
+  audit.write({
+    event: 'CONFIG',
+    gateway: {
+      mode: cfg.gateway.mode,
+      concurrency: cfg.gateway.concurrency,
+      minConcurrency: cfg.gateway.minConcurrency,
+      maxConcurrency: cfg.gateway.maxConcurrency,
+      admissionTimeoutMs: cfg.gateway.admissionTimeoutMs,
+      queueHardCapMs: cfg.gateway.queueHardCapMs,
+      watchdogMs: cfg.gateway.watchdogMs,
+      queueMax: cfg.gateway.queueMax,
+      queueFullRatio: cfg.gateway.queueFullRatio,
+      queueDeadlineMode: cfg.gateway.queueDeadlineMode,
+      rpm: cfg.rpm,
+      rpmBurst: cfg.rpmBurst,
+    },
+    upstreams: Object.keys(cfg.upstreams),
+  })
+  // v0.12.0 管理员开关热切键：gateway.enabled（与 budget.* 同走 /scheduler/admin/config，
+  // loopback+Bearer；非法值 throw → 路由 207 rejected）。布尔从宽：true/'true' 开，
+  // false/'false' 关，其余拒绝。
+  adminConfigAppliers.set('gateway.enabled', (v: unknown) => {
+    if (typeof v !== 'boolean' && v !== 'true' && v !== 'false') {
+      throw new Error('gateway.enabled must be boolean or "true"/"false"')
+    }
+    const enable = v !== false && v !== 'false'
+    if (disabled === !enable) return
+    disabled = !enable
+    audit.write({ event: 'GATEWAY_TOGGLE', enabled: enable, via: 'admin-config' })
+  })
   // SelfHealth 由本网关的 healthTimer 统一驱动（250ms 拍）：autoStart 必须
   // 关——否则内部 1s 定时器与外部 250ms tick 双重采样，lag=实际间隔−1000ms
   // 恒为负，自健康数据全成噪声（0.2.1 校对发现）。intervalMs 与外部拍频一致。
@@ -922,6 +972,7 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
         plugin: PLUGIN_ID,
         version: VERSION,
         mode: cfg.gateway.mode,
+        enabled: !disabled, // v0.12.0 管理员开关视图（additive 字段）
         scheduler: scheduler.statsSnapshot(),
         self: health.snapshot(),
       })
@@ -1013,6 +1064,13 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
   async function runScheduled(req: IncomingMessage, res: ServerResponse, alias: string, upstream: UpstreamConfig, method: string, rest: string): Promise<void> {
     if (draining) {
       writeFrame(res, { status: 503, code: 'DRAIN', detail: 'gateway is draining (§13.2)' })
+      return
+    }
+    // v0.12.0 管理员开关：off = 拒收新调度（身份解析/入队/dedup 之前短路，零副作用）。
+    // 与 DRAIN 的区别：drain 是停机前排水（关端口），disabled 是可逆运行态开关。
+    if (disabled) {
+      audit.write({ event: 'REQUEST', outcome: 'GATEWAY_DISABLED', upstream: alias })
+      writeFrame(res, { status: 503, code: 'GATEWAY_DISABLED', detail: 'gateway disabled by operator (admin switch, v0.12.0)' })
       return
     }
 
@@ -1108,12 +1166,25 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
 
     const remoteInfo: { address?: string } = {}
     if (req.socket.remoteAddress !== undefined) remoteInfo.address = req.socket.remoteAddress
-    const identity = schedulerMod.identityOf(
+    const identityBase = schedulerMod.identityOf(
       req.headers as Record<string, string | string[] | undefined>,
       remoteInfo,
       parsed.prefix, // §5.3：messages 前缀（非 alias）
       cfg.identity.mode, // §5.3（v0.11.1 低⑱）：'auto' 缺省零变化；强制单档时该档缺席退化 rt:*
     )
+    // ---- 身份塌缩修复（2026-10-30）：单 key 多会话/多子代理共享系统提示 ⇒
+    // messages 前 512 字节全同 ⇒ pfx:<hash> 塌缩为同一身份（实测 163 请求中 153 个
+    // 同键），per-identity DRR 公平在最需要它的场景完全失效。会话盐：上述任一
+    // 会话头在场且身份档落在 prefix（pfx:*）时，身份键升级为
+    // `pfx:<hash>:sess:<sid>` —— 与 pool.ts computeKey 盐子键同形态（§5.8.3），
+    // scheduler DRR 按完整键串轮询 ⇒ 天然按会话公平；salted 键的 modeOfKey /
+    // identity-ledger 档位推导均按 pfx: 前缀判档，天然兼容。
+    // 头缺席时零变化；ext:/hdr:/rt: 档不受影响（auto 档下兼容头已由 identityOf
+    // 直接落 hdr:<sha16(sid)>，本就每会话独立）。
+    const sessionSalt = sessionSaltOf(req.headers)
+    const identity = sessionSalt !== '' && identityBase.startsWith('pfx:')
+      ? `${identityBase}:sess:${sessionSalt}`
+      : identityBase
 
     const simFault = process.env.SIM_FAULT === 'sched-error:1.0' // E10 注入钩子
 
@@ -1276,6 +1347,7 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
       // admissionTimeoutMs 自此只余「自适应 deadline 基项」语义（§5.2），不再承载
       // 网关先杀；dedup follower 的 slow-leader race 仍用它（§29.4-14，语义不变）。
       const acquireP = scheduler.acquire(effectiveAlias, {
+        id: requestId, // P1 修复（v0.14.3）：透传请求 id——serviceMs 按请求采样 + 事件行可关联
         identity,
         priority,
         enqueueTs: firstArrivalTs, // §19：重入不重置（T1 从首次到达起算）
@@ -1290,7 +1362,12 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
       } catch (e) {
         const frame = frameOf(e)
         if (frame === null) throw e
-        audit.write({ event: 'REQUEST', outcome: frame.code, upstream: effectiveAlias, identity, priority, ...roleField })
+        // P1 修复（v0.14.3）：拒绝帧补 queuedMs（真实等待时长；与调度核 timeout()
+        // context.waitedMs 同口径——arrivedAt 即 firstArrivalTs）。此前 QUEUE_TIMEOUT
+        // 行恒缺 queuedMs，无法回答「被杀请求等了多久」。
+        const wCtx = (e as { context?: unknown } | null)?.context
+        const waitedRaw = (wCtx as { waitedMs?: unknown } | undefined)?.waitedMs
+        audit.write({ event: 'REQUEST', outcome: frame.code, upstream: effectiveAlias, identity, priority, queuedMs: Date.now() - firstArrivalTs, ...(typeof waitedRaw === 'number' ? { waitedMs: waitedRaw } : {}), ...roleField })
         writeFrame(res, frame)
         return
       }
@@ -1617,7 +1694,15 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
     clearInterval(healthTimer)
     try { scheduler.dispose() } catch { /* 忽略 */ }
     await audit.dispose().catch(() => { /* 忽略 */ })
-    return { port: cfg.port, mode: 'client', close: async () => { /* 复用既有网关 */ } }
+    // v0.12.0：client 态（复用既有网关）无服务器可开关——setEnabled 空操作、
+    // isEnabled 恒 true（本进程无 disabled 旗标；真开关在 primary 实例）。
+    return {
+      port: cfg.port,
+      mode: 'client',
+      close: async () => { /* 复用既有网关 */ },
+      setEnabled(_v: boolean): void { /* client 态无本地服务器：no-op（真开关在 primary 实例） */ },
+      isEnabled(): boolean { return true },
+    }
   }
 
   const address = server.address()
@@ -1666,6 +1751,36 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
     // 注册表，注册即入白名单（路由拒绝文案为注册表实时清单，不会漂移）。
     registerAdminApplier(key: string, fn: (v: unknown) => void): void {
       adminConfigAppliers.set(key, fn)
+    },
+    // v0.12.0 管理员开关 seam：壳层/面板经此启停（off = 拒新调度 503
+    // GATEWAY_DISABLED，在途跑完；与 setEnabled(false) 等价的热切口在
+    // gateway.enabled admin 键，双口写同一 disabled 旗标与审计事件）。
+    setEnabled(v: boolean): void {
+      const next = v !== false
+      if (disabled === !next) return
+      disabled = !next
+      audit.write({ event: 'GATEWAY_TOGGLE', enabled: next, via: 'shell' })
+    },
+    isEnabled(): boolean {
+      return !disabled
+    },
+    // v0.14.0 面板调参桥：进程内直调 applier 注册表（/scheduler/admin/config 同款
+    // 语义——逐键 try/catch、单键拒绝不影响他键、ADMIN_CONFIG 审计行）。挂载态
+    // 缺省不配 adminToken，HTTP admin 401；面板运行时调参走此口免 HTTP 免 token。
+    adminApply(entries: Record<string, unknown>): { applied: string[]; rejected: Record<string, string> } {
+      const applied: string[] = []
+      const rejected: Record<string, string> = {}
+      for (const [k, v] of Object.entries(entries)) {
+        const fn = adminConfigAppliers.get(k)
+        if (fn === undefined) { rejected[k] = `not in whitelist（白名单：${[...adminConfigAppliers.keys()].sort().join('/')}）`; continue }
+        try { fn(v); applied.push(k) } catch (e) { rejected[k] = String((e as Error)?.message ?? e) }
+      }
+      audit.write({ event: 'ADMIN_CONFIG', applied, rejected, via: 'shell-bridge' })
+      return { applied, rejected }
+    },
+    // v0.14.0 面板调参读面：热切键现值（scheduler.adminConfigSnapshot 含 rpm 现值）
+    adminSnapshot(): Record<string, unknown> {
+      return { enabled: !disabled, ...scheduler.adminConfigSnapshot() }
     },
   }
 }
