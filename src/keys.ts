@@ -30,6 +30,12 @@
  * 但 pick() 恒返回该唯一 key（绝不返回 null）、activeCount() 恒返回 1——单 key
  * 时网关行为与无池现状完全一致：sem 不因 key 状态缩水到 0 卡死网关，
  * 401/429 由上层透传 / 吸收逻辑处理。
+ * ⚠️ 接线含义（v0.15.1 定版，2026-10-31 真机实锤）：「行为与无池现状完全一致」
+ * 要求网关**不得**对单 key upstream 设 sem 封顶——单 key activeCount() 恒 1，
+ * 若照协议 3 照设会把 effectiveSemLimit 钳到 min(concurrency, 1)=1（整网关在途
+ * ≤1，10 子代理全串行）。gateway.ts 接线已加 `keys.length > 1` 守卫；本模块
+ * activeCount() 单 key 返 1 的契约不变（它描述池内可用 key 数，不描述上游账号
+ * 的真实并发额度）。
  *
  * 时间语义：全惰性时间翻转（同 circuit.ts 纪律），不持定时器；冷却到期在
  * pick / activeCount / snapshot 及事件入口检查注入时钟时复活，复活发一次
@@ -102,7 +108,10 @@ const DEFAULT_REVIVE_MS = 60_000;
  *   1. 每个 upstream 一池；keys 顺序 = 配置序（apiKeyEnvs 归一化产物）；
  *   2. 转发前 pick() 取 key；401/403 → onAuthFailure(name)；per-key 429 →
  *      onRateLimited(name)；成功 → onSuccess(name)（无操作，见上）；
- *   3. upstream 并发上限 = activeCount()（可用 key 数，单 key 恒 1）。
+ *   3. upstream 并发上限 = activeCount()（可用 key 数）——**仅多 key upstream 接线
+ *      此封顶**；单 key upstream 不封顶（回落 gateway concurrency/AIMD，细则 3
+ *      「与无池现状一致」；v0.15.1 修正——旧文「单 key 恒 1」被照搬接线，把
+ *      enforce 网关有效并发钳到 1，见 gateway.ts 块注与 DESIGN §29.5-㉓）。
  */
 export class KeyPool {
   private readonly entries: KeyEntry[];

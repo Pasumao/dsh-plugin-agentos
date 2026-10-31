@@ -1,5 +1,42 @@
 # Changelog
 
+## 0.15.1（P0 修复批 — 单 key semCap 钳顶：网关有效并发 1 → 配置并发）
+
+> 2026-10-31：以真机日志逐环实证定档的 P0 修复批。「10 个子代理全挤一个 API、
+> 修改几轮仍在」的真根因——**不在调度算法，而在 §29.4-15 sem 封顶接线**。
+
+- **根因（修复对象）**：`src/gateway.ts` 对**每个** upstream 无条件
+  `scheduler.setSemCap(alias, () => kp.activeCount())`（0d1fd84 p2.6 接线起），
+  而单 key upstream 的 `keys.ts activeCount()` 恒返 1（细则 3 退化契约）⇒ enforce 态
+  `effectiveSemLimit = min(unit.semLimit(), cap) = min(concurrency, 1) = 1` ⇒ 泵循环
+  `while (unit.busy < effectiveSemLimit)` **任意时刻在途 ≤1**——10 子代理请求全串行，
+  `concurrency=5`/filler/AIMD 全被这一层压死。
+- **真机证据链**（`DSH_HOME\agentos\scheduler.ndjson` + 2026-10-30 两轮实测）：
+  ① 21:26 压测「面板只有一个核心亮」（busy ≤1）当时归因 AIMD 塌缩，实为 cap=1 常驻地板
+  （AIMD 只是叠加项）；② 22:12–22:26 filler/5 核生效后的验证轮：36 请求 20 ok /
+  7 WATCHDOG / 9 QUEUE_TIMEOUT（44% 失败）、排队中位 14.1s / max 143.3s——5 真并发槽
+  下该负载不可能产生此排队；③ 11:35 `KEY_COOLDOWN` 事件证明 KeyPool 在单 key 部署上
+  激活。v0.14.3（serviceMs 采样）/ v0.14.4（身份盐/遥测）/ v0.15.0（filler 反塌缩）
+  三轮都在修 `min()` 左项，cap=1 右项无人触及。
+- **语义矛盾源（一并定版）**：keys.ts 头注细则 3「单 key 时网关行为与无池现状完全一致」
+  vs 接线建议第 3 条「upstream 并发上限 = activeCount()（单 key 恒 1）」互相矛盾，
+  接线照了后者。**修法**：接线加守卫 `keys.length > 1 && enforce` 才 setSemCap——
+  单 key 回落 `unit.semLimit()`（concurrency/AIMD 管，与细则 3 本意对齐）；多 key 档
+  封顶语义原样保留；shadow 态本就不封顶不受影响。keys.ts 细则 3 与接线建议同步定版
+  （activeCount() 单 key 返 1 的模块契约不变，它描述池内可用 key 数、不描述账号并发额度）。
+- **登记册**：DESIGN §29.5 增 **㉓**（本条，即日销账）+ **㉔**（多 key 档 cap=activeCount
+  的「每 key≈1 并发」假设偏紧 + per-key 429 冷却把 cap 周期性打到 0-1，随真实多 key
+  部署立项重审）；设计说明 P2.6 批次映射行同步。
+- **回归**：新增 `tests/keys/semcap-wiring.test.mjs` 四用例端到端（mock 上游自记最大
+  在途）：① 单 key + enforce + concurrency=4 在途 ≥3——**旧 dist 实测 =1（bug 复现
+  探针）**、新代码过；② 双 key + enforce 封顶恰 =2（cap=activeCount 保留）；③ 单 key +
+  shadow 不封顶（守卫不误伤 shadow 分支）；④ 单 key + concurrency=2 回落口径恰 =2。
+- **版本三件套**：0.15.1（VERSION 文件自 0.14.4 补齐、package.json 自 0.15.0、
+  gateway.ts VERSION 自 0.14.0 漏升一并修正）。
+- **部署**：host 侧改动——profile 副本删 `node_modules/dsh-plugin-agentos` 重装 +
+  重启 desktop 生效；预期重启后面板核心随真实在途点亮（不再是恒 1）、排队中位与
+  QUEUE_TIMEOUT 大幅回落。
+
 ## 0.15.0（AOSched-3 调度器重设计批 — filler 策略档）
 
 > 2026-10-30：以 10 并发压测 + 面板「只有一个核心」排查定档的重设计批。诊断与设计：

@@ -38,7 +38,7 @@ import type {
   UpstreamConfig,
 } from './types.js'
 
-export const VERSION = '0.14.0'
+export const VERSION = '0.15.1'
 // 常量单一事实来源 = routes.ts（避免各模块自持副本漂移——0.2.1 前 routes.ts
 // 的 PLUGIN_ID 曾停留旧插件名 'dsh-plugin-agentos'）。再导出维持 gateway 模块
 // 对外面（shell index.ts / CLI / selfcheck·smoke 从 gateway.js 取）。
@@ -809,11 +809,18 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
   /** §29.4-13 容量探测结果（/scheduler/stats 顶层 probes 视图）。 */
   const probeResults = new Map<string, import('./gateway/capacity-probe.js').ProbeResult>()
 
-  // ---- §29.4-15 多 key 故障轮转（KeyPool）+ 有效并发 ≤ 可用 key 数（sem 上限）----
+  // ---- §29.4-15 多 key 故障轮转（KeyPool）+ 有效并发 ≤ 可用 key 数（sem 上限，仅多 key）----
   // key 值经 keyEntriesOf 在网关启动时一次性解析（env 变化需重启；§14.2 语义）。
   // 审计事件只带 env 变量名（name），绝不带 value。单 key upstream 同样建池
   // （KeyPool 单 key 逐位退化现状：pick 恒返回唯一 key，事件仅是附加遥测）；
-  // sem 上限仅 enforce 态设置（shadow 态纯代理不封顶，§5.8.2/A2）。
+  // sem 上限仅 enforce 态 + **多 key** upstream 设置（shadow 态纯代理不封顶，§5.8.2/A2）。
+  // v0.15.1 修正（2026-10-31 真机实锤）：单 key upstream 不再 setSemCap——单 key 的
+  // activeCount() 恒返 1，照设会把 effectiveSemLimit 钳到 min(concurrency, 1)=1，整网关
+  // 任意时刻在途 ≤1（10 子代理全串行、面板「只有一个核心」、36 请求 44% 失败的真根因；
+  // v0.14.3–v0.15.0 三轮修复均未触及此层）。单 key 回落 unit.semLimit()（=concurrency/
+  // AIMD 管），与 keys.ts 细则 3「单 key 时网关行为与无池现状完全一致」的本意对齐；
+  // 多 key 档封顶语义原样保留（failover 粗保护；「每 key≈1 并发」假设偏紧 + per-key 429
+  // 冷却会临时缩 cap，已登记 DESIGN §29.5-㉔ 待 P3 重审）。
   const keyPools = new Map<string, import('./keys.js').KeyPool>()
   for (const [alias, u] of Object.entries(cfg.upstreams)) {
     const keys = keyEntriesOf(u)
@@ -829,7 +836,10 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
       },
     })
     keyPools.set(alias, kp)
-    if (cfg.gateway.mode === 'enforce') scheduler.setSemCap(alias, () => kp.activeCount())
+    // §29.4-15（v0.15.1 修正）：sem 封顶只适用多 key 档。单 key 的 activeCount() 恒 1，
+    // 旧无条件写法把 enforce 网关有效并发钳到 1（详见上方块注）；单 key 不封顶，
+    // 放行闸门回落 unit.semLimit()（concurrency/AIMD）。
+    if (keys.length > 1 && cfg.gateway.mode === 'enforce') scheduler.setSemCap(alias, () => kp.activeCount())
   }
   /** /scheduler/stats 的 keys 视图（§29.4-15）：仅多 key upstream 暴露（不含 value）。 */
   const keysView = (): Record<string, import('./keys.js').KeySnapshot[]> => {
