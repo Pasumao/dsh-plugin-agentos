@@ -1476,7 +1476,10 @@ export class LlmScheduler {
     for (const unit of this.units.values()) {
       if (this.rpmOverridden.has(unit.id)) continue;
       if (unit.bucket === undefined || unit.bucket === null) continue;
-      rpm = unit.bucket.snapshot().rate * 60;
+      // v0.17.0：rpm 语义恒为整数（config 侧 Math.floor、热切 applier Math.floor）——
+      // rate*60 逆换算的浮点尾数（500 → 500.00000000000006）在源头取整，面板现值
+      // 不再显示尾数。
+      rpm = Math.round(unit.bucket.snapshot().rate * 60);
       break;
     }
     return { queueDeadlineMode: this.deadlineMode, reserveSlotForHigh: this.reserveHigh, queueFullRatio: this.queueFullRatio, rpm };

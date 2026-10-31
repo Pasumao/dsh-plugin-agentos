@@ -15,11 +15,31 @@
  * tools/lifecycle.ts 三件（架构师批次交付，tests/p5b 以 stub 注入锁定）。
  */
 
+/**
+ * 宿主 output 投影面（0.2.1-rc.3 dsh-tools register 强制契约，app.asar 实证
+ * `tool "X" must declare output { schema, render, presentationMeta? }`）。
+ *
+ * - schema：**raw JSON-Schema 子集**（关键词白名单 type/oneOf/properties/required/
+ *   additionalProperties/items/enum/const + 注释键；`required` 只允许 type:"object"
+ *   节点上的字符串数组、且须指向已声明属性）。注意与官方 defineTool 作者 DSL 不同：
+ *   属性内 `required: true` 布尔走编译层，raw register 不认——一律用对象层数组。
+ * - render(args, value)：value = execute 返回值经无损 JSON 快照 + schema 校验后的
+ *   冻结副本；返回内容块数组（官方形状 `[{ type: 'text', text }]`，须无损 JSON）。
+ * - presentationMeta(args, value)：可选，客户端结构化展示元数据（无损 JSON）。
+ */
+export interface ToolOutputFace {
+  schema: unknown;
+  render: (args: Record<string, unknown>, value: unknown) => unknown;
+  presentationMeta?: (args: Record<string, unknown>, value: unknown) => unknown;
+}
+
 /** 注册侧原始工具定义（dsh ToolDefinition 的结构化最小面）。 */
 export interface RawToolDef {
   name: string;
   description: string;
   parameters: unknown;
+  /** 宿主强制（v0.17.0 起）：缺省 = rc.3 register 直接 TypeError（十件工具曾因此全静默未挂）。 */
+  output: ToolOutputFace;
   execute: (args: Record<string, unknown>, exec: ToolExecFace) => Promise<unknown> | unknown;
 }
 

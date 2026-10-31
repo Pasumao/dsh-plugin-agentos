@@ -362,23 +362,25 @@ test('v0.13.0 filterRows：ghost 一律挡掉（归档会话不进任何视图�
   assert.deepEqual(filterRows(null, null), []);
 });
 
-test('v0.14.0 设置纯函数：缺省/归一化/读写（自由数字 clamp、非法值回缺省、未知键丢弃）', () => {
+test('v0.17.0 设置纯函数：精简键面（32 控件→折叠组）+ 缺省/归一化/读写/clamp/未知键丢弃', () => {
   const { defaultSettings, normalizeSettings, loadSettings, saveSettings, constants } = internals;
-  // v0.14.0 扩充缺省面（自由数字 + 图表/KPI/强调色/缩放等新组）
+  // v0.17.0 精简缺省面：UI 可调只剩 rateWindow/zoom/accent + 两个折叠组键；
+  // 其余字段保留为内部常量（运行时消费）；kpi/showQueues 键面废弃。
   assert.deepEqual(defaultSettings(), {
     tab: 'overview',
-    rateWindow: 60, chartWindow: 120, sampleMs: 1000, pollSec: 10, // v0.14.2：10→60（平均速率语义）
-    animations: true, coreColumns: 0, accent: '', zoom: 100, decimals: 1,
+    rateWindow: 60, zoom: 100, accent: '',
+    advOpen: false, lookOpen: false,
+    chartWindow: 120, sampleMs: 1000, pollSec: 10,
+    animations: true, coreColumns: 0, decimals: 1,
     chartHeight: 110, chartUtil: true, chartTok: true, chartGrid: true,
-    kpi: { rate: true, util: true, inflight: true, queued: true, sessions: true },
-    showQueues: true, coreFill: 'rate', identOpen: false,
+    coreFill: 'rate', identOpen: false,
   });
-  assert.equal(constants.SETTINGS_KEY, 'dsh-plugin-agentos.settings.v1');
-  // 非法值逐键回缺省（原枚举档位值现在走 clamp：7 在 1–600 内合法收 7）
+  assert.equal(constants.SETTINGS_KEY, 'dsh-plugin-agentos.settings.v2');
+  // 非法值逐键回缺省（未知键 junk 丢弃；kpi/showQueues 已废弃——传入即弃）
   assert.deepEqual(
-    normalizeSettings({ tab: 'bogus', animations: 'yes', accent: 'red', junk: 1 }),
+    normalizeSettings({ tab: 'bogus', animations: 'yes', accent: 'red', junk: 1, kpi: { rate: false }, showQueues: false }),
     defaultSettings());
-  // 自由数字：原枚举外的档位照收（v0.14.0「能输入不写死」）；越界 clamp
+  // 自由数字 clamp（内部常量字段照常收敛，保证旧存量写回不越界）
   assert.equal(normalizeSettings({ rateWindow: 7 }).rateWindow, 7);
   assert.equal(normalizeSettings({ rateWindow: 45 }).rateWindow, 45);
   assert.equal(normalizeSettings({ chartWindow: 600 }).chartWindow, 600);
@@ -388,14 +390,11 @@ test('v0.14.0 设置纯函数：缺省/归一化/读写（自由数字 clamp、�
   assert.equal(normalizeSettings({ zoom: 200 }).zoom, 150);
   assert.equal(normalizeSettings({ decimals: 5 }).decimals, 2);
   assert.equal(normalizeSettings({ coreColumns: 99 }).coreColumns, 16);
-  assert.equal(normalizeSettings({ coreFill: 'busy' }).coreFill, 'busy');
-  assert.equal(normalizeSettings({ coreFill: 'x' }).coreFill, 'rate');
   assert.deepEqual(normalizeSettings({ accent: '#4cc07c' }).accent, '#4cc07c');
   assert.deepEqual(normalizeSettings({ accent: '#4cc' }).accent, '');
-  // kpi 子对象：合法布尔收、非法回缺省、缺对象整组缺省
-  assert.deepEqual(normalizeSettings({ kpi: { rate: false, junk: 1 } }).kpi,
-    { rate: false, util: true, inflight: true, queued: true, sessions: true });
-  assert.deepEqual(normalizeSettings({ kpi: 'nope' }).kpi, defaultSettings().kpi);
+  // v0.17.0 折叠组键：布尔归一
+  assert.equal(normalizeSettings({ advOpen: true }).advOpen, true);
+  assert.equal(normalizeSettings({ lookOpen: 'yes' }).lookOpen, false);
   // 合法值保留（partial 合并）
   assert.equal(normalizeSettings({ rateWindow: 30, animations: false }).animations, false);
   // 读写走注入 storage（内存 Map 形状的 getItem/setItem）
@@ -412,11 +411,10 @@ test('v0.14.0 设置纯函数：缺省/归一化/读写（自由数字 clamp、�
   assert.deepEqual(loadSettings(fake), defaultSettings());
   assert.deepEqual(loadSettings(null), defaultSettings());
   assert.equal(saveSettings({ rateWindow: 5 }, null), false);
-  // v0.14.2 迁移：历史缺省 rateWindow=10 → 60（平均速率语义）；显式 5 不迁移
+  // v0.17.0：v0.14.2 的 10→60 键内迁移随换钥退役——显式 10 就存 10、读 10
+  //（loadSettings 注释承诺「不再被迁移」从此为真）
   store.set(constants.SETTINGS_KEY, JSON.stringify({ rateWindow: 10 }));
-  assert.equal(loadSettings(fake).rateWindow, 60);
-  store.set(constants.SETTINGS_KEY, JSON.stringify({ rateWindow: 5 }));
-  assert.equal(loadSettings(fake).rateWindow, 5);
+  assert.equal(loadSettings(fake).rateWindow, 10);
 });
 
 test('v0.14.2 速率引擎：分母时间加权（观察时刻锚定）——停采的 key 速率随时间衰减', () => {

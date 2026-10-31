@@ -774,7 +774,18 @@ export function apply(ctx: HostContext, config: unknown): void {
       return
     }
     const memTools = createMemTools({ memPoolFor: (cwd) => memPoolFor(cwd), onSessionSeen })
-    for (const def of memTools) { toolsSvc.register(def); registeredToolNames.push(def.name) }
+    // v0.17.0 逐工具 fail-open：一件被宿主拒不再拖垮整批——v0.16.0 及以前 rc.3 宿主
+    // 对 mem_alloc 缺 output 抛 TypeError，整批十件静默未挂（桌面 stderr 被丢弃，
+    // 故障不可见；headless 才暴露）。成功/拒绝都落 stderr 供 headless 复核。
+    const registerOne = (def: RawToolDef): void => {
+      try {
+        toolsSvc.register(def)
+        registeredToolNames.push(def.name)
+      } catch (e: unknown) {
+        stderr(`tool ${def.name} registration rejected by host: ${String((e as Error)?.message ?? e)} (§12.4 fail-open per-tool)`)
+      }
+    }
+    for (const def of memTools) registerOne(def)
     if (trackedConsoleHost !== null) {
       const consoleTools = createConsoleTools({
         consoleHost: trackedConsoleHost,
@@ -783,7 +794,10 @@ export function apply(ctx: HostContext, config: unknown): void {
         // v0.12.0：console 子模块开关（面板关掉 = 工具结构化拒绝，重开即恢复）。
         isEnabled: () => modEnabled('console'),
       })
-      for (const def of consoleTools) { toolsSvc.register(def); registeredToolNames.push(def.name) }
+      for (const def of consoleTools) registerOne(def)
+    }
+    if (registeredToolNames.length > 0) {
+      stderr(`tools registered: ${registeredToolNames.join(',')}`)
     }
   })
 

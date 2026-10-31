@@ -1,5 +1,37 @@
 # Changelog
 
+## 0.17.0（工具契约 P1 修复 + 设置页精简批）
+
+> 2026-10-31：面板设置页验收（headless 克隆 + 浏览器自动化 32 控件逐项点检）的
+> 两项直接产出——验收顺带实证的 **P1 工具注册缺陷** + 设置页必要性评估的落地。
+
+- **🔴 P1 工具注册修复（mem 九件 + console 两件自 rc.3 宿主起全静默未挂）**：
+  app.asar 实证 0.2.1-rc.3 宿主 `dsh-tools` register **强制** `output: { schema,
+  render, presentationMeta? }`（缺省即 TypeError），且逐调用对 execute 返回值做
+  无损 JSON 快照（Buffer 拒收）+ schema 校验（raw 子集）。`RawToolDef` 自
+  v0.7.0-pre 从未声明 output ⇒ `mem_alloc` 注册即抛，整批 catch 令十件工具
+  **全部静默消失**（桌面 stderr 被丢弃，故障不可见）。修法：新增
+  `src/tools/output.ts`（TOOL_OUTPUT_SPECS 逐名登记 + withToolOutputs 工厂出口
+  强制挂载 + jsonSafeMemData Buffer→UTF-8/base64 无损归一）；`RawToolDef.output`
+  必填；注册改**逐工具 fail-open** + 成功落 `tools registered: …` 日志；
+  mem_read data 恒字符串（二进制页 `base64:true`）。回归：
+  tests/p5b/tool-output-contract.test.mjs 六用例 + 真宿主校验器实证
+  （11/11 register + 26/26 值 + 11/11 render）。
+- **设置页精简（32 控件 → 常驻 2 + 两折叠组）**：原则 = 观测面板不是配置中心。
+  常驻「运行时开关」（调度网关安全阀，note 注明关闭态跨重启保持）+「处理器信息」；
+  默认折叠「高级·调度」（tok/s 窗口 + rpm/预留槽/park 水位/预算两限额 + 动作回执）
+  与「外观」（缩放/强调色）；**撤下** sampleMs/pollSec/decimals/coreColumns/
+  coreFill/animations/图表五项/KPI 五 chips（恒全显）/模块六 chips（回归
+  agentos-modules.json + admin API）/queueDeadlineMode（配置已定 adaptive）。
+  字段常量化保留运行时消费（默认 1s 采样/10s 轮询/自动列数不变）。
+- **顺修四件**：rpm 现值浮点尾数（scheduler.adminConfigSnapshot 源头取整）；
+  `showQueues` 死设置删除；SETTINGS_KEY 换 **v2**（v0.14.2 的 10→60 键内迁移
+  注释失实——无条件迁移使显式 10 永存不住——随换钥退役）；25% 网格开关无障碍名
+  与动画文案缺右括号随 UI 撤下消失。
+- 回归：selfcheck 15 + smoke 29 + shellcheck 21 + node:test 796（790+6 新契约
+  用例，client 32 绿含设置用例重写；全量并发下轮换出现的 audit-flush/ENOTEMPTY
+  flake 属预存定案——两轮全量失败集不同，单跑复绿）。
+
 ## 0.16.0（面板观测口径修正批 — 队列深度采样混叠 + tok/s 虚高 10×）
 
 > 2026-10-31：以真机十并发审计窗（150/150 ok，12:25-12:28）逐条实证定位的两个

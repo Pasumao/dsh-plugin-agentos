@@ -15,7 +15,9 @@
  * 零依赖：不 import 内核实现（ConsoleHost 由壳层注入）。
  */
 import type { RawToolDef, ToolExecFace } from './types.js';
+import type { PendingToolDef } from './output.js';
 import { sessionIdOf, cwdOf } from './types.js';
+import { withToolOutputs } from './output.js';
 
 /** 壳层注入的 ConsoleHost 结构化最小面（与 src/console/host.ts 实现对齐）。 */
 export interface ConsoleHostToolFace {
@@ -65,7 +67,7 @@ export function createConsoleTools(deps: ConsoleToolsDeps): RawToolDef[] {
   const gated = (): boolean => deps.isEnabled !== undefined && deps.isEnabled() === false;
   const sidOf = (exec: ToolExecFace): string | null => sessionIdOf(exec);
 
-  const run: RawToolDef = {
+  const run: PendingToolDef = {
     name: 'console_run',
     description:
       '在持久控制台执行命令。mode=sync（默认）短命令内联返回；mode=async 立即返回 jobId 后台执行；' +
@@ -115,7 +117,7 @@ export function createConsoleTools(deps: ConsoleToolsDeps): RawToolDef[] {
     },
   };
 
-  const status: RawToolDef = {
+  const status: PendingToolDef = {
     name: 'console_status',
     description:
       '查询托管 job 状态与增量输出。首查不带 since；done=false 时带 since=nextOffset 续读。' +
@@ -144,5 +146,5 @@ export function createConsoleTools(deps: ConsoleToolsDeps): RawToolDef[] {
     },
   };
 
-  return [run, status];
+  return withToolOutputs([run, status]);
 }

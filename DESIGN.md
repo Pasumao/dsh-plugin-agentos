@@ -1420,7 +1420,7 @@ node assert.mjs --exp E2-a --mock http://127.0.0.1:9001 --report <绝对路径>/
 
 ### 29.5 v2.3 ↔ TS 实现审计登记册（22 条）
 
-> 来源：2026-10-21 v0.10.0 批前的 **DESIGN v2.3 ↔ `src/` 全量对照审计**（逐条编号原件见 [`设计说明.md`](设计说明.md)「v0.10.0 审计登记」小节）。总数 22 = 高×2 + 中×9 + 低×11。账务（2026-10-25 定版批复核）：**v0.10.0 批内修 4 条**（⑥⑨⑭⑯）；**高-1/高-2 两专项批清 2 条**（v0.11.0，2026-10-24）；**v2.4 整理 + v0.11.0 中批 + 2026-10-25 定版批清 13 条**（③④⑤⑦⑧⑩⑪⑫⑬⑮⑳㉑㉒）；**余 3 条登记待批**（⑰⑱⑲，低危配置口/头消费项）。**v0.15.1（2026-10-31）增登 2 条**：㉓（真机 P0 级缺陷，即日销账）+ ㉔（多 key 语义待批）。**v0.16.0（2026-10-31）增登 1 条**：㉕（面板观测口径双失真，即日销账）。本节是登记项的正文登记处——修复时须回本节与设计说明原件同步销账。
+> 来源：2026-10-21 v0.10.0 批前的 **DESIGN v2.3 ↔ `src/` 全量对照审计**（逐条编号原件见 [`设计说明.md`](设计说明.md)「v0.10.0 审计登记」小节）。总数 22 = 高×2 + 中×9 + 低×11。账务（2026-10-25 定版批复核）：**v0.10.0 批内修 4 条**（⑥⑨⑭⑯）；**高-1/高-2 两专项批清 2 条**（v0.11.0，2026-10-24）；**v2.4 整理 + v0.11.0 中批 + 2026-10-25 定版批清 13 条**（③④⑤⑦⑧⑩⑪⑫⑬⑮⑳㉑㉒）；**余 3 条登记待批**（⑰⑱⑲，低危配置口/头消费项）。**v0.15.1（2026-10-31）增登 2 条**：㉓（真机 P0 级缺陷，即日销账）+ ㉔（多 key 语义待批）。**v0.16.0（2026-10-31）增登 1 条**：㉕（面板观测口径双失真，即日销账）。**v0.17.0（2026-10-31）增登 1 条**：㉖（rc.3 宿主工具 output 契约缺声明致十一件工具全静默未挂〔真机 P1，headless 引导实证〕+ 设置页精简，即日销账）。本节是登记项的正文登记处——修复时须回本节与设计说明原件同步销账。
 
 **高（大手术，专项批）**：
 
@@ -1455,6 +1455,8 @@ node assert.mjs --exp E2-a --mock http://127.0.0.1:9001 --report <绝对路径>/
 **已修销账**（v0.10.0 批内）：⑥ C7 loop-lag 数据源（读不存在的 `/scheduler/self` 恒 unknown → 改读 health `self.p95`，E8 阈值告警复活）；⑨⑭⑯ 随限额进配置 / 影子告警可测化 / 文档勘误批内销账（逐条见设计说明原件）。
 
 **遗留勘误（待拍板，不占登记编号）**：① VERSION 漏升史（v0.9.0 发版时 0.8.0 未升、v0.10.0 直跳补齐——发版三件套纪律见 §30.1 批 A）；② 壳层 AuditLog 实落 `logDir/agentos-shell.ndjson` 与网关 `scheduler.ndjson` 双文件（目录名带后缀的构造语义，修法动 stats.ts 构造，见 `docs/budget-limits-notes.md` §7）。
+
+- **㉖**［§9.2/§8.1 工具面 + §11 客户端设置页］**rc.3 宿主强制工具 output 契约——十一件工具全静默未注册（真机 P1）+ 设置页 32 控件过度暴露** ✅ **已落地（v0.17.0，2026-10-31）**：**工具面**：app.asar 实证（`dsh-tools@0.2.1-rc.5` register 静态闸 index.js:2974-2979）宿主强制每工具 `output: { schema, render, presentationMeta? }`，且逐调用对 execute 返回值做无损 JSON 快照（**Buffer 拒收**）+ schema 校验（raw 子集：`required` 只认对象层字符串数组）；`RawToolDef` 自 v0.7.0-pre 从未声明 output ⇒ rc.3 起 `mem_alloc` 注册即 TypeError，`mountOnService` 整批 catch 令 mem 九件+console 两件**全部静默未挂**（桌面 stderr 被丢弃故不可见，headless 引导才暴露——10-25「工具面 mem 八件+console 两件」基线系测试床计数非真机注册结果）。修法 = ① 新 `src/tools/output.ts` 统一契约落点（`TOOL_OUTPUT_SPECS` 逐名登记 + `withToolOutputs` 工厂出口强制挂载 + `jsonSafeMemData` Buffer→UTF-8 文本/base64 无损归一）；② `RawToolDef.output` 必填（编排期漏登记响亮失败）；③ index.ts 注册改**逐工具 fail-open**（一件被拒不拖垮整批）+ 成功落 `tools registered: …` 日志供 headless 复核；④ mem_read 工具面 data 恒字符串（二进制页 `base64:true`，与 mem_write 参数对称）。回归 = tests/p5b/tool-output-contract.test.mjs 六用例（宿主 register 闸 + schema 子集 + 值校验 + render 块 + Buffer 双路，桩复刻入仓；真宿主校验器 11/11 register + 26/26 值 + 11/11 render 会话内实证）；headless 复验 boot stderr `tools registered: mem_alloc,…` 且无 `registration failed`。**设置页**：32 控件精简为常驻 2（调度网关安全阀 + 处理器信息）+ 两个默认折叠组（「高级·调度」= tok/s 窗口 + rpm/预留槽/park 水位/预算两限额 + 动作回执；「外观」= 缩放/强调色）；撤下 sampleMs/pollSec/decimals/coreColumns/coreFill/animations/chart 五项/KPI 五 chips/模块六 chips/queueDeadlineMode（字段常量化保留运行时消费；模块开关回归 agentos-modules.json + admin API 调试口，消除误关跨重启持久隐患；v0.16.0 宿主秒桶峰值已替代快采样诉求）。顺修：rpm 现值浮点尾数（scheduler.adminConfigSnapshot 源头 `Math.round`，rpm 语义恒整）、`showQueues` 死设置删除（键面废弃）、SETTINGS_KEY 换 v2（v0.14.2 的 10→60 键内迁移注释失实——无条件迁移使显式 10 永存不住——随换钥退役）、25% 网格开关无障碍名缺失与动画文案缺右括号随 UI 撤下消失。localStorage `dsh-plugin-agentos.settings.v2` 一次性回缺省。回归 = client 32 绿（设置纯函数用例重写：精简键面/clamp/折叠组布尔/迁移退役断言）。
 
 ## 30. 分阶段实施 P0.5–P9
 

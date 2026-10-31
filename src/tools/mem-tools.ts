@@ -21,7 +21,9 @@
  * MemPoolToolFace，tests/p5b 以 stub 注入锁定。
  */
 import type { RawToolDef, ToolExecFace } from './types.js';
+import type { PendingToolDef } from './output.js';
 import { sessionIdOf, cwdOf } from './types.js';
+import { jsonSafeMemData, withToolOutputs } from './output.js';
 
 /** 壳层注入的 MemPool 结构化最小面（与 src/mem/pool.ts 实现逐签名对齐）。 */
 export interface MemPoolToolFace {
@@ -79,7 +81,7 @@ export function createMemTools(deps: MemToolsDeps): RawToolDef[] {
     properties: Record<string, unknown>,
     required: string[],
     run: (pool: MemPoolToolFace, args: Record<string, unknown>, exec: ToolExecFace) => unknown,
-  ): RawToolDef => ({
+  ): PendingToolDef => ({
     name,
     description,
     parameters: { type: 'object', properties, required },
@@ -102,15 +104,15 @@ export function createMemTools(deps: MemToolsDeps): RawToolDef[] {
     },
   });
 
-  return [
+  return withToolOutputs([
     def('mem_alloc', '在 .agent-mem 开一页具名内存（超配额拒绝，返回用量）。易失：会话归档即清空。',
       { name: { type: 'string', description: '页名（会话内唯一）' }, bytes: { type: 'number', description: '字节大小' } },
       ['name', 'bytes'],
       (pool, args, exec) => withSession(exec, (sid) => okResult(pool.alloc(sid, String(args.name), num(args.bytes) ? args.bytes : 0)))),
-    def('mem_read', '读取 .agent-mem 页内容与元数据（maxBytes 防超读）。',
+    def('mem_read', '读取 .agent-mem 页内容与元数据（maxBytes 防超读）。data 为 UTF-8 文本；二进制页以 base64:true 返回（base64 解码后即原始字节）。',
       { name: { type: 'string' }, maxBytes: { type: 'number', description: '可选，最多读取的字节数' } },
       ['name'],
-      (pool, args, exec) => withSession(exec, (sid) => okResult(num(args.maxBytes) ? pool.read(sid, String(args.name), { maxBytes: args.maxBytes }) : pool.read(sid, String(args.name))))),
+      (pool, args, exec) => withSession(exec, (sid) => okResult(jsonSafeMemData(num(args.maxBytes) ? pool.read(sid, String(args.name), { maxBytes: args.maxBytes }) : pool.read(sid, String(args.name)))))),
     def('mem_write', '写入 .agent-mem 页（text 或 base64）。',
       { name: { type: 'string' }, content: { type: 'string', description: '文本内容' }, base64: { type: 'boolean', description: 'true = content 为 base64' } },
       ['name', 'content'],
@@ -139,5 +141,5 @@ export function createMemTools(deps: MemToolsDeps): RawToolDef[] {
     def('mem_stat', '查看内存池用量：本会话/全局水位/驱逐历史（任务管理器同源数据）。',
       {}, [],
       (pool) => okResult(pool.stat())),
-  ];
+  ]);
 }
