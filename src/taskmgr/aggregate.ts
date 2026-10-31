@@ -86,6 +86,16 @@ export async function aggregateSnapshot(
   let upstreamQueued = 0;
   const queuesTotal = { high: 0, normal: 0, batch: 0 };
   const upstreamViews: TaskSnapshot['totals']['upstreams'] = [];
+  // v0.16.0 additive：区间峰值 Σ（宿主秒桶环形近 ≤3s max，消 1Hz 点采样混叠）
+  let queuesPeakTotal = 0;
+  let pressurePeakTotal = 0;
+  // v0.16.0 additive：usage 两列 Σ（生成/摄入拆分——面板 tok/s 口径修正）与
+  // 生成速率 EMA 的 busy 加权平均（per-slot 值；busy=0 的 upstream 不加权）
+  let outputTokensTotal: number | undefined;
+  let inputTokensTotal: number | undefined;
+  let estWeighted = 0;
+  let estBusy = 0;
+  let estSampledAt = 0;
   const upstreams = stats?.upstreams ?? {};
   for (const id of Object.keys(upstreams)) {
     const u = upstreams[id];
@@ -101,6 +111,19 @@ export async function aggregateSnapshot(
     queuesTotal.high += q.high;
     queuesTotal.normal += q.normal;
     queuesTotal.batch += q.batch;
+    if (typeof u.queuesPeak === 'number') queuesPeakTotal += u.queuesPeak;
+    if (typeof u.pressurePeak === 'number') pressurePeakTotal += u.pressurePeak;
+    if (u.usage !== undefined) {
+      outputTokensTotal = (outputTokensTotal ?? 0) + u.usage.outputTokens;
+      inputTokensTotal = (inputTokensTotal ?? 0) + u.usage.inputTokens;
+    }
+    if (typeof u.estOutputTokPerSecPerSlot === 'number' && u.estOutputTokPerSecPerSlot > 0 && u.busy > 0) {
+      estWeighted += u.estOutputTokPerSecPerSlot * u.busy;
+      estBusy += u.busy;
+    }
+    if (typeof u.estOutputTokSampledAt === 'number' && u.estOutputTokSampledAt > estSampledAt) {
+      estSampledAt = u.estOutputTokSampledAt;
+    }
     // v0.13.0 additive：per-upstream 容量视图（客户端核心矩阵按 upstream 分组）
     upstreamViews.push({ id, busy: u.busy, sem: u.sem?.current ?? 0, queues: q });
   }
@@ -117,6 +140,13 @@ export async function aggregateSnapshot(
   const cumulativeTokens = stats?.identityTokens ?? null;
   const cumulativeOf = (key: string): number | null => {
     const v = cumulativeTokens?.[key];
+    return typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : null;
+  };
+  // v0.16.0 additive：身份累计**生成** token（output 列；精确台账行才拆得动，
+  // 归因估读行只有 input+output 合计——不拆，客户端回退合计口径）
+  const cumulativeTokensOut = stats?.identityTokensOut ?? null;
+  const cumulativeOutOf = (key: string): number | null => {
+    const v = cumulativeTokensOut?.[key];
     return typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : null;
   };
   // v0.14.2 additive：会话级归因（identity 键空间 sess:/pfx: 不相交时的插件层
@@ -154,9 +184,13 @@ export async function aggregateSnapshot(
       mem: { bytes: memBytes, limitBytes: mem ? mem.poolLimitBytes : 0 },
       lastTokens: token,
       // 精确台账（sess: 身份）优先；缺席回退 v0.14.2 归因值（估读——带标记，
-      // 客户端速率引擎照常按 tokensTotal 差分得 tok/s）
+      // 客户端速率引擎照常按 tokensTotal 差分得 tok/s）。v0.16.0：精确路径
+      // 同步拆出 tokensOutputTotal（生成口径；归因路径无 output 拆分不挂）。
       ...(cumulativeOf(key) !== null
-        ? { tokensTotal: cumulativeOf(key) }
+        ? {
+            tokensTotal: cumulativeOf(key),
+            ...(cumulativeOutOf(key) !== null ? { tokensOutputTotal: cumulativeOutOf(key) } : {}),
+          }
         : (() => {
             const a = attributedOf(seed.sessionId);
             if (a === null) return { tokensTotal: null };
@@ -234,6 +268,7 @@ export async function aggregateSnapshot(
         mem: { bytes: 0, limitBytes: 0 },
         lastTokens: tokenMap.get(key) ?? null,
         tokensTotal: cumulativeOf(key),
+        ...(cumulativeOutOf(key) !== null ? { tokensOutputTotal: cumulativeOutOf(key) } : {}),
         live: true,
       });
     }
@@ -245,7 +280,19 @@ export async function aggregateSnapshot(
   extraRows.sort((a, b) => tierOf(a) - tierOf(b) || byNameThenKey(a, b));
 
   // ---- totals：在途/排队有 identities 按行合计，否则 upstreams busy/queues 兜底 ----
+  // v0.16.0 additive 扩展（两分支同构）：queuesPeak/pressurePeak（区间峰值 Σ）、
+  // outputTokensTotal/inputTokensTotal（usage 两列 Σ，全池无 usage 数据则缺席）、
+  // estOutputTokPerSecPerSlot（EMA busy 加权平均；无 busy 加权样本则缺席）与
+  // estOutputTokSampledAt（max 喂样时刻，客户端新鲜度判定）。
   let totals = emptyTotals();
+  const totalsExtra = (): Partial<TaskSnapshot['totals']> => ({
+    ...(queuesPeakTotal > 0 ? { queuesPeak: queuesPeakTotal } : {}),
+    ...(pressurePeakTotal > 0 ? { pressurePeak: pressurePeakTotal } : {}),
+    ...(outputTokensTotal !== undefined ? { outputTokensTotal } : {}),
+    ...(inputTokensTotal !== undefined ? { inputTokensTotal } : {}),
+    ...(estBusy > 0 ? { estOutputTokPerSecPerSlot: estWeighted / estBusy } : {}),
+    ...(estSampledAt > 0 ? { estOutputTokSampledAt: estSampledAt } : {}),
+  });
   if (stats) {
     if (identities) {
       let inFlight = 0;
@@ -258,9 +305,9 @@ export async function aggregateSnapshot(
         inFlight += r.inFlight;
         queued += r.queued;
       }
-      totals = { inFlight, queued, slotUsed, slotCap, queues: queuesTotal, upstreams: upstreamViews };
+      totals = { inFlight, queued, slotUsed, slotCap, queues: queuesTotal, upstreams: upstreamViews, ...totalsExtra() };
     } else {
-      totals = { inFlight: slotUsed, queued: upstreamQueued, slotUsed, slotCap, queues: queuesTotal, upstreams: upstreamViews };
+      totals = { inFlight: slotUsed, queued: upstreamQueued, slotUsed, slotCap, queues: queuesTotal, upstreams: upstreamViews, ...totalsExtra() };
     }
   }
 

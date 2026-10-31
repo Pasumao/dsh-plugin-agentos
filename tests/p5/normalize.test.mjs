@@ -149,3 +149,56 @@ test('normalize：payload 非 Object → null（调用方按网关未起兜底�
   // 空 Object：空种子（非 null——端点在场；identities/identityTokens 恒落键）
   assert.deepEqual(normalizeSchedulerStats({}), { upstreams: {}, identities: {}, identityTokens: {} });
 });
+
+// ---------- v0.16.0：区间峰值 / usage 两列 / 生成速率 EMA 透出（additive，缺席不挂键） ----------
+
+test('normalize v0.16.0：queuesPeak/pressurePeak/usage/est 透出 + identityTokensOut 拆分（生成口径）', () => {
+  const raw = ledgerPayload();
+  raw.upstreams.glm.queuesPeak = 9;
+  raw.upstreams.glm.pressurePeak = 12;
+  raw.upstreams.glm.usage = { inputTokens: 272732, outputTokens: 30513, cacheReadTokens: 3797760, cacheWriteTokens: 0, totalTokens: 100, requests: 150, usageAbsent: 0 };
+  raw.upstreams.glm.estOutputTokPerSecPerSlot = 33.5;
+  raw.upstreams.glm.estOutputTokSamples = 150;
+  raw.upstreams.glm.estOutputTokSampledAt = 1730000000000;
+  raw.scheduler.identities = raw.identities; // 两级回退：顶层优先，缺席读 scheduler.identities
+  delete raw.identities;
+  const seed = normalizeSchedulerStats(raw);
+  // additive 透出（原字段不动）
+  assert.equal(seed.upstreams.glm.queuesPeak, 9);
+  assert.equal(seed.upstreams.glm.pressurePeak, 12);
+  assert.deepEqual(seed.upstreams.glm.usage, { inputTokens: 272732, outputTokens: 30513 });
+  assert.equal(seed.upstreams.glm.estOutputTokPerSecPerSlot, 33.5);
+  assert.equal(seed.upstreams.glm.estOutputTokSampledAt, 1730000000000);
+  // idle upstream 无新字段 → 不挂键（缺席语义，exactOptionalPropertyTypes 纪律）
+  assert.equal('queuesPeak' in seed.upstreams.idle, false);
+  assert.equal('usage' in seed.upstreams.idle, false);
+  // identityTokensOut：output 列拆分（input+output 合计照旧）
+  assert.equal(seed.identityTokens['sess:abc'], 1500);
+  assert.equal(seed.identityTokensOut['sess:abc'], 500);
+  assert.equal('pfx:cls' in (seed.identityTokensOut ?? {}), false, 'output=0 → 不挂');
+});
+
+test('normalize v0.16.0：新字段防御——非法值/旧网关形状一律收敛缺席', () => {
+  const raw = {
+    upstreams: {
+      glm: {
+        busy: 1, sem: 4, queues: { high: 0, normal: 0, batch: 0 },
+        queuesPeak: -5,            // 负数 → 不挂
+        pressurePeak: NaN,         // 非法 → 不挂
+        usage: { inputTokens: 'x', outputTokens: 10 }, // 半边非法 → 整段不挂
+        estOutputTokPerSecPerSlot: Infinity, // 非法 → 不挂
+        estOutputTokSampledAt: -1, // 非法 → 不挂
+      },
+    },
+    identities: { modes: {}, top: [{ key: 'pfx:a', inFlight: 0, queued: 0, tokens: { output: 'bad' } }] },
+  };
+  const seed = normalizeSchedulerStats(raw);
+  assert.equal('queuesPeak' in seed.upstreams.glm, false);
+  assert.equal('pressurePeak' in seed.upstreams.glm, false);
+  assert.equal('usage' in seed.upstreams.glm, false);
+  assert.equal('estOutputTokPerSecPerSlot' in seed.upstreams.glm, false);
+  assert.equal('estOutputTokSampledAt' in seed.upstreams.glm, false);
+  assert.equal('identityTokensOut' in seed, false, '无有效 output → identityTokensOut 缺席');
+  // 空种子形状不变（identityTokensOut 只在有值时挂键）
+  assert.deepEqual(normalizeSchedulerStats({}), { upstreams: {}, identities: {}, identityTokens: {} });
+});

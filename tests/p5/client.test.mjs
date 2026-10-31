@@ -658,3 +658,112 @@ test('§10.2 createStream：URL 带 ?token=；帧解析→onFrame；坏帧静默
     globalThis.fetch = savedFetch;
   }
 });
+
+// ================= v0.16.0 Bug A/B：生成口径速率 + 队列卡区间峰值 =================
+
+test('v0.16.0 pickRate/effectiveRates：生成口径（output 差分）优先，合计口径回退', () => {
+  const { pickRate, effectiveRates } = internals;
+  const rates = { 'pfx:a': 1657, 'pfx:b': 100 };   // input+output 合计口径（旧）
+  const ratesOut = { 'pfx:a': 167 };                // 生成口径（新）
+  assert.equal(pickRate('pfx:a', ratesOut, rates), 167, '有生成拆分 → 用生成口径');
+  assert.equal(pickRate('pfx:b', ratesOut, rates), 100, '无拆分 → 回退合计口径');
+  assert.equal(pickRate('pfx:c', ratesOut, rates), 0, '都无 → 0');
+  assert.equal(pickRate('pfx:a', undefined, rates), 1657, '无 ratesOut 表 → 合计口径');
+  const eff = effectiveRates(ratesOut, rates);
+  assert.equal(eff['pfx:a'], 167);
+  assert.equal(eff['pfx:b'], 100);
+  // 只在 ratesOut 有的 key 也在生效表里
+  const eff2 = effectiveRates({ 'pfx:z': 5 }, null);
+  assert.equal(eff2['pfx:z'], 5);
+  assert.deepEqual(effectiveRates(null, null), {});
+});
+
+test('v0.16.0 totalsView：区间峰值/池级拆分/EMA 估计防御收敛（旧 wire 缺席 → 0/null）', () => {
+  const { totalsView } = internals;
+  const t = totalsView({
+    inFlight: 1, queued: 2, slotUsed: 3, slotCap: 4,
+    queues: { high: 1, normal: 1, batch: 0 },
+    queuesPeak: 9, pressurePeak: 12,
+    outputTokensTotal: 30513, inputTokensTotal: 272732,
+    estOutputTokPerSecPerSlot: 33.4, estOutputTokSampledAt: 1730000000000,
+  });
+  assert.equal(t.queuesPeak, 9);
+  assert.equal(t.pressurePeak, 12);
+  assert.equal(t.outputTokensTotal, 30513);
+  assert.equal(t.inputTokensTotal, 272732);
+  assert.equal(t.estOutputTokPerSecPerSlot, 33.4);
+  assert.equal(t.estOutputTokSampledAt, 1730000000000);
+  const legacy = totalsView({ inFlight: 1 });
+  assert.equal(legacy.queuesPeak, 0);
+  assert.equal(legacy.pressurePeak, 0);
+  assert.equal(legacy.outputTokensTotal, null);
+  assert.equal(legacy.inputTokensTotal, null);
+  assert.equal(legacy.estOutputTokPerSecPerSlot, null);
+  assert.equal(legacy.estOutputTokSampledAt, null);
+  // 非法值（负峰值/负累计/非正估计）收敛
+  const bad = totalsView({ queuesPeak: -1, outputTokensTotal: -5, estOutputTokPerSecPerSlot: 0 });
+  assert.equal(bad.queuesPeak, 0);
+  assert.equal(bad.outputTokensTotal, null);
+  assert.equal(bad.estOutputTokPerSecPerSlot, null);
+});
+
+test('v0.16.0 renderQueues：卡头「在途 X ＋ 等待 Y（峰值 Z）」+ 峰值行 + onReset 复位', () => {
+  // 共享 fake react 丢弃 children（createElementCalls 只记 tag）——检树需保留
+  // children 的第二个实例：factory 是纯函数，直接再调一次得独立 internals。
+  const rich = shims.loaderCalls[0].factory((spec) => {
+    if (spec !== 'react') throw new Error('unexpected require: ' + spec);
+    return { createElement: (...args) => ({ tag: args[0], props: args[1], children: args.slice(2) }) };
+  });
+  const { renderQueues } = rich.__internals;
+  let resetCalls = 0;
+  const el = renderQueues({ high: 2, normal: 1, batch: 0 }, {
+    inFlight: 5, waitPeak: 9, pressurePeak: 12,
+    onReset: () => { resetCalls++; },
+  });
+  // 树形：div > [cardhead(title+sub), qrow×3, peakRow]
+  const head = el.children[0];
+  assert.equal(head.children[0].children[0], '调度队列');
+  assert.equal(head.children[1].children[0], '在途 5 ＋ 等待 3（峰值 12）', '卡头合计 = 在途+等待+峰值');
+  assert.equal(typeof head.props.onClick, 'function', '卡头可点击');
+  head.props.onClick();
+  assert.equal(resetCalls, 1, '点击触发复位回调');
+  assert.equal(head.props.style.cursor, 'pointer');
+  const rows = el.children[1];
+  assert.deepEqual(rows.map((r) => r.children[0].children[0]), ['高优', '普通', '批量']);
+  const peakRow = el.children[2];
+  assert.equal(peakRow.children[0].children[0], '峰值');
+  assert.match(peakRow.children[1].children[0], /等待 9 · 含在途 12/);
+  assert.equal(peakRow.children[2].children[0], '9', '右列显示等待峰值');
+  // 无 extra（旧调用形状）不炸：峰值为 0，onClick undefined
+  const bare = renderQueues({ high: 0, normal: 0, batch: 0 });
+  assert.equal(bare.children[0].children[1].children[0], '在途 0 ＋ 等待 0（峰值 0）');
+  assert.equal(bare.children[0].props.onClick, undefined);
+});
+
+test('v0.16.0 速率引擎三实例口径：行级生成差分与池级差分同引擎语义（output 口径 headline 数据源）', () => {
+  const { createRateEngine } = internals;
+  // 池级引擎：__pool_out__/__pool_in__ 两 key 差分 = 生成/摄入窗口均值（兜底副线）
+  const pool = createRateEngine(10);
+  let r = pool.observe([
+    { key: '__pool_out__', cum: 0 },
+    { key: '__pool_in__', cum: 0 },
+  ], 0);
+  assert.equal(r.total, 0);
+  r = pool.observe([
+    { key: '__pool_out__', cum: 30513 },
+    { key: '__pool_in__', cum: 272732 },
+  ], 30_000);
+  // 30s 窗口：生成 ≈1017 tok/s、摄入 ≈9091 tok/s（分开两 key，互不混入）
+  assert.ok(Math.abs(r.perKey['__pool_out__'] - 30513 / 30) < 1e-9);
+  assert.ok(Math.abs(r.perKey['__pool_in__'] - 272732 / 30) < 1e-9);
+  assert.ok(Math.abs(r.total - (30513 + 272732) / 30) < 1e-9, 'total = 两 key 合计（headline 兜底只取 __pool_out__）');
+  // 空闲归零：平峰样本滑过停流时刻 → 窗口均值归零（不挂残值）
+  for (let t = 31; t <= 45; t++) {
+    r = pool.observe([
+      { key: '__pool_out__', cum: 30513 },
+      { key: '__pool_in__', cum: 272732 },
+    ], t * 1000);
+  }
+  assert.equal(r.perKey['__pool_out__'] || 0, 0, '生成副线空闲归零');
+  assert.equal(r.perKey['__pool_in__'] || 0, 0, '摄入副线空闲归零');
+});

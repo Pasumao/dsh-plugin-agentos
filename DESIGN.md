@@ -674,6 +674,23 @@ OS 类比：任务管理器/进程表。**阶段 P5——内核+壳接线完成�
 > `identities` 是台账快照 `{modes, top, tracked}` 非 Record ⇒ per-row 在途/排队恒 0；新增
 > `taskmgr/normalize.ts` 归一化（top[] 摊平 + `identityTokens`，防御式全收敛不抛）。
 
+> **v0.16.0 观测口径修正批（2026-10-31，真机十并发实证 150/150 ok 窗口；§29.5-㉕）**：
+> 两个面板显示失真——**A 队列深度混叠**：`totals.queues` 是 1Hz 点采样，而 queuedMs
+> 中位 1.42s/p90 5.97s 的排队尖峰几乎全部落在两次采样之间（真峰 9，面板只见 2-3）；
+> **B tok/s 虚高 10×**：`tokensTotal = input+output` 把 prompt 摄入（≈9× 于 output）算进
+> 差分（面板 1657 vs 真实生成 167）。**修法（wire 全 additive）**：① 调度核 Unit 秒桶环形
+> （3×1s）在 pushItem 记录队列深度/「在途+等待」压力的区间峰值——队列深度只在入队时
+> 增长故 push 瞬间即精确；**读取不消费**（statsSnapshot 多读者：/scheduler/stats、/health、
+> memberRecords 路由决策——复位语义会互相偷峰值，衰减靠环形过期）；wire 透出
+> `upstreams.queuesPeak/pressurePeak` → `totals.queuesPeak/pressurePeak`；面板队列卡
+> 「在途 X ＋ 等待 Y（峰值 Z）」+ 峰值行（本次开启以来 max，点击复位）。② usage 收尾
+> 一次性落账 ⇒ 逐秒真实生成速率原理上不可得（用户拍板接受数学拟合）：宿主 per-upstream
+> 维护 **EMA(output÷serviceMs)**（α=0.25，v0.14.3 请求级 serviceMs 采样供数）透出
+> `estOutputTokPerSecPerSlot(+Samples/SampledAt)`，聚合 busy 加权平均；台账/identityTokens/
+> TaskRow additive 拆 `tokensOutputTotal`（生成）/`inputTokensTotal`（摄入）两列；客户端
+> headline = EMA×当前在途（新鲜样本 ≤120s 优先）→ 池级 output 窗口差分兜底，摄入单列
+> 副线，空闲两路归零。
+
 ### 10.1 数据源（全部复用 dsh 既有能力，事件驱动不轮询）
 
 | 数据 | 来源 |
@@ -1403,7 +1420,7 @@ node assert.mjs --exp E2-a --mock http://127.0.0.1:9001 --report <绝对路径>/
 
 ### 29.5 v2.3 ↔ TS 实现审计登记册（22 条）
 
-> 来源：2026-10-21 v0.10.0 批前的 **DESIGN v2.3 ↔ `src/` 全量对照审计**（逐条编号原件见 [`设计说明.md`](设计说明.md)「v0.10.0 审计登记」小节）。总数 22 = 高×2 + 中×9 + 低×11。账务（2026-10-25 定版批复核）：**v0.10.0 批内修 4 条**（⑥⑨⑭⑯）；**高-1/高-2 两专项批清 2 条**（v0.11.0，2026-10-24）；**v2.4 整理 + v0.11.0 中批 + 2026-10-25 定版批清 13 条**（③④⑤⑦⑧⑩⑪⑫⑬⑮⑳㉑㉒）；**余 3 条登记待批**（⑰⑱⑲，低危配置口/头消费项）。**v0.15.1（2026-10-31）增登 2 条**：㉓（真机 P0 级缺陷，即日销账）+ ㉔（多 key 语义待批）。本节是登记项的正文登记处——修复时须回本节与设计说明原件同步销账。
+> 来源：2026-10-21 v0.10.0 批前的 **DESIGN v2.3 ↔ `src/` 全量对照审计**（逐条编号原件见 [`设计说明.md`](设计说明.md)「v0.10.0 审计登记」小节）。总数 22 = 高×2 + 中×9 + 低×11。账务（2026-10-25 定版批复核）：**v0.10.0 批内修 4 条**（⑥⑨⑭⑯）；**高-1/高-2 两专项批清 2 条**（v0.11.0，2026-10-24）；**v2.4 整理 + v0.11.0 中批 + 2026-10-25 定版批清 13 条**（③④⑤⑦⑧⑩⑪⑫⑬⑮⑳㉑㉒）；**余 3 条登记待批**（⑰⑱⑲，低危配置口/头消费项）。**v0.15.1（2026-10-31）增登 2 条**：㉓（真机 P0 级缺陷，即日销账）+ ㉔（多 key 语义待批）。**v0.16.0（2026-10-31）增登 1 条**：㉕（面板观测口径双失真，即日销账）。本节是登记项的正文登记处——修复时须回本节与设计说明原件同步销账。
 
 **高（大手术，专项批）**：
 
@@ -1433,6 +1450,7 @@ node assert.mjs --exp E2-a --mock http://127.0.0.1:9001 --report <绝对路径>/
 - **㉑㉒**［§13.1 等］零散文档与目录树布局数字 ✅ **v2.4 已清 + 2026-10-25 定版批复核补漏**：§13.1 树补 v0.11.0 实况（tests 700 用例与目录清单、proxy.ts 双形态注记）、§14.1 常量值速查抄自 src 实值。
 - **㉓**［§29.4-15］**单 key upstream 被 semCap 钳到 1（真机 P0 级）** ✅ **已落地（v0.15.1，2026-10-31）**：gateway 接线对每个 upstream 无条件 `setSemCap(alias, () => kp.activeCount())`，而单 key `activeCount()` 恒返 1 ⇒ enforce 态 `effectiveSemLimit = min(concurrency, 1) = 1`，**整网关任意时刻在途 ≤1**——「10 子代理全挤一个 API、面板只有一个核心、36 请求 44% 失败（9 QUEUE_TIMEOUT + 7 WATCHDOG）、排队中位 14s」的真根因；v0.14.3（serviceMs）/v0.14.4（身份盐/遥测）/v0.15.0（filler 反塌缩）三轮修复均在修 `min()` 左项，cap=1 地板无人触及。与 keys.ts 细则 3「单 key 时网关行为与无池现状完全一致」自相矛盾的根子 = keys.ts 接线建议第 3 条旧文「upstream 并发上限 = activeCount()（单 key 恒 1）」被照搬接线（0d1fd84 p2.6 起）。**修法**：接线加 `keys.length > 1 && enforce` 守卫——单 key 回落 `unit.semLimit()`（concurrency/AIMD 管），多 key 档封顶语义原样；keys.ts 细则 3 与接线建议同步定版。回归：`tests/keys/semcap-wiring.test.mjs` 四用例（单 key enforce 在途 ≥3〔旧代码实测 =1 复现 bug〕/ 双 key 封顶恰 =2 / shadow 不封顶 / 单 key 低并发回落恰 =concurrency）。
 - **㉔**［§29.4-15］**多 key 档 sem 封顶语义重审**（登记待批，随真实多 key 部署立项）：`cap = activeCount()` 隐含「每 key ≈1 并发」——对 GLM（单账号真实并发 ≈4-5）过紧，2 key 池被钳到 2；且 per-key 429 → 60s 冷却会把 cap 周期性打到 0-1（单 key 档靠细则 3 early-return 幸免，多 key 档会被冷却周期性掐死吞吐）。候选语义：`activeCount × perKeyConcurrency`（新增配置口）或彻底不封顶、靠 429 吸收/冷却 + AIMD 自然节流；与「多 key 只做故障轮转不做负载轮转」（pick 恒首选，在途全压首选 key）的现实组合下，封顶的原始动机（防 4 key 打爆）本身存疑。
+- **㉕**［§10/§11 观测口径］**面板双显示失真：队列深度 1Hz 采样混叠 + tok/s 口径把 prompt 摄入算进生成** ✅ **已落地（v0.16.0，2026-10-31）**：真机十并发实证窗（150/150 ok，2026-10-31 12:25-12:28）审计重建——① 109/150 请求 queuedMs>0、队列深度真峰 9，而 1Hz 点采样（`totals.queues`）只见 2-3（queuedMs 中位 1.42s/p90 5.97s 的尖峰几乎全落两次采样之间）；② `tokensTotal = input+output` 差分把 prompt 摄入（input 272,732 tok vs output 30,513 tok ≈ 9×）算进速率，面板 1657 tok/s vs 真实生成 167。**修法**：A = Unit 秒桶环形（3×1s）pushItem 记区间峰值（队列深度只在入队增长，push 瞬间即精确），**读取不消费**（statsSnapshot 三读者互不偷峰值，衰减靠环形过期）→ wire `queuesPeak/pressurePeak` → 面板「在途 X＋等待 Y（峰值 Z）」+ 峰值行（开启以来 max，点击复位）；B = 台账/identityTokens/TaskRow additive 拆 output/input 两列 + per-upstream EMA(output÷serviceMs)（α=0.25，v0.14.3 请求级 serviceMs 供数）busy 加权透出 `estOutputTokPerSecPerSlot` → 客户端 headline = EMA×在途（≤120s 新鲜样本优先）→ 池级 output 窗口差分兜底，摄入单列副线，空闲归零。调度语义零改动（v0.15.1 semCap 守卫不动；身份塌缩缺口〔pi-ai 无会话头〕仍归 P3 接管层独立立项）。回归：新增 13 用例（tests/sched 4：区间峰值读取不消费/秒桶过期/EMA 收敛/喂样守卫；tests/p5 5：normalize 透出+防御、totals Σ/加权、行级拆分；tests/p5/client 4：pickRate、totalsView 防御、renderQueues 峰值行+复位、池级引擎口径）——selfcheck 15 + smoke 29 + shellcheck 21 + node:test 790（777+13，全量并发下单例 ENOTEMPTY 竞态 flake 属预存，基线同样复现，复跑即绿）。
 
 **已修销账**（v0.10.0 批内）：⑥ C7 loop-lag 数据源（读不存在的 `/scheduler/self` 恒 unknown → 改读 health `self.p95`，E8 阈值告警复活）；⑨⑭⑯ 随限额进配置 / 影子告警可测化 / 文档勘误批内销账（逐条见设计说明原件）。
 

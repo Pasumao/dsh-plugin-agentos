@@ -78,6 +78,10 @@ export interface TaskRow {
   /** 累计 token（该身份台账 input+output 运行时合计；v0.13.0 additive——客户端
    *  按帧差分得 tok/s，宿主不做速率统计；无数据/网关旧形状 null）。 */
   tokensTotal: number | null;
+  /** v0.16.0 additive：累计**生成** token（该身份台账 output 列运行时合计；精确
+   *  台账行才携带——归因估读行只有 input+output 合计无法拆分，缺席 = 客户端
+   *  回退 tokensTotal 差分）。tok/s headline 口径修正的数据源（1657→167 实证批）。 */
+  tokensOutputTotal?: number | null;
   /** v0.14.2 additive：inFlight 来自启发式归因（剩余 slot busy 分给运行会话）——
    *  客户端标「≈」估读。缺席 = 精确值。仅 session 档行会出现。 */
   inFlightEst?: true;
@@ -130,6 +134,23 @@ export interface TaskSnapshot {
     queues: { high: number; normal: number; batch: number };
     /** per-upstream 容量视图（v0.13.0 additive；stats 缺席 = 空数组）。 */
     upstreams: UpstreamTotalsView[];
+    /** v0.16.0 additive：三队列深度合计的**区间峰值**（宿主秒桶环形近 ≤3s max，
+     *  Σ per-upstream；消 1Hz 点采样混叠——真峰 9 实证批）。无数据缺席。 */
+    queuesPeak?: number;
+    /** v0.16.0 additive：「在途＋等待」合计的区间峰值（同上口径）；客户端
+     *  队列卡头「在途 X ＋ 等待 Y（峰值 Z）」的 Z。无数据缺席。 */
+    pressurePeak?: number;
+    /** v0.16.0 additive：全池累计**生成** token（Σ per-upstream usage.outputTokens；
+     *  客户端池级窗口差分 = 真实平均生成速率兜底副线）。无 usage 数据缺席。 */
+    outputTokensTotal?: number;
+    /** v0.16.0 additive：全池累计 prompt 摄入 token（Σ usage.inputTokens；摄入副线）。 */
+    inputTokensTotal?: number;
+    /** v0.16.0 additive：瞬时生成速率估计的 per-slot 值（per-upstream 生成速率
+     *  EMA 的 busy 加权平均，tok/s per slot）；客户端 × slotUsed = 瞬时估计，
+     *  EMA 失效（无完成样本/超新鲜度）退回 outputTokensTotal 窗口差分。 */
+    estOutputTokPerSecPerSlot?: number;
+    /** v0.16.0 additive：估计新鲜度（最新喂样时刻 ms；>120s 旧值客户端不用）。 */
+    estOutputTokSampledAt?: number;
   };
 }
 
@@ -237,11 +258,28 @@ export interface TaskSessionSeed {
  *  Record；旧行为直接透传 /scheduler/stats 原始形状是**接线 bug**——台账快照
  *  是 {modes,top,tracked} 不是 Record，per-row 在途/排队恒 0）。 */
 export interface SchedulerStatsSeed {
-  upstreams: Record<string, { busy: number; sem: { current: number }; queues: { high: number; normal: number; batch: number } }>;
+  upstreams: Record<string, {
+    busy: number;
+    sem: { current: number };
+    queues: { high: number; normal: number; batch: number };
+    /** v0.16.0 additive：三队列深度合计的区间峰值（秒桶环形近 ≤3s max，消 1Hz 混叠）。 */
+    queuesPeak?: number;
+    /** v0.16.0 additive：「在途＋等待」的区间峰值（同上口径）。 */
+    pressurePeak?: number;
+    /** v0.16.0 additive：per-upstream usage 累计两列（Σ 进 totals 池级拆分；旧网关缺席）。 */
+    usage?: { inputTokens: number; outputTokens: number };
+    /** v0.16.0 additive：per-upstream 生成速率 EMA（tok/s per slot；无完成样本缺席）。 */
+    estOutputTokPerSecPerSlot?: number;
+    /** v0.16.0 additive：最新喂样时刻 ms（聚合层取 max 作 totals 新鲜度）。 */
+    estOutputTokSampledAt?: number;
+  }>;
   identities?: Record<string, { inFlight: number; queued: number }>;
   /** 身份累计 token（identityKey → input+output 运行时合计；v0.13.0 additive，
    *  聚合层映射进行 tokensTotal；缺省无该段 = 无 token 数据）。 */
   identityTokens?: Record<string, number>;
+  /** v0.16.0 additive：身份累计**生成** token（identityKey → output 列运行时合计；
+   *  聚合层映射进行 tokensOutputTotal；缺省 = 旧网关/无 output 数据）。 */
+  identityTokensOut?: Record<string, number>;
 }
 
 /** consoleJobs() 种子。 */

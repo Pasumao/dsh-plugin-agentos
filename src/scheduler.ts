@@ -271,6 +271,19 @@ export class Unit {
    * 不影响 busy/sem 记账）。
    */
   readonly active = new Map<string, number[]>();
+  /**
+   * v0.16.0 Bug A：秒桶环形（3×1s）——队列深度 /「在途+等待」压力的区间峰值。
+   * 队列深度只在 pushItem 增长（放行净零、release/timeout 为负），压力
+   * （busy+queueLen）同构，故峰值必在 push 瞬间取得，pushItem 一处记账即精确。
+   * 环按注入时钟的墙钟秒分桶（sec 撞桶用 nowSec−b.sec<3 过滤旧桶）；
+   * **读取不消费**——statsSnapshot 多读者互不偷峰值，衰减靠环形过期。
+   */
+  private readonly queuePeakRing: { sec: number; peak: number }[] = [
+    { sec: -1, peak: 0 }, { sec: -1, peak: 0 }, { sec: -1, peak: 0 },
+  ];
+  private readonly pressurePeakRing: { sec: number; peak: number }[] = [
+    { sec: -1, peak: 0 }, { sec: -1, peak: 0 }, { sec: -1, peak: 0 },
+  ];
 
   constructor(
     id: string,
@@ -382,6 +395,40 @@ export class Unit {
     if (!arr) { arr = []; q.set(item.identity, arr); }
     if (front) arr.unshift(item);
     else arr.push(item);
+    // v0.16.0 Bug A：区间峰值记账（见 queuePeakRing 注）。pump 的「退回队首」
+    // 与 aging 提级的 re-push 是同深度恢复，同值重记无害。
+    const nowSec = Math.floor(this.nowFn() / 1000);
+    const qLen = this.queueLen();
+    this.notePeak(this.queuePeakRing, nowSec, qLen);
+    this.notePeak(this.pressurePeakRing, nowSec, qLen + this.busy);
+  }
+
+  /** 秒桶记账：撞桶清零、取 max（环形 3 桶，sec 用墙钟秒，旧桶由 peakOf 过滤）。 */
+  private notePeak(ring: { sec: number; peak: number }[], nowSec: number, value: number): void {
+    const b = ring[nowSec % ring.length];
+    if (b === undefined) return;
+    if (b.sec !== nowSec) { b.sec = nowSec; b.peak = 0; }
+    if (value > b.peak) b.peak = value;
+  }
+
+  /** 区间峰值读取：环内「新鲜桶」（nowSec−b.sec<3）的 max；读取不消费。 */
+  private peakOf(ring: { sec: number; peak: number }[], nowSec: number): number {
+    let m = 0;
+    for (const b of ring) {
+      if (b.sec < 0 || nowSec - b.sec >= ring.length) continue;
+      if (b.peak > m) m = b.peak;
+    }
+    return m;
+  }
+
+  /** v0.16.0 Bug A：三队列深度合计的区间峰值（近 ≤3s；statsSnapshot/单测用）。 */
+  queuePeak(): number {
+    return this.peakOf(this.queuePeakRing, Math.floor(this.nowFn() / 1000));
+  }
+
+  /** v0.16.0 Bug A：「在途+等待」（busy+queueLen）的区间峰值（近 ≤3s）。 */
+  pressurePeak(): number {
+    return this.peakOf(this.pressurePeakRing, Math.floor(this.nowFn() / 1000));
   }
 
   removeItem(item: QItem): boolean {
@@ -555,6 +602,17 @@ export class LlmScheduler {
   private readonly dispatchMeta = new Map<string, { identity: string; prio: Priority }>();
   private readonly queuedSamples: number[] = []; // 最近 256 条排队耗时（stats 用）
   private readonly identityModeCounts: Record<string, number> = {};
+  /**
+   * v0.16.0 Bug B：per-upstream 生成速率 EMA（tok/s per slot）。近期完成请求
+   * output ÷ serviceMs 的指数滑动平均（α=0.25，与 Unit.identityEma 同参）——
+   * usage 只在请求收尾一次性落账（GLM 末 chunk），逐秒真实生成速率原理上不可得，
+   * 数学拟合是用户拍板口径：瞬时生成速率 ≈ 本 EMA × 当前在途数（客户端呈现，
+   * 聚合层按 busy 加权平均成 totals.estOutputTokPerSecPerSlot）。喂样条件
+   * usagePresent && output>0 && svcMs>0（0 样本不喂，EMA 不被污染）。
+   */
+  private readonly outputRateEma = new Map<string, { value: number; samples: number; at: number }>();
+  /** 生成速率 EMA 平滑系数（Unit.identityEma 同参）。 */
+  private static readonly OUTPUT_RATE_EMA_ALPHA = 0.25;
   /**
    * §30-P2 恢复：per-identity 放行计数（identityDispatchSnapshot 的 dispatched 项）。
    * 键 = `prio|mode|identityKey`；1024 键上限，超限新键的放行只进 truncated 计数。
@@ -796,6 +854,20 @@ export class LlmScheduler {
         const svcMs = base !== null ? this.now() - base : 0;
         unit.serviceMs.push(svcMs);
         if (unit.serviceMs.length > 32) unit.serviceMs.shift();
+        // v0.16.0 Bug B：生成速率 EMA 喂样（per-slot tok/s；0 样本不喂）。
+        // svcMs 为 0（无派发时刻兜底路径）跳过——除零失真不进估计。
+        if (meta?.usagePresent === true && svcMs > 0) {
+          const cu = meta.usage ?? null;
+          const out = cu?.output;
+          if (typeof out === 'number' && out > 0) {
+            const rate = (out / svcMs) * 1000;
+            const prev = this.outputRateEma.get(upstream);
+            const value = prev === undefined
+              ? rate
+              : LlmScheduler.OUTPUT_RATE_EMA_ALPHA * rate + (1 - LlmScheduler.OUTPUT_RATE_EMA_ALPHA) * prev.value;
+            this.outputRateEma.set(upstream, { value, samples: (prev?.samples ?? 0) + 1, at: this.now() });
+          }
+        }
         // AOSched-3 filler：v3 记账——vruntime 推进（WFQ/EEVDF 骨干）+ EMA 更新
         // （观测分类数据源）。meta.identity 缺席跳过（与 usage 段同口径）。
         if (this.policy === 'filler' && meta?.identity !== undefined) {
@@ -1313,6 +1385,16 @@ export class LlmScheduler {
       if (ut !== undefined) view.usage = ut;
       const cu = cacheSnap?.upstreams[id];
       if (cu !== undefined) view.cache = cu;
+      // v0.16.0 Bug A：区间峰值（读取不消费——多读者互不偷峰值，衰减靠环形过期）。
+      view.queuesPeak = u.queuePeak();
+      view.pressurePeak = u.pressurePeak();
+      // v0.16.0 Bug B：生成速率 EMA（无完成样本 → 缺席，客户端退回窗口均值）。
+      const ema = this.outputRateEma.get(id);
+      if (ema !== undefined) {
+        view.estOutputTokPerSecPerSlot = ema.value;
+        view.estOutputTokSamples = ema.samples;
+        view.estOutputTokSampledAt = ema.at;
+      }
       upstreams[id] = view;
     }
     void this.startedAt;

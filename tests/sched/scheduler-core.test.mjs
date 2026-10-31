@@ -994,3 +994,132 @@ test('absorb429 三态③passthrough：surfaced = max(上游头, 熔断开闸剩
     );
   } finally { s.dispose(); }
 });
+
+// ---------- v0.16.0 Bug A：区间峰值采样（秒桶环形，消 1Hz 点采样混叠） ----------
+
+test('v0.16.0 Bug A：区间峰值——队列深度/在途+等待 max-since-window，读取不消费，环形过期衰减', async () => {
+  const ck = makeClock();
+  const s = makeSched(ck, { concurrency: 1 });
+  try {
+    const X = 'hdr:xx';
+    // 空载直通：push 瞬间 q=1（busy=0）→ 队列峰 1 / 压力峰 1；随后 pump 摘出（busy=1, q=0）
+    await s.acquire('u1', { id: 'r1', identity: X, priority: 'normal', enqueueTs: ck.now() });
+    // 第二/三请求排队：push 后 q=1 → q=2；busy 恒 1 → 压力峰 = 1+2 = 3
+    tracked(s.acquire('u1', { id: 'r2', identity: X, priority: 'normal', enqueueTs: ck.now() }));
+    tracked(s.acquire('u1', { id: 'r3', identity: X, priority: 'normal', enqueueTs: ck.now() }));
+    await flush();
+    let snap = s.statsSnapshot();
+    assert.equal(snap.upstreams.u1.queues.normal, 2, '瞬时点采样 = 2（旧面板只看得到这个值）');
+    assert.equal(snap.upstreams.u1.queuesPeak, 2, '区间峰值 = 真峰 2（1-3s 尖峰不混叠）');
+    assert.equal(snap.upstreams.u1.pressurePeak, 3, '在途+等待区间峰值 = busy1+q2');
+    // 读取不消费（多读者口径：/scheduler/stats、/health、memberRecords 互不偷峰值）
+    snap = s.statsSnapshot();
+    assert.equal(snap.upstreams.u1.queuesPeak, 2, '第二次读取峰值不衰减');
+    assert.equal(snap.upstreams.u1.pressurePeak, 3);
+    // 排空 + 时间推进跨出 3 桶环形 → 峰值回落（衰减靠环形过期，无重置动作）
+    s.release('u1', 'ok', { id: 'r2', identity: X });
+    s.release('u1', 'ok', { id: 'r3', identity: X });
+    s.release('u1', 'ok', { id: 'r1', identity: X });
+    ck.advance(3100);
+    snap = s.statsSnapshot();
+    assert.equal(snap.upstreams.u1.queuesPeak, 0, '>3s 旧桶过期 → 峰值归零');
+    assert.equal(snap.upstreams.u1.pressurePeak, 0);
+  } finally { s.dispose(); }
+});
+
+test('v0.16.0 Bug A：秒桶分桶——跨秒尖峰各桶独立记账，回看窗内 max 聚合', async () => {
+  const ck = makeClock();
+  const s = makeSched(ck, { concurrency: 1, queueMax: 4 });
+  try {
+    const go = (id) => tracked(s.acquire('u1', { id, identity: id, priority: 'normal', enqueueTs: ck.now() }));
+    // 秒 1：单请求排队（峰 1）后放行——实际上 acquire→pump 同步，直接断言最终聚合
+    await go('hdr:a1').then(() => s.release('u1', 'ok', { id: 'hdr:a1', identity: 'hdr:a1' }));
+    // 同秒第二波：b1 空载直通（busy 1），b2/b3 排队 → 同桶取 max：队列峰 2、压力峰 3
+    const ps = [go('hdr:b1'), go('hdr:b2'), go('hdr:b3')];
+    await flush();
+    let snap = s.statsSnapshot();
+    assert.equal(snap.upstreams.u1.queuesPeak, 2, '同秒多波取 max（b1 直通后 q 峰=2）');
+    assert.equal(snap.upstreams.u1.pressurePeak, 3, 'busy1 + q2');
+    // 跨 1 秒：旧桶仍新鲜（<3s）→ max 保留
+    ck.advance(1000);
+    snap = s.statsSnapshot();
+    assert.equal(snap.upstreams.u1.queuesPeak, 2, '回看窗内旧桶仍计入');
+    // 排空 + 推进 2s（旧桶 sec 差 = 3 → 过期边界）→ 归零
+    for (const id of ['hdr:b1', 'hdr:b2', 'hdr:b3']) s.release('u1', 'ok', { id, identity: id });
+    ck.advance(2000);
+    snap = s.statsSnapshot();
+    assert.equal(snap.upstreams.u1.queuesPeak, 0, 'sec 差 ≥3 → 桶过期');
+  } finally { s.dispose(); }
+});
+
+// ---------- v0.16.0 Bug B：生成速率 EMA（output÷serviceMs，per-slot tok/s） ----------
+
+test('v0.16.0 Bug B：生成速率 EMA——首样本直取、α=0.25 收敛、samples/at 透出', async () => {
+  const ck = makeClock();
+  const s = makeSched(ck, { concurrency: 2 });
+  try {
+    const X = 'hdr:xx';
+    await s.acquire('u1', { id: 'r1', identity: X, priority: 'normal', enqueueTs: ck.now() });
+    ck.advance(2000); // svcMs = 2000
+    s.release('u1', 'ok', {
+      id: 'r1', identity: X, usagePresent: true,
+      usage: { input: 1000, output: 300, cacheRead: null, cacheWrite: null, total: 1300 },
+    });
+    let snap = s.statsSnapshot();
+    assert.equal(snap.upstreams.u1.estOutputTokPerSecPerSlot, 150, '首样本直取：300tok/2000ms → 150 tok/s per slot');
+    assert.equal(snap.upstreams.u1.estOutputTokSamples, 1);
+    assert.equal(snap.upstreams.u1.estOutputTokSampledAt, ck.now());
+    await s.acquire('u1', { id: 'r2', identity: X, priority: 'normal', enqueueTs: ck.now() });
+    ck.advance(1000); // svcMs = 1000
+    s.release('u1', 'ok', {
+      id: 'r2', identity: X, usagePresent: true,
+      usage: { input: 0, output: 600, cacheRead: null, cacheWrite: null, total: 600 },
+    });
+    snap = s.statsSnapshot();
+    // r2 速率 600 tok/s；EMA = 0.25×600 + 0.75×150 = 262.5
+    assert.ok(Math.abs(snap.upstreams.u1.estOutputTokPerSecPerSlot - 262.5) < 1e-9, 'α=0.25 指数平滑');
+    assert.equal(snap.upstreams.u1.estOutputTokSamples, 2, '喂样计数累计');
+  } finally { s.dispose(); }
+});
+
+test('v0.16.0 Bug B：EMA 喂样守卫——无 usage/usagePresent=false/output=0/svcMs=0 都不喂（字段缺席不污染）', async () => {
+  const ck = makeClock();
+  const s = makeSched(ck, { concurrency: 2, upstreams: ['u1', 'u2'] });
+  try {
+    const X = 'hdr:xx';
+    // ① usagePresent=false：不喂
+    await s.acquire('u1', { id: 'r1', identity: X, priority: 'normal', enqueueTs: ck.now() });
+    ck.advance(1000);
+    s.release('u1', 'ok', { id: 'r1', identity: X });
+    let snap = s.statsSnapshot();
+    assert.equal('estOutputTokPerSecPerSlot' in snap.upstreams.u1, false, '无 usage → 字段缺席');
+    // ② output=0：不喂（0 样本不污染 EMA）
+    await s.acquire('u1', { id: 'r2', identity: X, priority: 'normal', enqueueTs: ck.now() });
+    ck.advance(1000);
+    s.release('u1', 'ok', {
+      id: 'r2', identity: X, usagePresent: true,
+      usage: { input: 500, output: 0, cacheRead: null, cacheWrite: null, total: 500 },
+    });
+    snap = s.statsSnapshot();
+    assert.equal('estOutputTokPerSecPerSlot' in snap.upstreams.u1, false, 'output=0 → 不喂');
+    // ③ svcMs=0（无任何 acquire 的 upstream：lastDispatchAt=null → base=null）：不喂
+    s.release('u2', 'ok', {
+      identity: X, usagePresent: true,
+      usage: { input: 0, output: 300, cacheRead: null, cacheWrite: null, total: 300 },
+    });
+    snap = s.statsSnapshot();
+    assert.equal('estOutputTokPerSecPerSlot' in snap.upstreams.u2, false, 'svcMs=0 → 不喂');
+    // 对照：无 id 的 release 走 lastDispatchAt 兜底（v0.14.3 语义）→ svcMs>0 → 照喂
+    await s.acquire('u1', { identity: X, priority: 'normal', enqueueTs: ck.now() });
+    ck.advance(1000);
+    s.release('u1', 'ok', {
+      identity: X, usagePresent: true,
+      usage: { input: 0, output: 300, cacheRead: null, cacheWrite: null, total: 300 },
+    });
+    snap = s.statsSnapshot();
+    assert.ok(snap.upstreams.u1.estOutputTokPerSecPerSlot > 0, 'lastDispatchAt 兜底路径照喂（300tok/1000ms）');
+    // 区间峰值字段恒挂（0 也是有效值）
+    assert.equal(snap.upstreams.u2.queuesPeak, 0);
+    assert.equal(snap.upstreams.u2.pressurePeak, 0);
+  } finally { s.dispose(); }
+});

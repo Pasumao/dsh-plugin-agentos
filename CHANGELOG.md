@@ -1,5 +1,57 @@
 # Changelog
 
+## 0.16.0（面板观测口径修正批 — 队列深度采样混叠 + tok/s 虚高 10×）
+
+> 2026-10-31：以真机十并发审计窗（150/150 ok，12:25-12:28）逐条实证定位的两个
+> **面板显示失真**（调度与网关语义零改动；v0.15.1 semCap 守卫不动）。
+
+- **Bug A 队列深度失真（真峰 9，面板只见 2-3）**：`totals.queues` 是 1Hz 点采样，
+  而 109/150 请求排队、queuedMs 中位 1.42s / p90 5.97s / max 26.27s——深队列是
+  1-3 秒短促尖峰（十子代理同时开火 → 瞬间 5-9 排队 → sem=5 秒级排干），尖峰几乎
+  全部落在两次采样之间。**修法（宿主区间峰值，消混叠）**：调度核 Unit 秒桶环形
+  （3×1s）在 `pushItem` 记账——队列深度与「在途+等待」压力（busy+queueLen）只在
+  入队时增长（放行净零、release/timeout 为负），push 瞬间即精确，一处记账全覆盖；
+  **读取不消费**（`statsSnapshot` 三读者：/scheduler/stats、/health、
+  `memberRecords()` 每次路由决策——复位语义会互相偷峰值，故拍板环形过期而非
+  read-and-reset）。wire additive：`upstreams.queuesPeak/pressurePeak` → Σ 进
+  `totals.queuesPeak/pressurePeak`。**客户端**：队列卡头「在途 X ＋ 等待 Y（峰值 Z）」
+  （用户真正想看的「网关里共压了几个请求」此前无任何处给合计与峰值）+ 峰值行
+  「等待 N · 含在途 Z（本次开启以来）」——客户端累计 wire 区间峰值 max，点击卡头复位；
+  三队列分色条不动。
+- **Bug B tok/s 口径错误（面板 1657，真实生成 167，虚高 10×）**：`tokensTotal =
+  input+output`（normalize.ts `tokensTotalOf`）+ 台账按 input+output 累计 ⇒ 客户端
+  60s 窗口差分显示的是 **prompt 摄入吞吐**（input 272,732 tok vs output 30,513 tok
+  ≈ 9×，子代理上下文巨大所致）。**修法（①拆口径 + ②活体拟合）**：
+  ① 台账四列本就分列，零台账改动——normalize `identityTokensOut`（output 列）+
+  upstream `usage` 两列透出 → 聚合 `TaskRow.tokensOutputTotal`（精确行才拆，归因
+  估读行只有合计）+ `totals.outputTokensTotal/inputTokensTotal`（usage 两列 Σ）。
+  ② 宿主 per-upstream **EMA(output ÷ serviceMs)**（α=0.25，与 identityEma 同参；
+  v0.14.3 请求级 serviceMs 采样供数；output=0/svcMs=0 不喂样）→
+  `estOutputTokPerSecPerSlot(+Samples/SampledAt)`，聚合按 busy 加权平均（per-slot 值）。
+  客户端 headline = **EMA × 当前在途**（≤120s 新鲜样本优先；EMA 失效/无样本退
+  池级 output 窗口差分兜底）+ 摄入 tok/s 单列副线（池级 input 差分）；空闲时
+  slotUsed=0 ⇒ EMA 路归零、窗口均值自然衰减，两路不挂残值。逐秒真实生成速率
+  原理上不可得（usage 只在请求收尾 GLM 末 chunk 一次性落账），数学拟合为用户拍板口径。
+- **wire additive 纪律**：TaskRow（`tokensOutputTotal`）/totals（`queuesPeak`/
+  `pressurePeak`/`outputTokensTotal`/`inputTokensTotal`/`estOutputTokPerSecPerSlot`/
+  `estOutputTokSampledAt`）/seed 全部可选字段缺席语义，旧网关/旧客户端零破坏；
+  normalize 防御式收敛照旧（非法值一律不挂键）。
+- **登记册**：DESIGN §29.5 增 **㉕**（即日销账）+ §10 观测口径修正注；设计说明
+  v0.16.0 批次映射节。**不混入**身份塌缩缺口（150 请求 148 落单一 pfx 身份、pi-ai
+  无会话头）——已登记的独立缺口（P3 接管层）。
+- **回归**：新增 13 用例——tests/sched 4（区间峰值读取不消费+环形过期 / 秒桶分桶 /
+  EMA 首样本直取+α 收敛 / 喂样守卫〔无 usage/output=0/svcMs=0 都不喂〕）+
+  tests/p5 5（normalize 透出+防御 2、totals Σ+busy 加权 2、行级 output 拆分 1）+
+  tests/p5/client 4（pickRate/effectiveRates、totalsView 防御、renderQueues 峰值行+
+  点击复位〔保留 children 的第二实例检树〕、池级双 key 引擎口径+空闲归零）。
+  selfcheck 15 + smoke 29 + shellcheck 21 + node:test **790**（777→+13）——全量并发
+  下单例 ENOTEMPTY 竞态 flake 属预存（基线 bf74487 全量复跑同样 776/777），复跑即绿，
+  两文件连跑 5 次全绿。
+- **版本三件套**：0.16.0（VERSION + package.json + gateway.ts VERSION 常量）。
+- **部署**：host dist + client.js 双改动——profile 副本删 `node_modules/dsh-plugin-agentos`
+  重装 + 重启 desktop 生效。验收（十并发复测）：队列卡峰值 9±1、「在途+等待」合计
+  峰值 ≥ 队列峰；生成 tok/s 落 100-300（真实 167 ±50%），摄入另列，空闲归零。
+
 ## 0.15.1（P0 修复批 — 单 key semCap 钳顶：网关有效并发 1 → 配置并发）
 
 > 2026-10-31：以真机日志逐环实证定档的 P0 修复批。「10 个子代理全挤一个 API、

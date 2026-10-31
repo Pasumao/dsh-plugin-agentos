@@ -597,3 +597,73 @@ test('§10.1 source 抛错兜底：sessions/schedulerStats reject 不炸 refresh
     queues: { high: 0, normal: 0, batch: 0 }, upstreams: [],
   });
 });
+
+// ================= v0.16.0：区间峰值 Σ / usage 拆分 / EMA busy 加权 / 行级 output 拆分 =================
+
+test('v0.16.0 totals：queuesPeak/pressurePeak Σ + outputTokensTotal/inputTokensTotal Σ（缺席语义）', async () => {
+  const stats = {
+    upstreams: {
+      a: { busy: 2, sem: { current: 4 }, queues: { high: 1, normal: 0, batch: 1 }, queuesPeak: 5, pressurePeak: 7, usage: { inputTokens: 100, outputTokens: 30 } },
+      b: { busy: 1, sem: { current: 2 }, queues: { high: 0, normal: 3, batch: 0 }, queuesPeak: 4, pressurePeak: 4, usage: { inputTokens: 50, outputTokens: 20 } },
+      c: { busy: 0, sem: { current: 1 }, queues: { high: 0, normal: 0, batch: 0 } }, // 无新字段（旧 upstream 形状）
+    },
+  };
+  const snap = await aggregateSnapshot(stubSources({ schedulerStats: async () => stats }), [], { seq: 1 });
+  assert.equal(snap.totals.queuesPeak, 9, '区间峰值 Σ');
+  assert.equal(snap.totals.pressurePeak, 11);
+  assert.equal(snap.totals.outputTokensTotal, 50, '生成累计 Σ（usage 两列）');
+  assert.equal(snap.totals.inputTokensTotal, 150);
+  // 全部 upstream 无 usage → 池级拆分缺席（客户端不喂引擎）
+  const noUsage = await aggregateSnapshot(stubSources({
+    schedulerStats: async () => ({ upstreams: { a: stats.upstreams.c } }),
+  }), [], { seq: 2 });
+  assert.equal('outputTokensTotal' in noUsage.totals, false);
+  assert.equal('queuesPeak' in noUsage.totals, false, '峰值 0 → 缺席');
+});
+
+test('v0.16.0 totals：estOutputTokPerSecPerSlot = EMA 的 busy 加权平均；busy=0 不加权；sampledAt 取 max', async () => {
+  const stats = {
+    upstreams: {
+      a: { busy: 3, sem: { current: 4 }, queues: { high: 0, normal: 0, batch: 0 }, estOutputTokPerSecPerSlot: 30, estOutputTokSampledAt: 1000 },
+      b: { busy: 1, sem: { current: 2 }, queues: { high: 0, normal: 0, batch: 0 }, estOutputTokPerSecPerSlot: 50, estOutputTokSampledAt: 2000 },
+      c: { busy: 0, sem: { current: 2 }, queues: { high: 0, normal: 0, batch: 0 }, estOutputTokPerSecPerSlot: 999, estOutputTokSampledAt: 3000 }, // busy=0 不加权
+    },
+  };
+  const snap = await aggregateSnapshot(stubSources({ schedulerStats: async () => stats }), [], { seq: 1 });
+  assert.ok(Math.abs(snap.totals.estOutputTokPerSecPerSlot - (30 * 3 + 50 * 1) / 4) < 1e-9, '(30×3+50×1)/4 = 35');
+  assert.equal(snap.totals.estOutputTokSampledAt, 3000, '新鲜度取最新喂样时刻');
+  // 无 busy 加权样本 → 缺席
+  const idle = await aggregateSnapshot(stubSources({
+    schedulerStats: async () => ({ upstreams: { c: stats.upstreams.c } }),
+  }), [], { seq: 2 });
+  assert.equal('estOutputTokPerSecPerSlot' in idle.totals, false);
+});
+
+test('v0.16.0 rows：identityTokensOut → 行 tokensOutputTotal（精确行挂、归因行不挂）', async () => {
+  const stats = {
+    upstreams: { a: { busy: 0, sem: { current: 1 }, queues: { high: 0, normal: 0, batch: 0 } } },
+    identities: { 'pfx:c': { inFlight: 0, queued: 0 } },
+    identityTokens: { 'pfx:c': 1500 },
+    identityTokensOut: { 'pfx:c': 500 },
+  };
+  const snap = await aggregateSnapshot(stubSources({
+    schedulerStats: async () => stats,
+    sessions: async () => [seed('s1', 'alpha', { status: 'running' })],
+  }), [], { seq: 1 });
+  const pfxRow = snap.rows.find((r) => r.key === 'pfx:c');
+  assert.equal(pfxRow.tokensTotal, 1500);
+  assert.equal(pfxRow.tokensOutputTotal, 500, 'prefix 档精确行拆出生成累计');
+  const sessRow = snap.rows.find((r) => r.key === 'sess:s1');
+  assert.equal(sessRow.tokensTotal, null, '无归因无精确 → 合计 null');
+  assert.equal('tokensOutputTotal' in sessRow, false, '无拆分 → 字段缺席');
+  // 归因行（est）只有合计：不挂 tokensOutputTotal（output 无法归因）
+  const estSnap = await aggregateSnapshot(stubSources({
+    schedulerStats: async () => stats,
+    sessions: async () => [seed('s2', 'beta', { status: 'running' })],
+    attributedTokens: () => ({ cumulative: { s2: 777 }, sharedSessionIds: new Set() }),
+  }), [], { seq: 3 });
+  const estRow = estSnap.rows.find((r) => r.key === 'sess:s2');
+  assert.equal(estRow.tokensTotal, 777);
+  assert.equal(estRow.tokensEst, true);
+  assert.equal('tokensOutputTotal' in estRow, false, '归因行无 output 拆分');
+});

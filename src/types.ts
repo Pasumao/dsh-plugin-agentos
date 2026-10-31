@@ -402,6 +402,29 @@ export interface SchedulerStats {
     usage?: UpstreamUsageTotals;
     /** C10 per-upstream 命中率视图（cacheTelemetry 注入后挂载） */
     cache?: CacheUpstreamView;
+    /**
+     * v0.16.0 Bug A：秒桶环形（3×1s）区间峰值——自当前秒起至多回看 3s 内
+     * 「三队列深度合计」的最大值。点采样（queues）对 1-3s 排队尖峰必然混叠
+     * （2026-10-31 十并发实证：真峰 9，1Hz 面板只见 2-3）；本值由 pushItem
+     * 持续记录（队列深度只在入队时增长，峰值必在 push 瞬间取得），**读取
+     * 不消费**——statsSnapshot 多读者（/scheduler/stats、/health、memberRecords
+     * 路由决策）互不偷峰值，衰减靠环形过期（>3s 旧桶不计）。
+     */
+    queuesPeak?: number;
+    /** v0.16.0 Bug A：同 queuesPeak 口径的「在途＋等待」（busy+queueLen）区间峰值。 */
+    pressurePeak?: number;
+    /**
+     * v0.16.0 Bug B：per-upstream 生成速率 EMA（tok/s per slot）——近期完成
+     * 请求 output ÷ serviceMs 的指数滑动平均（α=0.25，与 Unit.identityEma 同参）。
+     * usage 只在请求收尾一次性落账 ⇒ 逐秒真实速率原理上不可得；本估计 × 当前
+     * 在途数 ≈ 瞬时生成速率（客户端呈现，宿主只出 per-slot 值，聚合层 busy
+     * 加权平均）。无完成样本（output=0 或 svcMs=0 不喂样）→ 字段缺席。
+     */
+    estOutputTokPerSecPerSlot?: number;
+    /** v0.16.0 Bug B：EMA 喂样累计数（>0 = estOutputTokPerSecPerSlot 有效）。 */
+    estOutputTokSamples?: number;
+    /** v0.16.0 Bug B：最近一次喂样的注入时钟时刻 ms（客户端新鲜度判定，>120s 旧值不用）。 */
+    estOutputTokSampledAt?: number;
   }>;
   /** B3 身份台账段（identityLedger 注入后挂载；telemetry-notes §5.1） */
   identities?: IdentitiesSnapshot;
