@@ -71,6 +71,8 @@ function makeSched(ck, opts = {}) {
     queueHardCapMs: opts.queueHardCapMs ?? opts.deadlineMs ?? 600_000,
     rpm: opts.rpm ?? null,
     ...(opts.perUpstreamRpm !== undefined ? { perUpstreamRpm: opts.perUpstreamRpm } : {}),
+    ...(opts.perUpstreamConcurrency !== undefined ? { perUpstreamConcurrency: opts.perUpstreamConcurrency } : {}),
+    ...(opts.policy !== undefined ? { policy: opts.policy } : {}),
     ...(opts.queueDeadlineMode !== undefined ? { queueDeadlineMode: opts.queueDeadlineMode } : {}),
     ...(opts.reserveSlotForHigh !== undefined ? { reserveSlotForHigh: opts.reserveSlotForHigh } : {}),
     ...(opts.queueFullRatio !== undefined ? { queueFullRatio: opts.queueFullRatio } : {}),
@@ -543,7 +545,8 @@ test('缺省构造：adminConfigSnapshot = {fixed,false,0.9,rpm:null}，statsSna
   try {
     // §19（v0.9.0）：queueFullRatio 第三键进快照（缺省 0.9 = park 水位门缺省值）。
     // v0.14.0：rpm 现值键（缺省无桶 → null；面板调参读面）。
-    assert.deepEqual(s.adminConfigSnapshot(), { queueDeadlineMode: 'fixed', reserveSlotForHigh: false, queueFullRatio: 0.9, rpm: null });
+    // v0.18.0：+ concurrency（null=未热切）/ aimdMin/aimdMax（首个未覆盖 upstream 的热界）
+    assert.deepEqual(s.adminConfigSnapshot(), { queueDeadlineMode: 'fixed', reserveSlotForHigh: false, queueFullRatio: 0.9, rpm: null, concurrency: null, aimdMin: 1, aimdMax: 2 });
     const snap = s.statsSnapshot();
     assert.ok(snap.identityDispatch, 'identityDispatch 常驻（可选字段，空表形态）');
     assert.equal(snap.identityDispatch.total, 0);
@@ -569,6 +572,56 @@ test('v0.14.0 adminConfigSnapshot.rpm 现值：有桶 = 配置 rpm；热调后 =
   try {
     assert.equal(s2.adminConfigSnapshot().rpm, null);
   } finally { s2.dispose(); }
+});
+
+// ---------- v0.18.0 concurrency 热切（admin 第五键；filler 钉核 / guardian 改界） ----------
+
+test('v0.18.0 concurrency 热切（filler）：forceC 即时钉核（上调满填/收缩跟手），快照 concurrency/aimd 界透出', () => {
+  const ck = makeClock();
+  // concurrency=2 + filler：maxC 缺省 = max(2, 2×2) = 4，filler 初始钉 4
+  const s = makeSched(ck, { concurrency: 2, policy: 'filler' });
+  try {
+    assert.equal(s.statsSnapshot().upstreams.u1.sem, 4, 'filler 初始钉 maxC');
+    const map = new Map();
+    s.registerAdminAppliers(map);
+    assert.equal(s.adminConfigSnapshot().concurrency, null, '未热切 = null（面板回配置文件值）');
+    map.get('concurrency')(8);
+    assert.equal(s.statsSnapshot().upstreams.u1.sem, 8, '上调即时满填（不等 success-streak 爬格）');
+    assert.equal(s.adminConfigSnapshot().concurrency, 8, '热切现值跟手');
+    assert.equal(s.adminConfigSnapshot().aimdMax, 8, '热界跟手');
+    map.get('concurrency')(2);
+    assert.equal(s.statsSnapshot().upstreams.u1.sem, 2, '收缩立即生效（在途不中断，只停新放行）');
+    assert.equal(s.adminConfigSnapshot().aimdMax, 2, '收缩后热界跟手');
+  } finally { s.dispose(); }
+});
+
+test('v0.18.0 concurrency 热切（guardian）：只改 AIMD 界，current 留给探测通道；非法值拒绝不误记', () => {
+  const ck = makeClock();
+  const s = makeSched(ck, { concurrency: 2 }); // 缺省 guardian
+  try {
+    const map = new Map();
+    s.registerAdminAppliers(map);
+    map.get('concurrency')(8);
+    assert.equal(s.adminConfigSnapshot().aimdMax, 8, '界已抬');
+    assert.equal(s.statsSnapshot().upstreams.u1.sem, 2, 'guardian 不钉核：current 留在初始值（AIMD 探测语义保持）');
+    assert.throws(() => map.get('concurrency')(0), /concurrency must be/);
+    assert.throws(() => map.get('concurrency')(-3), /concurrency must be/);
+    assert.throws(() => map.get('concurrency')(Number.NaN), /concurrency must be/);
+    assert.equal(s.adminConfigSnapshot().concurrency, 8, 'throw 后热切值保持合法调用值（不被误改）');
+  } finally { s.dispose(); }
+});
+
+test('v0.18.0 concurrency 热切：per-upstream baseConcurrency 覆盖者跳过（§14 覆盖语义与 rpm 同款）', () => {
+  const ck = makeClock();
+  // u2 显式 baseConcurrency=3：其 maxC 按自身 c0 缺省派生 = max(2, 2×3) = 6，filler 初始钉 6
+  const s = makeSched(ck, { upstreams: ['u1', 'u2'], concurrency: 2, policy: 'filler', perUpstreamConcurrency: { u2: 3 } });
+  try {
+    const map = new Map();
+    s.registerAdminAppliers(map);
+    map.get('concurrency')(8);
+    assert.equal(s.statsSnapshot().upstreams.u1.sem, 8, '未覆盖 upstream 跟手');
+    assert.equal(s.statsSnapshot().upstreams.u2.sem, 6, '显式覆盖者保持自身容量意图（不被全局值冲掉）');
+  } finally { s.dispose(); }
 });
 
 // ---------- 22-26 reserveSlotForHigh（§18） ----------

@@ -158,8 +158,8 @@ section('identityOf 三档')
       s.registerAdminAppliers(appliers)
       assert.deepEqual(
         [...appliers.keys()].sort(),
-        ['queueDeadlineMode', 'queueFullRatio', 'reserveSlotForHigh', 'rpm'],
-        '§29.4-16 键白名单（v0.9.0 起 +queueFullRatio 共四件）',
+        ['concurrency', 'queueDeadlineMode', 'queueFullRatio', 'reserveSlotForHigh', 'rpm'],
+        '§29.4-16 键白名单（v0.9.0 起 +queueFullRatio；v0.18.0 起 +concurrency 共五件）',
       )
       appliers.get('queueDeadlineMode')('fixed')
       assert.equal(s.adminConfigSnapshot().queueDeadlineMode, 'fixed', '热切回 fixed 生效')
@@ -170,6 +170,9 @@ section('identityOf 三档')
       assert.equal(s.statsSnapshot().upstreams['selfcheck-u'].bucket.rate, 10, 'rpm 热切直达桶（rate=rpm/60，与构造期同式）')
       appliers.get('queueFullRatio')(0.5)
       assert.equal(s.adminConfigSnapshot().queueFullRatio, 0.5, '§19 水位门热切生效')
+      appliers.get('concurrency')(8)
+      assert.equal(s.adminConfigSnapshot().concurrency, 8, 'v0.18.0 并发热切现值进快照')
+      assert.throws(() => appliers.get('concurrency')(0))
       assert.throws(() => appliers.get('queueDeadlineMode')('bogus'), /fixed/)
       assert.throws(() => appliers.get('rpm')(-1))
       assert.throws(() => appliers.get('rpm')('600'))

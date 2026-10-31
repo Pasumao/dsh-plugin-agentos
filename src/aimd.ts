@@ -72,7 +72,8 @@ export type AimdTraceWhy =
   | 'latency-settlement'
   | 'success-streak'
   | 'limits-clamp'
-  | '429-rate-delegated';
+  | '429-rate-delegated'
+  | 'admin-concurrency';
 
 /** 容量轨迹事件（形状向后兼容 P1 scheduler 的 aimdTrack { t, sem, why }）。 */
 export interface AimdTraceEvent {
@@ -678,6 +679,22 @@ export class AimdController {
       this.tracePush('limits-clamp', { prev, minC: this.minCOpt, maxC: this.maxCOpt });
       if (raised && !this.shadowMode) this.onApplyFn?.(this.current, 'limits-clamp');
     }
+  }
+
+  /**
+   * v0.18.0 管理面强制落 current（admin `concurrency` 热切键；filler 档钉核语义）：
+   * 夹逼进 [minC, maxC] 后**恒 notify**（含 v === current 的重申）——收缩路径上
+   * applyLimits 的静默 clamp 不会推镜像（§14.3「非扩容不 notify」），本方法的
+   * 恒通知负责把 unit.sem 遥测镜像拉齐；guardian 档不调用本方法（AIMD 探测
+   * 语义保持，热切只改界）。
+   */
+  forceC(value: number, why: AimdTraceWhy): void {
+    this.maybeSettle();
+    const v = clamp(posInt(value, this.minCOpt, 1), this.minCOpt, this.maxCOpt);
+    const prev = this.current;
+    this.current = v;
+    this.tracePush(why, { prev, current: v });
+    if (!this.shadowMode) this.onApplyFn?.(this.current, why);
   }
 
   /** sem 视图（不触发结算的轻量读取；等价 { current, min, max, initial }）。 */

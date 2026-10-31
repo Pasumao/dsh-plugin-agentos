@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.18.0（并发热切键——核心数用户自填）
+
+> 2026-10-31：设置页验收讲解时用户拍板的扩面——「插件要适配各厂家接口，核心数该
+> 按自家上游账号的真实并发填，不该只有改配置文件+重启一条路」。按 DESIGN §14.3
+> 预留的 `registerAdminApplier` seam 逐键立项路径落地（§14.3 收窄定版时的预留口）。
+
+- **admin 热切第五键 `gateway.concurrency`**（合计 7 键）：filler 档（现役配置）
+  **即时钉核**——上调满填（不等 success-streak 逐格爬）、收缩立即停新放行（在途
+  不中断）；guardian 档只改 AIMD 界（探测语义保持，current 仍由三通道驱动）。
+  per-upstream `baseConcurrency` 显式覆盖者跳过（§14 容量意图优先，与 rpm 同款）；
+  运行时值不回写配置文件，重启回配置值。实现：`AimdController.forceC`（恒 notify
+  同步 unit.sem 遥测镜像，收缩路径 applyLimits 静默 clamp 的盲区由它补齐）+
+  `Unit.setConcurrency` + `LlmScheduler` applier/concurrencyOverridden/
+  hotConcurrency + `adminConfigSnapshot` 透出 `concurrency/aimdMin/aimdMax`。
+- **面板**：「高级·调度」折叠组新增**「核心数（并发）」**热切行（现值 = 热切值，
+  未热切回配置值）；处理器信息卡「配置并发」行优先显示热切现值与热 AIMD 区间，
+  note 更新双路径指引（热切即时 / 永久改配置文件）。
+- 回归：新增 3 用例（filler 钉核双向 + 快照透出 / guardian 改界不钉核 + 非法值
+  拒绝不误记 / per-upstream 覆盖跳过）+ 缺省快照形状更新；selfcheck 15 + smoke 29
+  + shellcheck 21 + node:test 799（797 绿，轮换 flake 族预存定案）。版本三件套
+  0.18.0；DESIGN §14.3 热切面定版更新（6→7 键 + 扩面记录）。
+
 ## 0.17.0（工具契约 P1 修复 + 设置页精简批）
 
 > 2026-10-31：面板设置页验收（headless 克隆 + 浏览器自动化 32 控件逐项点检）的

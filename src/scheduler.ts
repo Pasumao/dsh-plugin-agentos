@@ -235,6 +235,8 @@ export class Unit {
   readonly bucket: TokenBucket | null;
   /** §5.5 AIMD 三通道控制器（enforce 态经 onApply 驱动有效并发；shadow 只遥测）。 */
   readonly aimd: AimdController;
+  /** 调度策略档（v0.18.0 起留档：Unit.setConcurrency 的 filler 钉核分支判定用）。 */
+  readonly policy: 'guardian' | 'filler';
   /** 令牌桶衔接面：aimd 速率域罚/校准 → bucket（floor 单位 tokens/s → tokens/ms）。 */
   readonly rateControl: TokenRateControl | undefined;
   /** 每级：Map<identityKey, QItem[]>（插入序即轮询序——放行后重插到尾部实现 DRR）。 */
@@ -305,6 +307,7 @@ export class Unit {
     this.nowFn = hooks.now;
     this.minC = minC;
     this.maxC = maxC;
+    this.policy = p2.aimd.policy;
     this.circuit = new CircuitBreaker({
       windowMs: p2.circuit.windowMs,
       failureRateThreshold: p2.circuit.failRatio,
@@ -353,6 +356,18 @@ export class Unit {
   /** enforce 态有效并发 = aimd.sem（惰性结算）；shadow = ∞。 */
   semLimit(): number {
     return this.shadow ? Infinity : this.aimd.sem;
+  }
+
+  /**
+   * v0.18.0 admin `concurrency` 热切（每 upstream 独立执行）：
+   * maxC = max(v, minC)（AIMD 上界随核心数走，下界不动）；**filler 档**额外
+   * forceC 钉核——上调即时满填（不等 success-streak 逐格爬）、收缩即时让闸门
+   * 看到（在途请求不中断，只停新放行）；**guardian 档**只改界，current 仍由
+   * AIMD 三通道探测（越界由 applyLimits 夹逼）。
+   */
+  setConcurrency(v: number): void {
+    this.aimd.applyLimits({ maxC: Math.max(v, this.minC) });
+    if (this.policy === 'filler') this.aimd.forceC(v, 'admin-concurrency');
   }
 
   /** AOSched-3 filler：类权重（EEVDF vruntime 推进的分母；见 Unit.vruntime 注）。 */
@@ -626,6 +641,10 @@ export class LlmScheduler {
   private readonly policy: 'guardian' | 'filler';
   /** 有 per-upstream rpm/rpmBurst 显式覆盖的 upstream（rpm 热切时跳过，§14 覆盖语义）。 */
   private readonly rpmOverridden = new Set<string>();
+  /** 有 per-upstream baseConcurrency 显式覆盖的 upstream（concurrency 热切时跳过，§14 覆盖语义）。 */
+  private readonly concurrencyOverridden = new Set<string>();
+  /** v0.18.0 admin `concurrency` 热切现值（null = 未热切过，面板回配置文件值）。 */
+  private hotConcurrency: number | null = null;
   private draining = false;
   private inFlight = 0;
   private readonly now: () => number;
@@ -676,6 +695,7 @@ export class LlmScheduler {
     for (const id of upstreams) {
       const ov = opts.perUpstreamRpm?.[id];
       if (ov !== undefined) this.rpmOverridden.add(id);
+      if (opts.perUpstreamConcurrency?.[id] !== undefined) this.concurrencyOverridden.add(id);
       const c0 = opts.perUpstreamConcurrency?.[id] ?? concurrency;
       const maxC = Math.max(opts.maxConcurrency ?? Math.max(2, c0 * 2), c0);
       const uP2 = ov ? { ...p2, rpm: ov.rpm, rpmBurst: ov.rpmBurst } : p2;
@@ -1471,8 +1491,17 @@ export class LlmScheduler {
    *  v0.14.0 加 rpm 现值：首个「有桶且未被 per-upstream 覆盖」的 unit 桶速率×60
    *  （rpm 热调写的就是这批桶，§14 覆盖过的 upstream 不被全局值冲）；全被覆盖/
    *  无桶 → null（面板显示「—」，热调仍可发，只是无现值可显）。 */
-  adminConfigSnapshot(): { queueDeadlineMode: 'fixed' | 'adaptive'; reserveSlotForHigh: boolean; queueFullRatio: number; rpm: number | null } {
+  adminConfigSnapshot(): { queueDeadlineMode: 'fixed' | 'adaptive'; reserveSlotForHigh: boolean; queueFullRatio: number; rpm: number | null; concurrency: number | null; aimdMin: number | null; aimdMax: number | null } {
     let rpm: number | null = null;
+    let aimdMin: number | null = null;
+    let aimdMax: number | null = null;
+    for (const unit of this.units.values()) {
+      if (this.concurrencyOverridden.has(unit.id)) continue;
+      const view = unit.aimd.view();
+      aimdMin = view.min;
+      aimdMax = view.max;
+      break;
+    }
     for (const unit of this.units.values()) {
       if (this.rpmOverridden.has(unit.id)) continue;
       if (unit.bucket === undefined || unit.bucket === null) continue;
@@ -1482,13 +1511,13 @@ export class LlmScheduler {
       rpm = Math.round(unit.bucket.snapshot().rate * 60);
       break;
     }
-    return { queueDeadlineMode: this.deadlineMode, reserveSlotForHigh: this.reserveHigh, queueFullRatio: this.queueFullRatio, rpm };
+    return { queueDeadlineMode: this.deadlineMode, reserveSlotForHigh: this.reserveHigh, queueFullRatio: this.queueFullRatio, rpm, concurrency: this.hotConcurrency, aimdMin, aimdMax };
   }
 
   /**
    * §29.4-16 / §30-P2 恢复 + §19（v0.9.0）：注册 admin 配置热切 applier
    * （/scheduler/admin/config 的键白名单 → 本注册表；gateway 构造后调用一次）。
-   * 四个键：
+   * 五个键：
    *   rpm                → 全局 RPM 热调：直达各桶 setRate（与构造期同式 rate=rpm/60）。
    *                        per-upstream 显式覆盖（§14）过的 upstream 不被全局值冲掉
    *                        （重启前维持覆盖语义）；桶停用（rpm:null 起步）的 upstream
@@ -1499,6 +1528,10 @@ export class LlmScheduler {
    *   queueFullRatio     → §19 park 水位门热切（v0.9.0）：absorb429 每次裁决读取
    *                        现值；0<r≤1，越界 throw（路由逐条拒绝；只影响后续 park
    *                        裁决，不回溯已入队的 parked item）。
+   *   concurrency        → v0.18.0 并发热切：Unit.setConcurrency（filler 钉核 /
+   *                        guardian 改界）；per-upstream baseConcurrency 覆盖者跳过；
+   *                        现值进 adminConfigSnapshot().concurrency（面板「核心数」
+   *                        热切行现值源；null = 未热切过）。
    * 非法值一律 throw（HTTP 路由逐条拒绝并以 207 收敛，不整体失败）。
    */
   registerAdminAppliers(map: Map<string, (v: unknown) => void>): void {
@@ -1529,6 +1562,22 @@ export class LlmScheduler {
         throw new Error(`queueFullRatio must be a number in (0,1] (got ${String(v)})`);
       }
       this.queueFullRatio = v;
+    });
+    // v0.18.0 并发热切：核心数 = 用户按自家上游厂商的真实并发上限填（低并发账号、
+    // DeepSeek 可远高于此）——正是最该暴露给面板的键。filler 档即时钉核（forceC：
+    // 上调满填 / 收缩停新放行、在途不中断）；guardian 档只改 AIMD 界（探测语义保持）。
+    // per-upstream baseConcurrency 显式覆盖过的 upstream 不被全局值冲掉（§14 覆盖
+    // 语义，与 rpm 同款）；运行时值不回写配置文件，重启回配置值。
+    map.set('concurrency', (v) => {
+      if (typeof v !== 'number' || !Number.isFinite(v) || v < 1) {
+        throw new Error(`concurrency must be a positive finite number >= 1 (got ${String(v)})`);
+      }
+      const c = Math.floor(v);
+      for (const unit of this.units.values()) {
+        if (this.concurrencyOverridden.has(unit.id)) continue;
+        unit.setConcurrency(c);
+      }
+      this.hotConcurrency = c;
     });
   }
 

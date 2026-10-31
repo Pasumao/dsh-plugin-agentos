@@ -1048,7 +1048,7 @@ export function apply(ctx: HostContext, config: unknown): void {
               return { ok: false, action: req.action, key, reason: String((e as Error)?.message ?? e) }
             }
           }
-          const SCHEDULER_KEYS = ['rpm', 'queueDeadlineMode', 'reserveSlotForHigh', 'queueFullRatio', 'gateway.enabled']
+          const SCHEDULER_KEYS = ['rpm', 'queueDeadlineMode', 'reserveSlotForHigh', 'queueFullRatio', 'concurrency', 'gateway.enabled']
           if (!SCHEDULER_KEYS.includes(key)) {
             return { ok: false, action: req.action, key, reason: 'key-not-whitelisted' }
           }
@@ -1353,6 +1353,9 @@ export function apply(ctx: HostContext, config: unknown): void {
               queueDeadlineMode: typeof snap.queueDeadlineMode === 'string' ? snap.queueDeadlineMode : null,
               reserveSlotForHigh: typeof snap.reserveSlotForHigh === 'boolean' ? snap.reserveSlotForHigh : null,
               queueFullRatio: typeof snap.queueFullRatio === 'number' ? snap.queueFullRatio : null,
+              concurrency: typeof snap.concurrency === 'number' ? snap.concurrency : null,
+              aimdMin: typeof snap.aimdMin === 'number' ? snap.aimdMin : null,
+              aimdMax: typeof snap.aimdMax === 'number' ? snap.aimdMax : null,
               gatewayEnabledSnapshot: snap.enabled === true,
             } : {}),
             budgetDayLimitTokens: limits.dayLimitTokens,

@@ -668,7 +668,7 @@ OS 类比：任务管理器/进程表。**阶段 P5——内核+壳接线完成�
 > 贡献、5×窗口回收），宿主不做速率统计——与 CPU jiffies/用户态差分同构。核心分配 `planCores`
 > 用 **slotUsed 真实口径**（console job 不占 LLM slot）。③ **设置页**（localStorage
 > `dsh-plugin-agentos.settings.v1`）：tok/s 窗口/图表历史/核心列数/动画 + 网关与七子模块开关
-> + 处理器信息只读卡（`/agentos/status` additive 增 `gatewayConfig`）；并发数无热切键，改动
+> + 处理器信息只读卡（`/agentos/status` additive 增 `gatewayConfig`）；并发数当时无热切键（v0.18.0 起有：admin 键 `gateway.concurrency`，面板「核心数」热切行），改动
 > 走 profile 配置重启。④ **归档会话不进任何视图**（ghost 过滤无条件化，「已结束」开关删除）。
 > ⑤ **identities 接线 bug 修复**（v0.7.0 重建以来）：壳层原样透传 `/scheduler/stats`，而顶层
 > `identities` 是台账快照 `{modes, top, tracked}` 非 Record ⇒ per-row 在途/排队恒 0；新增
@@ -993,10 +993,11 @@ dsh-plugin-agentos/
 ### 14.3 生效语义与热更边界
 
 > **收窄定版（⑤ 销账，2026-10-25）**：旧表把十余键笼统列为「热更」，与实现不符——TS 版实际热切面 = **admin 白名单 6 键**（内置 4 + 壳层预算 2；**v0.11.0 未新增任何 admin 热切键**——`gateway.{min,max}Concurrency` 与 per-upstream 三键带拒启/交叉机检语义，热切会漂移验收口径，刻意不进 seam）。其余配置键一律走「宿主 Config 表单改 → 插件重载（apply 重跑 = 网关重建）」或重启生效。**拍板：收窄回写、不做逐键补 applier**——理由：热更面越大验收面越大（每个热切键都要进 `/scheduler/admin/config` 白名单机检、207 多态收敛与非法值逐条拒绝的测试面），收窄是安全侧；后续确需扩面时按 §29.4-16 `registerAdminApplier` seam 逐键立项，不走隐式热更。
+> **扩面第一次（v0.18.0，用户拍板）**：+ `gateway.concurrency`（内置第五键，合计 7 键）——并发核心数 = 最依赖用户自家上游厂商账号真实上限的参数（低并发账号、DeepSeek 远高于此），只有「改配置文件+重启」一条路不合理。按预留的 seam 逐键立项路径落地：per-upstream `baseConcurrency` 显式覆盖者跳过（容量意图优先，§14 语义与 rpm 同款）、运行时值不回写配置文件（重启回配置值，验收口径不漂移）、快照透出 `concurrency/aimdMin/aimdMax` 现值（面板显示真值）、filler 档 `forceC` 即时钉核 / guardian 档只改界（AIMD 探测语义保持）。
 
 | 类别 | 键 | 生效方式 |
 |---|---|---|
-| **admin 热切**（即时生效，不回写配置文件） | `rpm`、`gateway.queueDeadlineMode`、`gateway.reserveSlotForHigh`、`gateway.queueFullRatio`（内置四键）+ `budget.dayLimitTokens`、`budget.taskLimitTokens`（壳层 `registerAdminApplier` seam 恒注册，v0.10.0）——**合计 6 键即全部热更面（⑤ 定版，收窄封顶）** | `POST /scheduler/admin/config`（Bearer；键白名单校验，未注册键/非法值逐条拒绝、207 多态收敛——拒收清单即注册表实时清单）。**预算热切运行时语义**：`setLimits` 只改限额不碰状态机（降额不回溯闩锁、升额不解除 pause） |
+| **admin 热切**（即时生效，不回写配置文件） | `rpm`、`gateway.queueDeadlineMode`、`gateway.reserveSlotForHigh`、`gateway.queueFullRatio`、`gateway.concurrency`（内置五键；concurrency 为 v0.18.0 用户拍板扩面，见上）+ `budget.dayLimitTokens`、`budget.taskLimitTokens`（壳层 `registerAdminApplier` seam 恒注册，v0.10.0）——**合计 7 键即全部热更面** | `POST /scheduler/admin/config`（Bearer；键白名单校验，未注册键/非法值逐条拒绝、207 多态收敛——拒收清单即注册表实时清单）。**预算热切运行时语义**：`setLimits` 只改限额不碰状态机（降额不回溯闩锁、升额不解除 pause） |
 | **宿主表单改 → 插件重载生效** | 其余全部 normalizeConfig 键 + 壳层键 | dsh Config `.volatile()` 自动表单 → 改后插件重载（apply 重跑 = 网关重建，排队清空） |
 | **需重启进程** | `port`（探活+接管流程，§5.9）、`logDir`（落盘位置）、`budget.weights`（日中改记账口径毁对账单位） | — |
 | **需重启 dsh（本插件无法代办）** | dsh provider 侧 `baseURL`、`retryPolicy.maxDelayMs`、`retryPolicy.maxRetries` | 属 dsh 配置，见 §12.3-1 / §5.12 配套条件 |
