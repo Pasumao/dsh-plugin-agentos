@@ -1,5 +1,47 @@
 # Changelog
 
+## 0.20.3（门面装修批：README 按头部仓门面公式重构 + agent 入仓文档 + docs 编号导读）
+
+> 2026-11-06。依据《dsh 社区 GitHub 头部项目「门面装修」调研（2026-11-06）》（14 仓深读）
+> 对本仓做发布前门面升级，只动文档与素材面，**零代码改动**。验证：npm run selfcheck 全过
+> （含 lib 零 @deepseek-ai/* import 机检），src/lib/tests 未触碰。
+
+- **README.md 推倒重写（门面公式全件）**：banner（系列风格 SVG，深蓝渐变 + CPU 核心矩阵
+  隐喻）→ 统一色板 badge 行（License/Stars/AI-Assisted 系列 `8A2BE2` + dsh 版本/tests/
+  Node 静态三枚，labelColor 161b22）→ 中英双语切换行 + 双语价值主张 blockquote →
+  「装完你会看到什么」首屏段（输入区 chip → 面板三 tab / 模型选择器混合分组 / standalone
+  入口——dsh-market「入口在哪」问法）→ 功能九模块表 → 实测数据首屏化（843 用例、E2-a
+  P95 193ms、GLM 十并发实测 + 诚实口径）→ 安装（git clone / `npm i -g` 双路径 + **给 AI
+  的安装说明**可复制 prompt——dsh 生态独有转化段）→ 配置键一览表（含 needsConfig 措辞
+  纪律）→ 出网透明表（用途|目标|携带凭据 + 「上表即为全部出网目标」收尾句，逐文件核验
+  过：出网仅用户自配 upstream + loopback，无硬编码第三方端点）→ 已知边界诚实条款
+  （混合通道未在 0.2.0 验证 / 挂载副本停在 0.20.0 待真机复验 / pi-ai 无会话头等）→
+  AI 生成声明。原 README 的宿主差异备忘与已知张力迁至 docs/host-differences.md，
+  v0.13/v0.12 两段功能长文由 CHANGELOG 承接（内容无损失）。
+- **README.en.md（新增）**：精炼英文版，结构与中文版对齐（What you get / Features /
+  Measured numbers / Install + agent prompt / Configuration / Network transparency /
+  Known limits / Related plugins / AI-assisted declaration）。
+- **AGENTS.md（新增）**：给 coding agent 的仓库说明书——事实来源地图、常用命令、安装与
+  挂载操作序列、七条红线（双挂载/密钥/冻结区/BOM/pnpm file:/重启语义/Windows 防坑）、
+  发布纪律、已知行为边界。
+- **SECURITY.md（新增）**：凭据处理（apiKeyEnv 首选 / 内联明文警示 / 0600 / gitignore
+  清单）、出网边界展开、admin 面鉴权口径（loopback+Bearer vs 只读无鉴权）、并发放大器
+  风险声明、私密漏洞报告渠道。
+- **docs/README.md（新增）**：编号导读——000 DESIGN.md → 001 设计说明 → 002–004 集成与
+  规格 → 005–010 实现笔记（按施工批次）→ 011–014 验收与史档；编号即推荐阅读顺序，每篇
+  标注「回答什么问题」（文件名保持历史原样未重命名，顺序由索引定义）。
+- **docs/host-differences.md（新增）**：宿主差异实测备忘（cordis 4 ctx 代理抛错 /
+  dsh.client exports 连带 / Desktop webServer 提供方 / GLM 双端点与单账号纪律 / 多实例
+  foreign / pnpm file: 副本 / 已知张力销案留档）——自 README 迁入，内容未改。
+- **docs/release-notes-template.md（新增）**：release notes 模板——「现象/原因/修法」
+  人话三段式 + 「本次未验证」诚实边界必填段 + tag `v0.x.y` 纪律。
+- **docs/banner.svg（新增）**：1200×260 系列（与 dsh-notify 同版式：深蓝渐变 + eyebrow +
+  mono 标题），accent 换 `#38BDF8`，图形 = CPU 芯片 3×3 核心矩阵（5 忙 4 闲 = 调度 slot
+  隐喻），AI 生成素材（README 已声明）。
+- **package.json**：keywords 增补 queue / rate-limit / circuit-breaker / aimd / budget /
+  task-manager（topics 三层法：泛词已有 agent/gateway，生态词 dsh/dsh-plugin/
+  deepseek-harness 早已在列）。
+
 ## 0.20.2（预发布总校验批：四路审查 P0/P1 全修 + 发布面卫生 + 文档术语批 + 测试稳定化）
 
 > 2026-11-06 发布前总校验（五段套件实跑 + 代码/仓库卫生/文本/术语四路独立审查，

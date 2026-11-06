@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="260" viewBox="0 0 1200 260" role="img" aria-label="dsh-plugin-agentos banner">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0a1830"/>
+      <stop offset="1" stop-color="#102a4c"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.85" cy="0.1" r="0.9">
+      <stop offset="0" stop-color="#38BDF8" stop-opacity="0.22"/>
+      <stop offset="1" stop-color="#38BDF8" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="chip" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1b3a63"/>
+      <stop offset="1" stop-color="#12294a"/>
+    </linearGradient>
+  </defs>
+  <rect width="1200" height="260" rx="18" fill="url(#bg)"/>
+  <rect width="1200" height="260" rx="18" fill="url(#glow)"/>
+  <rect x="0" y="0" width="1200" height="6" rx="3" fill="#38BDF8" opacity="0.85"/>
+  <!-- CPU 芯片：核心矩阵，忙/闲填充 = 调度 slot 隐喻 -->
+  <g transform="translate(64,72) scale(2.4)">
+    <!-- 引脚：上下左右各 3 -->
+    <g fill="#38BDF8" opacity="0.5">
+      <rect x="12" y="1" width="4" height="5" rx="1"/><rect x="22" y="1" width="4" height="5" rx="1"/><rect x="32" y="1" width="4" height="5" rx="1"/>
+      <rect x="12" y="42" width="4" height="5" rx="1"/><rect x="22" y="42" width="4" height="5" rx="1"/><rect x="32" y="42" width="4" height="5" rx="1"/>
+      <rect x="1" y="12" width="5" height="4" rx="1"/><rect x="1" y="22" width="5" height="4" rx="1"/><rect x="1" y="32" width="5" height="4" rx="1"/>
+      <rect x="42" y="12" width="5" height="4" rx="1"/><rect x="42" y="22" width="5" height="4" rx="1"/><rect x="42" y="32" width="5" height="4" rx="1"/>
+    </g>
+    <!-- 芯片体 -->
+    <rect x="6" y="6" width="36" height="36" rx="5" fill="url(#chip)" stroke="#38BDF8" stroke-width="1" stroke-opacity="0.7"/>
+    <!-- 核心矩阵 3×3：5 忙 4 闲 -->
+    <g>
+      <rect x="11" y="11" width="8" height="8" rx="1.5" fill="#38BDF8" opacity="0.95"/>
+      <rect x="20" y="11" width="8" height="8" rx="1.5" fill="#ffffff" opacity="0.18"/>
+      <rect x="29" y="11" width="8" height="8" rx="1.5" fill="#38BDF8" opacity="0.95"/>
+      <rect x="11" y="20" width="8" height="8" rx="1.5" fill="#ffffff" opacity="0.18"/>
+      <rect x="20" y="20" width="8" height="8" rx="1.5" fill="#38BDF8" opacity="0.95"/>
+      <rect x="29" y="20" width="8" height="8" rx="1.5" fill="#ffffff" opacity="0.18"/>
+      <rect x="11" y="29" width="8" height="8" rx="1.5" fill="#38BDF8" opacity="0.95"/>
+      <rect x="20" y="29" width="8" height="8" rx="1.5" fill="#38BDF8" opacity="0.6"/>
+      <rect x="29" y="29" width="8" height="8" rx="1.5" fill="#ffffff" opacity="0.18"/>
+    </g>
+  </g>
+  <text x="212" y="86" font-family="'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif" font-size="17" font-weight="600" letter-spacing="5" fill="#38BDF8">DEEPSEEK HARNESS · DSH PLUGIN</text>
+  <text x="212" y="152" font-family="ui-monospace,'Cascadia Code',Consolas,monospace" font-size="46" font-weight="700" fill="#f4f8ff">dsh-plugin-agentos</text>
+  <text x="212" y="204" font-family="'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif" font-size="22" fill="#9fb3c8">LLM 调度网关 · 任务管理器面板 · 混合通道</text>
+</svg>
