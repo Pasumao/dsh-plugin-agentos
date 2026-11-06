@@ -1,7 +1,7 @@
 # 集成与验收手册（TS 重写版）
 
 > 本文是 dsh-plugin-agentos 集成阶段的操作基准。
-> 语义事实来源：本仓库 [`../DESIGN.md`](../DESIGN.md)（v2.3）；
+> 语义事实来源：本仓库 [`../DESIGN.md`](../DESIGN.md)（v2.4）；
 > 行为基线：已退役的 legacy 实现（发行史见 [`CHANGELOG-legacy.md`](CHANGELOG-legacy.md)）。
 
 ## 分工与文件归属（严禁越界修改）

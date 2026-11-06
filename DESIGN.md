@@ -8,7 +8,7 @@
 >
 > **配套文档**：[`设计说明.md`](设计说明.md)——「设计条款 ↔ 代码文件/函数」对照地图、各版本批次映射、v2.3↔TS 全量审计登记原件（22 条逐条编号）；本仓库 [`README.md`](README.md)——面向使用者的安装与配置。机制语义、设计理由、验收判据**一律以本文为准**。
 >
-> **环境**：DSH Desktop `0.2.0-rc.2`（cordis 4.0.4），工作区 `WORKSPACE`，Windows 10，Node ≥ 18（当前 v24）。
+> **环境**：DSH Desktop（cordis 4.0.4；**实证宿主最高 0.2.1-rc.5**，0.2.0-rc.2 为本文早期基线），工作区 `WORKSPACE`，Windows 10，Node ≥ 18（当前 v24）。
 >
 > **当前状态速览**（详见 §4 与 §29.5/§30.1）：
 > - ✅ **代码侧至 v0.10.0 全部落地**：P0.5 测试床 + E1–E10 基线（13 PASS）+ P1/P2/P2.5 网关全机制 + P4–P8 内核与壳接线（console/mem/taskmgr/遥测/总线/预算/对账/哨兵/纪律段/工具面/客户端面板）——全量回归 **675 测试 + selfcheck 15 + smoke 29 + shellcheck 21 全绿**（672 为 v0.10.0 提交基线，+3 属真机修正批）；
@@ -196,7 +196,7 @@ agentos-sim 测试床（§24）对上述问题模型做了机判复现（详见 
 
 ## 5. 调度网关 SchedulerGateway
 
-零依赖 Node 常驻模块（插件内启动，或 standalone 独立进程，§13.4），暴露 OpenAI 兼容 `/v1/chat/completions`（及 `/v1/models`），dsh 各 provider 的 `baseURL` 改指网关，网关持真实 API key 转发。
+零依赖 Node 常驻模块（插件内启动，或 standalone 独立进程，§13.4；**网关面零依赖——混合通道面见 §13.5 依赖注记，依赖 `@deepseek-ai/dsh-llm`**），暴露 OpenAI 兼容 `/v1/chat/completions`（及 `/v1/models`），dsh 各 provider 的 `baseURL` 改指网关，网关持真实 API key 转发。
 
 ```
 请求生命周期（与 §5.2 伪代码一致）：
@@ -300,13 +300,16 @@ E 用滚动平均请求时长估计；若长尾流下仍低估（E4 实验组仍
 
 **问题（F1，高严重度——v2.2 内部矛盾）**：v2.2 曾写"B 档默认按 sessionId 轮询"，但 B 档的定义就是"元数据不可用"——pi-ai 路由无逐请求会话头，同一 provider 下父/子请求的 key、路径全同，**DRR 的键不存在**。
 
-**修订**：把"会话身份"抽象成统一接口，三档实现自动择优，档位进 stats 全链路可见（当前退化到哪级一目了然）：
+**修订**：把"会话身份"抽象成统一接口，**四档实现自动择优（v0.20.1 实况——ext 显式档后加；本节表按原三档立论，ext 档散见 §12.2/§29.4，未入主表属历史欠账，2026-11-06 补记）**，档位进 stats 全链路可见（当前退化到哪级一目了然）：
 
 | 档 | 实现 | 依据与状态 |
 |---|---|---|
+| ⓪ 显式档（ext） | 调用方显式给定的身份键 | `x-agentos-session` 头 / 显式身份通道（`identity.mode: 'explicit'` 强制档）；v0.11.1 起 identity.mode 四档之一 |
 | ① 头档（默认候选） | 消费 `x-deepseek-harness-session-id` 请求头 | `dsh-llm-deepseek` 官方适配器每请求自动带（兼容性分析 #3 实证）；**走此档要求 provider 用 deepseek 路由且网关实现 Anthropic Messages 形状**（A′-1，§12.2）；M3 抓包最终定版 |
 | ② 前缀类档 | 512B 前缀哈希桶（`affinity.prefixBytes` 可配） | 粒度粗但零依赖；同工作区共享 AGENTS.md/系统提示时会塌缩成一类（F7，见 §5.8） |
 | ③ 路由档 | upstreamId（provider 别名） | 最粗，只够统计与 per-route 归因 |
+
+> **会话盐子键（v0.14.4 起）**：前缀类档派生**会话盐身份** `pfx:<hash>:sess:<sid>`（网关侧 `x-agentos-session` 头 → 盐子键），DRR 按会话公平；宿主侧注入点待 P3 接管层（pi-ai provider 直连暂不带头）。
 
 消费者：DRR 公平（§5.2）、亲和绑定（§5.8）、任务管理器归因与选择性中断（§10）、per-session 记账（§11）。
 
@@ -479,6 +482,7 @@ dsh provider 除 `/v1/chat/completions` 外还可能请求 `/v1/models`、embedd
 | `CIRCUIT_OPEN` | 503 + Retry-After = openMs 剩余 | 等待后重试 | —（**行定版回收 2026-10-24**：实现取「open 排队不转发」形态，见上方注记与 §5.7） |
 | drain 期新请求（F10） | 503 + Retry-After ≥ 剩余排水秒数 | 退避自然对齐重启窗口 | 不能排队（队列已冻结）、不能挂到自适应 deadline 上等死 |
 | 吸收上限后的 429（F6） | 429 + Retry-After = 冷却剩余 | 按头等待重试 | 网关内部吸收 429 重排队有**次数上限（默认 2 次）**，防无限内部循环到 deadline |
+| `GATEWAY_DISABLED`（v0.12.0 管理开关） | 503 + X-AgentOS-Error 码头 | 立即放弃重发（管理语义，重发只会再吃 503） | off 只拒**新**调度请求、在途跑完、可逆不关端口（与 DRAIN 停机态的区别）；三口同断=面板按钮+tasks/action+admin 热切键 `gateway.enabled` |
 
 > **Gate1 耗尽的返回形态（2026-10-15 定版，E11 格 7 前置裁决）**：上游**持续 5xx** 打满 Gate1 尝试后，网关**不发合成错误帧**，而是把**末个上游 5xx 原样透传**给 dsh（保留上游错误体供模型侧诊断；审计行 `outcome=ok status=<5xx>` 里的 status 才是判读位）。理由：① 本表（冻结契约）本就无 Gate1 耗尽行，「502 GATE1_EXHAUSTED」是实现内部表衍生的幻影预期；② ≤6 不变量的判据是 **mock 自报尝试数**（§23 纪律 2），与响应形态无关，透传形态下 dsh 按 5xx 家族的自身 retryableCodes 行为，两种取值（重发/放弃）都落在 ≤6 内；③ **抛出形态**（传输层耗尽，无上游响应可透传）仍发 `502 GATE1_EXHAUSTED` 帧（X-AgentOS-Error 码头）——契约码保留给「无信息可透传」的场景。实现侧同步：`ERROR_CONTRACT.GATE1_EXHAUSTED` 与 `FRAME_STATUS` 统一 502（原 504 死元数据废除）、`FRAME_STATUS.PRIMITIVE_BROKEN` 500→502 对齐 §6.4「记账按 502 归档」。
 >
@@ -705,12 +709,12 @@ OS 类比：任务管理器/进程表。**阶段 P5——内核+壳接线完成�
 
 - **形态**：dsh 插件（host 聚合 + 客户端 UI slot 渲染，`webServer.register` + slot 模式，image-tools/table-zoom 先例）。
 - **行结构（v0.12.0 可视化批：卡片化）**：每会话一张卡——行1 状态 chip + 标题（`session/title` 折叠，wire `TaskRow.title`）+ 阻塞徽章；行2 工作区徽章（`header.cwd` basename，wire `TaskRow.workspace`，tooltip 全路径）+ 短会话 id（`#前8位`，等宽，全量 id 在 tooltip）+ 子代理数；行3 在途│排队│slot占用条│内存条│最近token；行4 管理动作。**人读三要素 = 标题/工作区/短 id**——旧版唯一显示名 `header.title` 在 v4 会话格式里根本不存在（title 走 `session/title` 事件折叠，壳层 `readTitleSnapshots` 批量取 + 60s 缓存 + 负缓存 + 单批 32 上限 + fail-open），旧面板实际全是 `#id8` 无法分辨。
-- **状态细分（可视化批，客户端 sessionState）**：wire 状态+流量信号折算人读五态——**阻塞**（§29.4-18 红灯在场）＞**运行中**（在途>0 或 agent running）＞**就绪**（排队>0 且在途=0）＞**挂起**（live agent 空闲）＞**已结束**（ghost，历史归档）；默认只看活跃四态（历史会话不再淹没面板），状态 chips 可单态细看、可附显已结束；排序按态权重；prefix/route 档归底部折叠区不参与过滤。
-- **分级渲染（F5）**：头档身份 → per-session 行 + 中断按钮；前缀类/路由档 → per-class/per-route 行，**中断按钮隐藏**（而非点了报错）；"结束子代理"动作不依赖网关身份（走 dsh 原生 interrupt），始终可用。
+- **状态细分（可视化批，客户端 sessionState）**：wire 状态+流量信号折算人读五态——**阻塞态**（§29.4-18 红灯在场）＞**运行态**（在途>0 或 agent running）＞**就绪态**（排队>0 且在途=0）＞**挂起态**（live agent 空闲）＞**已结束**（ghost，历史归档）；默认只看活跃四态（历史会话不再淹没面板；**「可附显已结束」开关已随 v0.13.0 移除——历史会话不进任何视图**）；排序按态权重；prefix/route 档归底部折叠区不参与过滤。**（UI 定名 = 运行态/就绪态/挂起态/阻塞态——0.19.0 用词标准化，2026-11-06 回写）**
+- **分级渲染（F5）**：头档身份 → per-session 行 + 中断按钮；前缀类/路由档 → per-class/per-route 行，**中断按钮隐藏**（而非点了报错）；"结束子会话"动作不依赖网关身份（走 dsh 原生 interrupt），始终可用。
 - **点击跳转**：行带 `sessionId` → 客户端路由切到该会话；子代理行 → 跳到父会话并定位对应 subagent 工具行。
-- **管理动作**：`中断`（→ §6 pendingSignal 语义，绝不断在途原语）、`暂停准入`（该会话新请求降 batch，nice+10）、`结束子代理`（复用 subagent control interrupt；注意 authority 必须是 exact live ancestor agent——插件需借 `ctx.agents.get(父)` 句柄间接调用，兼容性分析 #11）。
+- **管理动作**：`中断`（→ §6 pendingSignal 语义，绝不断在途原语）、`暂停受理`（该会话新请求降 batch，nice+10；0.19.0 定名，旧文「暂停准入」）、`结束子会话`（复用 subagent control interrupt；注意 authority 必须是 exact live ancestor agent——插件需借 `ctx.agents.get(父)` 句柄间接调用，兼容性分析 #11；0.19.0 定名，旧文「结束子代理」）。
 - **限流可见性（SIGXCPU）**：请求被 `BACKPRESSURE`/`QUEUE_TIMEOUT` 拒绝时，除结构化错误外推一条"该会话被限流"事件——模型看到工具错误，用户看到面板红灯，双方信息对齐。
-- **刷新**：WebSocket 差量推送（`registerUpgrade`，官方 HMR 同款）+ 1s 心跳兜底；无变化零流量；面板关闭零开销。
+- **刷新**：**SSE** 差量推送（`webServer.register` 流路由 + `:ping` 注释帧心跳；**非 WebSocket**——实现取 SSE：比 registerUpgrade 简单、text/event-stream 直出，taskmgr/types.ts 头注定版）+ 1s 心跳兜底；无变化零流量；面板关闭零开销。
 
 ## 11. 可观测性（调度器的 top/htop）
 
@@ -780,7 +784,9 @@ OS 类比：任务管理器/进程表。**阶段 P5——内核+壳接线完成�
 
 ```
 dsh-plugin-agentos/
-├── package.json            # peerDependencies: @deepseek-ai/cordis ^4.0.4；零运行时依赖；
+├── package.json            # peerDependencies: @deepseek-ai/cordis ^4.0.4；dependencies:
+│                           #   @deepseek-ai/dsh-llm（v0.20.0 起混合通道面专用、动态 import +
+│                           #   缺席 fail-open——网关面仍零运行时依赖，§13.5）；
 │                           #   bin: agentos-gateway → dist/gateway/index.js；main → dist/index.js
 ├── cordis.patch.yml        # 自注册进 bundles；挂载态配置块（port/upstreams/logDir 等）
 ├── DESIGN.md / 设计说明.md / README.md / CHANGELOG.md / VERSION
@@ -809,7 +815,11 @@ dsh-plugin-agentos/
 │   │                       #   identity-ledger/usage-adapter/events
 │   ├── console/            #   console 托管内核（§8：host/ledger/text/types）
 │   ├── mem/                #   内存模块内核（§9：pool/types）
-│   ├── taskmgr/            #   任务管理器数据面（§10：aggregate/delta/redlight/publisher/route）
+│   ├── taskmgr/            #   任务管理器数据面（§10：aggregate/delta/normalize/redlight/publisher/route）
+│   ├── mix/                #   混合通道（v0.20.0，§13.5）：store（覆盖持久化+导入合并）/
+│   │                       #   scheduler（per-upstream 信号量+绑定 TTL+auto 选源）/
+│   │                       #   adapter（虚拟 provider，进程内委托 ctx.llm.stream）/types
+│   ├── upstream-admin.ts   #   HTTP 直连 upstream 面板覆盖面（候选先验证后落内存；§14.2）
 │   ├── tools/              #   mem＿＊（八件）+ console＿＊（两件）工具面 + steer 回投/
 │   │                       #   归档互锁/GC 接线件（lifecycle.ts）
 │   └── types.ts            #   全量类型与配置形状（GatewayConfig 等）
@@ -819,12 +829,13 @@ dsh-plugin-agentos/
 │   ├── selfcheck.mjs       #   15 项离线契约断言（含 ≤6 不变量机检）
 │   ├── smoke-gateway.mjs   #   29 项集成断言（内嵌 mock 上游，场景 A–G）
 │   ├── shell-check.mjs     #   21 项插件壳宿主接入断言（S1–S6，含服务晚激活）
+│   ├── mix-shell-check.mjs #   23 项混合通道全链断言（注册/导入/热改/委托/晚挂急挂）
 │   ├── shadow-capture.mjs / shadow-judge.mjs   # E15 采样器（单拍幂等）+ 序列判据 CLI
 │   └── e-gates/            #   真机门套件：e11-cell（八格装配+采证）/e14-doctor（双基址）/
 │                           #   m3-m8-pack/preflight + lib/（cells/doctor-core）
-├── tests/                  # node:test 700 用例（v0.11.0）：sched/high2/midbatch/p2a–p2e/p4/
-│                           #   p5/p5b/p6/p8/policy/poolpersist/proxy/stats/telemetry/keys/
-│                           #   wsgw/e-gates
+├── tests/                  # node:test 843 用例（60 文件，2026-11-06 实数）：sched/high2/
+│                           #   midbatch/p2a–p2e/p4/p5/p5b/p6/p8/policy/poolpersist/proxy/
+│                           #   stats/telemetry/keys/wsgw/e-gates/gateway/identity/mix
 └── dist/                   # tsc 产物（构建后生成；package.json main/bin 指向此处）
 ```
 
@@ -853,6 +864,21 @@ dsh-plugin-agentos/
 
 插件内网关模块保持"零 dsh 依赖"设计（纯 Node HTTP + 调度逻辑，不 import cordis）——**内核逻辑与插件壳分离**（能在无 dsh 环境跑 = 测试床已实证的可测性）。standalone 形态：独立常驻 gateway 进程（`node dist/gateway/index.js --config agentos.config.json`，或 `npx agentos-gateway`；可用 Windows 计划任务/开机自启托管），与 dsh 生命周期彻底解耦；插件内则随宿主生命周期（**⑩ 2026-10-25 定版：`gateway.standalone` 接管开关不复存在——standalone = CLI 自托管形态，插件侧无开关无此键，本文不留「待实现开关」**）。适用场景：频繁调试插件本体、对断流残余风险零容忍、**或 fan-out 高峰下事件循环税显著时（性能隔离出口）**。standalone 模式防双活沿用同一探活仲裁（health 探测 + EADDRINUSE 二次探活，§5.9；实现无 lock 文件）；doctor 探活两种模式都覆盖。
 
+### 13.5 混合通道（mix，v0.20.0；本节为 2026-11-06 总校验批补写——此前 DESIGN 对该子系统零覆盖）
+
+**定位**：虚拟 provider `agentos-mix`（`ctx.llm.registerAdapter` 注册，模型选择器自动出现「AgentOS 混合通道」分组），把 dsh 已配置的模型 provider 导入为可调度上游。执行 = **进程内委托 `ctx.llm.stream`**（仅改写 provider/model，其余字段原样透传）——协议转换、key resolve、重试全复用 dsh 既有链路（pi-ai adapter 直连真上游），本插件不经手 key（§14.2 密文纪律的加强版：连「能经手」都没有）。
+
+**依赖注记（全文唯一破例）**：`dependencies: @deepseek-ai/dsh-llm`（与宿主 dsh 同版本精确锁）；**动态 import + 缺席 fail-open**——包不可解析时混合通道禁用、其余子系统不受影响；**网关面（§5–§12）仍零运行时依赖**（仅 `node:` 内置模块）。§3/§5 的「零依赖」表述一律按此两分法理解。
+
+**三模块组成**（`src/mix/`）：
+- **store**：`<logDir>/agentos-mix.json` 存全量混合上游条目（装载 fail-open 逐条响亮忽略；文件键=权威 id，entry.provider 强制对齐）；`mergeMixImport` = dsh provider 目录 × 现有 mix 表的 provider 粒度 diff（v0.20.1 D1(B)：**决策字段 autoModel/concurrency/enabled 一律保留旧值；目录字段 displayName/baseUrl/models 有值才刷新**；目录消失 = 清退）。
+- **scheduler**：per-upstream 并发信号量（1–64，面板热改即生效；setLimit 抬限唤醒等位者并记账、绝不借 release 语义减 busy——0.20.1 总校验 P1-1 修复后不变量 `busy=在途` 恒成立）+ 会话绑定表（显式选模型即绑定，TTL 6h / LRU 512，绑定上游禁用即失效回退 auto）+ auto 选源（启用上游中余量比 busy/limit 最小者，平手 reservoir sampling 等概率打散）；`dropProvider` 删槽前 flush 等位者（拒绝 settle，P1-2——原实现直接 delete 会把排队请求挂死）。
+- **adapter**：动态模型目录（`auto` = 智能调度 + 各启用上游全部模型 `<route>/<model>`）；显式选择未中任何上游 = **MIX_NO_MODEL 响亮报错**（0.20.2 起，不静默滑入 auto 换靶）；外层零重试（`maxRetries: 0`——重试职责归被委托真 provider 自身策略，防外层×内层叠乘）；中止传播（signal 透传 + acquire 前后双查 + finally 归还名额）。
+
+**错误码族**：`MIX_NO_UPSTREAM` / `MIX_NO_MODEL` / `MIX_TARGET_DISABLED` / `MIX_SELF_REFERENCE`——属 dsh-llm `LlmError` 域 code，**不在 §5.12 ErrorCode 契约表内**（llm.stream 把 adapter 失败折叠成 finish error chunk）。
+
+**与网关面的关系**：两面平行互不影响——混合通道的并发归属上游（mix scheduler 信号量），HTTP 直连 upstream 的并发仍在网关（§5）；混合上游密钥不出 dsh credentials，直连 upstream 的 key 走 §14.2（apiKeyEnv/内联）。
+
 ## 14. 配置项全表
 
 ### 14.1 配置项全表
@@ -865,11 +891,18 @@ dsh-plugin-agentos/
 {
   "port": 8391,                      // 端口占用不 +1（§5.9 探活仲裁）；改端口需重建监听
   "adminToken": "",                  // 可选；管理面（admin/config、drain、tasks）Bearer。
-                                     //   standalone 缺省自动生成并落盘 gateway-token.txt；
-                                     //   插件壳另有 taskmgr 鉴权口径（未显式配 = 面板匿名只读）
+                                     //   standalone 缺省自动生成并落盘 gateway-token.txt（0600，
+                                     //   D2b：listen 确认后才落盘）；插件壳 taskmgr 鉴权口径
+                                     //   （v0.20.1 C-1 起：未显式配 = 自动生成并回灌面板——生成
+                                     //   token 经 /agentos/status 的 subsystems.taskmgr.token 披露
+                                     //   供面板同源自举，匿名写 401 + POST 动作口 Origin 回环硬锚
+                                     //   校验；配置态 adminToken 不经 status 复读）
   "logDir": "",                      // 可选；落盘根目录：scheduler.ndjson（审计）/ agentos-shell.ndjson
                                      //   （壳层）/ budget-day.json（台账）/ shadow-profile.json（E15）/
-                                     //   pool.json（绑定表）。缺省 = 纯内存（E15 影子序列无从采样——
+                                     //   pool.json（绑定表）/ agentos-mix.json（混合上游，§13.5）/
+                                     //   agentos-upstreams.json（直连 upstream 覆盖）/
+                                     //   agentos-modules.json（子模块开关）/ gateway-token.txt。
+                                     //   缺省 = 纯内存（E15 影子序列无从采样——
                                      //   挂载态已在 cordis.patch.yml 显式指定）
   "upstreams": {                     // 以 alias 为键的映射（alias 即 provider 别名 = 路径寻址段，§5.1）
     "glm-main": {
@@ -943,16 +976,23 @@ dsh-plugin-agentos/
                                      //   字节（SSE 按流累计、非 SSE 按体累计），超限 KILLED_OVERSIZE
                                      //   （502/retryable=false 资源保护非中断）；缺省 52428800
                                      //   （50MB，normalizeConfig 内联）；非法值响亮忽略回缺省不拒启
-    "usageInjection": "off",         // usage 注入口（v0.11.1 低⑰接线）：'auto'|'off'，缺省 'off'
+  },
+  // ---- 顶层键（⚠️ 不在 gateway{} 块内——normalizeConfig 读 raw['usageInjection'] /
+  // raw['identity'] / raw['audit']；放 gateway: 块内会被静默忽略，cordis.patch.yml
+  // 注释同步警告过此坑）----
+  "usageInjection": "off",           // usage 注入口（v0.11.1 低⑰接线）：'auto'|'off'，缺省 'off'
                                      //   （零变化）；'auto' = 流式请求白名单注入
                                      //   stream_options.include_usage（三守卫；指纹/转发一致用
                                      //   注入后 body——注入仅流式、dedup 仅非流式，域不相交）；
                                      //   非法值响亮忽略回 'off' 不拒启
-    "identity": {                    // 身份档强制（v0.11.1 低⑱接线）：mode 'auto'|'explicit'|
-      "mode": "auto"                 //   'header'|'prefix'；缺省 'auto' = 三档择优逐位不变；
-    },                               //   单档强制该档缺席退化 rt 档 ⚠ 会放大 rt 档塌缩（公平粒度
+  "identity": {                      // 身份档强制（v0.11.1 低⑱接线）：mode 'auto'|'explicit'|
+    "mode": "auto"                   //   'header'|'prefix'；缺省 'auto' = 四档+会话盐择优逐位不变；
+  },                                 //   单档强制该档缺席退化 rt 档 ⚠ 会放大 rt 档塌缩（公平粒度
                                      //   回 per-remote-address）；非法值响亮忽略回 'auto' 不拒启
-  },
+  "audit": { "maxFileBytes": null }, // 审计轮转（v0.20.1 DOC-2）：正整数 = 单文件字节上限
+                                     //   （单代 .1 轮转，stats.ts AuditLog）；null = 显式关闭
+                                     //   轮转；键缺席 = 内建缺省 16MiB。非法值响亮忽略回内建
+                                     //   缺省；壳层审计同源接线（src/index.ts）
   "retry": {
     "gate1MaxAttempts": 2,           // Gate1 域总尝试上限（§5.13；**语义=尝试数而非重试数——
                                      //   2026-10-25 定版，§29.5-③**；缺省 2 ⇒ 单次 dsh 派发内
@@ -978,7 +1018,7 @@ dsh-plugin-agentos/
 }
 ```
 
-**常量化键（设计书旧键 → 现实现无配置口，登记 §29.5）**：`starveN`/`agingPromoteMs` 常量 8 / 30s；`retry` 退避参数（base/maxDelay、passThroughAfterS）与 `dshMaxRetries` 常量化——后者语义并入 `maxTotalAttempts ≤ 6` 机检；`failOpen`/`log`/`limits`（请求体 16MB 上限常量）/`identity.mode`（⑱）/`usageInjection`（⑰，实现默认 off 无调用点）/`retryAfterHeader`/`gateway.standalone`（**⑩ 2026-10-25 定版回写：CLI 自托管形态、插件侧无开关无此键**）均无配置口。~~`minConcurrency`/`maxConcurrency`（⑧）~~ 与 ~~`killAfterMs`（全局与 per-upstream）/ per-upstream `baseConcurrency`/`drainMs`（④）~~ 已于中批（v0.11）配置化：`gateway.{min,max}Concurrency` + `upstreams.<id>.{baseConcurrency,killAfterMs,drainMs}`（全局 watchdog 硬顶键 = `gateway.watchdogMs`，高-2 批拆分）。
+**常量化键（设计书旧键 → 现实现无配置口，登记 §29.5）**：`starveN`/`agingPromoteMs` 常量 8 / 30s；`retry` 退避参数（base/maxDelay、passThroughAfterS）与 `dshMaxRetries` 常量化——后者语义并入 `maxTotalAttempts ≤ 6` 机检；`failOpen`/`log`/`limits`（请求体 16MB 上限常量）/`retryAfterHeader`/`gateway.standalone`（**⑩ 2026-10-25 定版回写：CLI 自托管形态、插件侧无开关无此键**）均无配置口（~~`identity.mode`（⑱）/`usageInjection`（⑰）~~ 已于 v0.11.1 配置化——见上表顶层键位；`audit.maxFileBytes` 已于 v0.20.1 配置化）。~~`minConcurrency`/`maxConcurrency`（⑧）~~ 与 ~~`killAfterMs`（全局与 per-upstream）/ per-upstream `baseConcurrency`/`drainMs`（④）~~ 已于中批（v0.11）配置化：`gateway.{min,max}Concurrency` + `upstreams.<id>.{baseConcurrency,killAfterMs,drainMs}`（全局 watchdog 硬顶键 = `gateway.watchdogMs`，高-2 批拆分）。
 
 **常量值速查（⑫ 收尾，2026-10-25 抄自 src 实值）**：`starveN=8`、`agingPromoteMs=30000`（scheduler.ts 内联 readonly）；请求体上限 `MAX_BODY_BYTES = 16×1024×1024`（gateway.ts，§15-16）；Gate1 退避 `GATE1_BASE_DELAY_MS=1000` / `GATE1_MAX_DELAY_MS=30000`、直通阈值 `PASS_THROUGH_AFTER_S=120`（proxy.ts；retry.ts 同源缺省 baseDelayMs=1000/maxDelayMs=30000/DEFAULT_PASS_THROUGH_AFTER_S=120）；可重试码集 `DEFAULT_RETRYABLE_CODES=[500,502,503,504]`（retry.ts）；`gateway.maxResponseBytes` 缺省 `52428800`（50MB，normalizeConfig 内联）；池级缺省 `DEFAULT_PREFIX_BYTES=512` / `DEFAULT_LOAD_MARGIN=0.8` / `DEFAULT_BOUNDED_LOAD=1.25`、routing 缺省 `DEFAULT_ESCALATE_AFTER_RETRIES=2` / `DEFAULT_WORK_STEAL_SHARE=0.25`、持久化防抖 `DEFAULT_DEBOUNCE_MS=500`（pool.ts）；key 轮转复活 `DEFAULT_REVIVE_MS=60000`（keys.ts）；console 池 `DEFAULT_MAX_JOBS=6` / `DEFAULT_MAX_QUEUE=64` / `DEFAULT_RESULT_RETENTION_H=23` / `DEFAULT_ARCHIVE_BLOCK_MAX_MS=600000`（console/host.ts）；E15 判据 `SHADOW_JUDGE_DEFAULTS={minValidSamples:200, minFanout4Windows:20}`（shadow-report.ts）；loop-lag 阈值 `LOOP_LAG_P95_MAX_MS=250`（index.ts，C7/E8）。
 
@@ -997,7 +1037,7 @@ dsh-plugin-agentos/
 
 | 类别 | 键 | 生效方式 |
 |---|---|---|
-| **admin 热切**（即时生效，不回写配置文件） | `rpm`、`gateway.queueDeadlineMode`、`gateway.reserveSlotForHigh`、`gateway.queueFullRatio`、`gateway.concurrency`（内置五键；concurrency 为 v0.18.0 用户拍板扩面，见上）+ `budget.dayLimitTokens`、`budget.taskLimitTokens`（壳层 `registerAdminApplier` seam 恒注册，v0.10.0）——**合计 7 键即全部热更面** | `POST /scheduler/admin/config`（Bearer；键白名单校验，未注册键/非法值逐条拒绝、207 多态收敛——拒收清单即注册表实时清单）。**预算热切运行时语义**：`setLimits` 只改限额不碰状态机（降额不回溯闩锁、升额不解除 pause） |
+| **admin 热切**（即时生效，不回写配置文件） | `rpm`、`queueDeadlineMode`、`reserveSlotForHigh`、`queueFullRatio`、`concurrency`（内置五键，**HTTP 白名单为裸名**——DESIGN 旧文的 `gateway.*` 点名形态不被路由接受，v0.20.1 DOC-1 勘误；concurrency 为 v0.18.0 用户拍板扩面，见上）+ `gateway.enabled`（v0.12.0 管理员开关，点名字面即键名）+ `budget.dayLimitTokens`、`budget.taskLimitTokens`（壳层 `registerAdminApplier` seam 恒注册，v0.10.0）——**合计 8 键即全部热更面**（2026-11-01 实测白名单与此表逐一对应） | `POST /scheduler/admin/config`（Bearer；键白名单校验，未注册键/非法值逐条拒绝、207 多态收敛——拒收清单即注册表实时清单）。**预算热切运行时语义**：`setLimits` 只改限额不碰状态机（降额不回溯闩锁、升额不解除 pause） |
 | **宿主表单改 → 插件重载生效** | 其余全部 normalizeConfig 键 + 壳层键 | dsh Config `.volatile()` 自动表单 → 改后插件重载（apply 重跑 = 网关重建，排队清空） |
 | **需重启进程** | `port`（探活+接管流程，§5.9）、`logDir`（落盘位置）、`budget.weights`（日中改记账口径毁对账单位） | — |
 | **需重启 dsh（本插件无法代办）** | dsh provider 侧 `baseURL`、`retryPolicy.maxDelayMs`、`retryPolicy.maxRetries` | 属 dsh 配置，见 §12.3-1 / §5.12 配套条件 |

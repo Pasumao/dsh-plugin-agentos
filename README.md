@@ -1,26 +1,58 @@
 # dsh-plugin-agentos
 
-Agent OS 调度网关（并发信号量 / 三队列 DRR / Gate1-2 透明重试 / 错误契约 / 单例 / 优雅停机），
-纯 TypeScript、零运行时依赖。设计文档：[`DESIGN.md`](DESIGN.md)（v2.3，唯一语义事实来源）；
-代码对照：[`设计说明.md`](设计说明.md)。本插件是 `dsh-plugin-agentos` 名下的**唯一在维护实现**
-（旧 legacy 实现已于 2026-10-11 退役删除，发行史存档见 [`docs/CHANGELOG-legacy.md`](docs/CHANGELOG-legacy.md)）。
+Agent OS 调度网关（并发信号量 / 三队列 DRR / Gate1-2 透明重试 / 错误契约 / 单例 / 优雅停机）+
+**混合通道**（v0.20.0：把 dsh 已配置的多家模型 provider 导入为可调度上游，会话右下角可选
+「AgentOS 混合通道」分组——「智能调度」在启用上游间自动调度，选具体模型即把当前会话绑定到
+该上游）。纯 TypeScript。设计文档 `DESIGN.md`（v2.4，唯一语义事实来源）与代码对照
+`设计说明.md` 在**源码仓库**（npm 包内不含这两份内部文档）；发行史存档
+[`docs/CHANGELOG-legacy.md`](docs/CHANGELOG-legacy.md)。本插件是 `dsh-plugin-agentos` 名下的
+**唯一在维护实现**（旧 legacy 实现已于 2026-10-11 退役删除）。
 
-零运行时依赖（仅 `node:` 内置模块）；devDependencies 仅 typescript + @types/node。
+HTTP 网关面零运行时依赖（仅 `node:` 内置模块）；**混合通道面依赖 `@deepseek-ai/dsh-llm`
+（v0.20.0 起，与宿主 dsh 同版本精确锁）**——动态 import + 缺席 fail-open（包不可解析时
+混合通道禁用、其余功能不受影响）；devDependencies 仅 typescript + @types/node。
+
+## 安装与接入
+
+- **宿主版本要求**：dsh **0.2.1-rc.x**（混合通道面依赖 `@deepseek-ai/dsh-llm 0.2.1-rc.5`
+  精确锁 + peer `@deepseek-ai/cordis ^4.0.4`；网关面在 0.2.0-rc.2 实测可用，混合通道面
+  未在 0.2.0 验证）。
+- **插件挂载**：profile 依赖加入本包（`file:`/npm 均可）后，`dsh.profile.bundles` 加
+  `"dsh-plugin-agentos"`——挂载配置由插件自带 `cordis.patch.yml` 自动应用（中性缺省 +
+  上游示例）。个人化配置在 **profile 层** `cordis.patch.yml` 写
+  `- id: dsh-plugin-agentos` + `config:` 覆盖条目（⚠️ 语义 = 整体替换不是深合并，
+  须写全所需键）。严禁在 profile 层再 insert 同 id（双挂载即崩）。
+- **standalone**：`DS_KEY=x node dist/gateway/index.js --config agentos.config.json`
+  （全局安装后亦可用 bin `agentos-gateway`；示例配置为 agentos-sim mock 形态）。
+
+### 混合通道（v0.20.0）
+
+- **上游 = dsh 已配置的模型 provider**：面板「上游」页一键「从 dsh 模型配置导入 / 刷新」，
+  现读 `ctx.llm.listProviders()` 快照进 `<logDir>/agentos-mix.json`（启用/并发/调度模型
+  为用户决策，随刷新保留）；密钥不出 dsh credentials——执行走进程内委托
+  `ctx.llm.stream`（仅改写 provider/model），协议转换与重试全复用 dsh 既有链路。
+- **会话入口**：虚拟 provider `agentos-mix` 经 `ctx.llm.registerAdapter` 注册，模型选择器
+  自动出现「AgentOS 混合通道」分组：`auto` = 智能调度（启用上游间按余量选源，会话绑定优先）；
+  `<route>/<模型>` = 选中即把当前会话绑定到该上游（TTL 6h，绑定上游禁用自动回退）。
+- **并发归属上游**：每上游独立并发信号量（1–64，面板热改即生效）；网关直连通道
+  （HTTP upstream，agentos.config.json 手填 baseUrl+key）的并发仍在设置页，两面平行互不影响。
 
 ## 快速开始
 
 ```bash
 npm install        # devDeps
 npm run build      # tsc → dist/
-npm run selfcheck  # 13 项断言（§14 机检 / 注入三守卫 / 身份三档 / 自健康）
+npm run selfcheck  # 15 项断言（§14 机检 / 注入三守卫 / 身份四档 / 自健康）
 npm run smoke      # 29 项断言（排队/在途上限/Gate1/429 吸收/watchdog/直通/drain/单例）
-npm run shellcheck # 17 项断言（插件壳：cordis 代理假宿主/路由注册/status 诊断/effect 停机/配置机检/desktop 无 webServer 形态/降级）
+npm run shellcheck # 21 项断言（插件壳：cordis 代理假宿主/路由注册/status 诊断/effect 停机/配置机检/desktop 无 webServer 形态/降级）
+node scripts/mix-shell-check.mjs  # 23 项断言（混合通道全链：注册/导入/热改/委托/晚挂急挂）
+node --test "tests/**/*.test.mjs" # 全量单测（60 文件 / 843 用例；tests/mix/ 为混合通道 18 例）
 
-# standalone 网关（可被 WORKSPACE\agentos-sim 直接驱动）
+# standalone 网关（示例配置 = agentos-sim mock 形态，随包分发）
 DS_KEY=x node dist/gateway/index.js --config agentos.config.json
 ```
 
-## agentos-sim 实测（2026-10-09）
+## agentos-sim 实测（2026-10-09；内部验证记录——agentos-sim 测试床与本机外部路径不随包分发）
 
 E2-a 信号量场景：**PASS**（16/16 成功；mock 在途峰值 4 = sem 设定值，排队生效；
 交互空闲档 P95 附加 193ms < 2000ms 判据）。跑法：
@@ -40,22 +72,28 @@ node WORKSPACE/agentos-sim/assert.mjs --exp E2-a --mock http://127.0.0.1:9001 \
 | 文件 | 内容（设计条款） |
 |---|---|
 | `src/types.ts` | 跨模块唯一接口契约（ambient declarations） |
-| `src/errors.ts` | 错误契约 8 码 → HTTP + X-AgentOS-Error 码头/指纹回声（§5.12/B5） |
+| `src/errors.ts` | 错误契约 11 码 → HTTP + X-AgentOS-Error 码头/指纹回声（§5.12/B5） |
 | `src/routes.ts` | alias 注册表 / 路径寻址 / apiKeyEnv 纪律（§5.1/B6、§14.2） |
 | `src/retry.ts` | Gate1 全语义决策 + Gate2 终态帧（§5.13/B7） |
 | `src/scheduler.ts` | 三队列 DRR / starve-aging / 自适应 deadline / watchdog / 回声窗 / 放行双闸门（熔断→令牌桶）（§5.2/5.3/5.5/5.6/5.7） |
 | `src/proxy.ts` | forwardOnce / slot 内自旋重试 / SseTap / injectUsage 三守卫（§5.13/5.11/§6） |
 | `src/circuit.ts` | 熔断器：三态惰性翻转 / 时间+样本双窗 / half-open 单探针 / 429-4xx 不反馈（§5.7） |
-| `src/tokenbucket.ts` | 令牌桶：rate=RPM/60、burst=C、对称小 AIMD 罚与恢复窗校准面（§5.6/F13） |
+| `src/tokenbucket.ts` | 令牌桶：rate=RPM/60/1000（tokensPerMs，v0.20.1 BUG-1 量纲修复）、burst=C、对称小 AIMD 罚与恢复窗校准面（§5.6/F13） |
 | `src/aimd.ts` | AIMD 三通道：错误/延迟（TTFT median 双条件门控）/成功 + 429 归因（头优先+启发式）（§5.5） |
-| `src/pool.ts` | PoolManager：绑定键 sess:/pfx:+盐子键 / pow2+有界负载+θ / CACHE_MIGRATE 三类 / big.LITTLE 升级 / work-steal 谓词 / 池持久化（§5.8/P2.5） |
+| `src/pool.ts` | PoolManager：绑定键 sess:/pfx:+盐子键 / pow2+有界负载+θ（绑定命中同样复查——v0.20.1 A-D1，改派即绑定随迁） / CACHE_MIGRATE 四类 / big.LITTLE 升级 / work-steal 谓词 / 池持久化（§5.8/P2.5） |
 | `src/modules.ts` | 子模块开关板（v0.12.0）：gateway/taskmgr/console/mem/sentinel/discipline/budget 七模块启停状态 + `<logDir>/agentos-modules.json` temp+rename 原子持久化（fail-open，非法键响亮忽略回缺省） |
+| `src/mix/` | **混合通道**（v0.20.0）：store（覆盖文件持久化 + mergeMixImport 导入合并，D1(B) 目录缺席字段保留旧值）/ scheduler（per-upstream 并发信号量 + 会话绑定 TTL 6h + auto 选源）/ adapter（虚拟 provider `agentos-mix`，进程内委托 `ctx.llm.stream`，外层零重试防叠乘）/ types |
+| `src/upstream-admin.ts` | HTTP 网关直连 upstream 的面板覆盖面：候选对象先验证后落内存、`agentos-upstreams.json` 原子持久化（0600）、status 明细（key 值不出门） |
 | `src/gateway.ts` | normalizeConfig / 单例二次探活 / 429 吸收循环 / 归因喂送 / 反馈升级 / 池路由 / fail-open / drain / admin（§5.4/5.8/5.9/12/13/14） |
 | `src/gateway/index.ts` | standalone CLI |
-| `src/index.ts` | dsh 插件壳：webServer 可选探测（`ctx.get('webServer')`，无服务得 undefined）+ `/agentos/status` 诊断路由 + effect 优雅停机 + §12.4 降级（`npm run shellcheck` 17 项） |
+| `src/index.ts` | dsh 插件壳：webServer 可选探测（`ctx.get('webServer')`，无服务得 undefined）+ `/agentos/status` 诊断路由 + effect 优雅停机 + §12.4 降级（`npm run shellcheck` 21 项） |
 
-单元测试（`npm run test:node`，83 用例 / 525 断言）：`tests/p2a/`（熔断器+令牌桶 40）、
-`tests/p2b/`（AIMD 三通道+归因 26）、`tests/p2c/`（PoolManager 17）。
+单元测试（`npm run test:node`，**60 文件 / 843 用例**）：核心调度族 `tests/sched/`
+（三队列/watchdog/absorb429）、池族 `tests/p2c/`（PoolManager 18）+ `tests/poolpersist/`、
+熔断与桶 `tests/p2a/`（熔断器+令牌桶 40）、AIMD `tests/p2b/`（36）、网关集成
+`tests/gateway/`、身份 `tests/identity/`、面板路由 `tests/p5/`、预算 `tests/p8/`、
+**混合通道 `tests/mix/`（18 例）**、配置面 `tests/midbatch/`、壳接入 `tests/e-gates/`
+等（全目录以 `tests/` 实际为准）。
 
 ## 与 legacy 版已声明的语义差异
 

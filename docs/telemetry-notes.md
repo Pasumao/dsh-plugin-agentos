@@ -70,7 +70,7 @@ type UsageVendor = 'deepseek-flat' | 'openai-details' | 'openai-plain' | 'anthro
 
 **这是网关进程内的轻量类型化 emitter，不是 P8 本体。** P8 的 `agentos.events`
 （中断向量表：pendingSignal / console notify / mem 回收，预算管理与 usage 对账，
-`src/events.ts` 占位）尚未实现；届时由桥接器把本事件流转发进宿主总线。**事件载荷
+`src/events.ts`）**✅ 已落地**（legacy P5/v0.10.0 桥接线——宿主三桥已挂，BUS_CHANNELS 八频道；本段为历史 spec，销账注 2026-11-06）；桥接器形态如原文所述把本事件流转发进宿主总线。**事件载荷
 形状（`GatewayEventMap`）即桥接契约**，已随本次定版保持稳定。`dedup` 事件当前无
 生产者（P2 去重窗口 §29.4-14 落地时接入，类型先定、事件面不再变）。
 
@@ -215,7 +215,7 @@ PRIMITIVE_BROKEN 等既有行种与格式未动。）隐私：全部行种只含
 
 ## 6. 与 P8 事件总线的衔接 seam（汇总）
 
-1. **桥接点**：P8 实现 `agentos.events`（src/events.ts 占位）后，写一个桥接器订阅
+1. **桥接点**：P8 实现 `agentos.events`（src/events.ts，✅ 已落地 2026-10 系列）后，写一个桥接器订阅
    `scheduler.events` 六类事件 → 宿主总线；`GatewayEventMap` 载荷即桥接契约，已定版。
 2. **audit 直连**：`handleAdmin` 里的惰性 `audit.followEvents(...)` 挪到 createGateway
    构造期（一行，gateway.ts 归属方执行），消除「首个管理面请求前无审计行」的窗口。
