@@ -146,10 +146,13 @@ token 来源：`--token` > 环境变量 `AGENTOS_ADMIN_TOKEN` > 仓库根 `gatew
   duplicate/collision 检测；v0.7.0 的 status 未回显工具名 → 退化为「插件已知工具面
   （mem 九件 + console 两件）内部零重名」+ 注明外部撞名转人工（启动日志无
   `duplicate loader entry id` / `tools registration failed`）；
-- **D2** `/agentos/tasks` Bearer 探活：无 token 401 / 有 token 200；taskmgr 鉴权未启用
-  （status `subsystems.taskmgr.auth:false`——配置未显式设 adminToken；生成态网关 token
-  刻意不回灌 taskmgr，因客户端面板 token 走配置注入）→ 该项 SKIP 并注明（2026-10-21
-  起按 status 自报判定，匿名 200 不再误判 FAIL）；
+- **D2** `/agentos/tasks` Bearer 探活：无 token 401 / 有 token 200；v0.20.1 C-1 起生成态
+  网关 token **回灌** taskmgr 三路由（StartedGateway.adminToken → 壳层 taskRouteOpts），
+  无 token 匿名请求一律 401（含 SSE/动作口；POST 动作口另有 Origin/Host 同源校验，
+  跨源浏览器 POST 403——CSRF 防线）。生成 token 经 status `subsystems.taskmgr.token`
+  披露供面板自举（仅生成态披露；配置态 adminToken 不经 status 复读）。探活取 token
+  顺序不变：`--token` > env `AGENTOS_ADMIN_TOKEN` > status 回读（生成态）；2026-10-21
+  的「auth:false 判 SKIP」口径随 v0.20.1 废止——auth:false 仅见于网关未起（degraded）。
 - **D3** `/scheduler/stats` 可读且 `upstreams.glm-main` 在场。
 
 **E14 人工清单**（机判之外，缺一不可）：
