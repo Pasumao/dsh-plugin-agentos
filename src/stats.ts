@@ -61,7 +61,8 @@ export class AuditLog {
   private readonly maxFileBytes: number | null;
   /** followEvents 幂等登记（同一事件流只跟一次）。 */
   private readonly followed = new Set<GatewayEvents>();
-  private flushing = false;
+  /** flush 串行链（pool.ts writeChain 同款）：并发 flush 排队执行，返回 = 本轮已落盘。 */
+  private writeChain: Promise<void> = Promise.resolve();
   private dirEnsured = false;
   private timer: NodeJS.Timeout | undefined;
 
@@ -100,11 +101,25 @@ export class AuditLog {
     });
   }
 
-  /** 把当前缓冲整体 append 到 ndjson 文件；并发去重；失败计数不抛。 */
-  async flush(): Promise<void> {
-    if (this.flushing || this.buf.length === 0 || this.file === undefined) return;
-    this.flushing = true;
+  /**
+   * 把当前缓冲整体 append 到 ndjson 文件；失败计数不抛。
+   * v0.20.1 TEST-1（产品面收口）：flush 串行化（writeChain）——此前 `flushing`
+   * 布尔早退让「flush 在途」期间的 dispose()/并发 flush() 直接返回，缓冲残留
+   * ⇒ close 后读审计少行（budget-enforce ⑥ 实测 ok 行 1/2；session-salt 20%
+   * flake 的另一半根因）。现在并发/续轮 flush 排队执行，返回 = 本轮已落盘；
+   * dispose 循环冲到缓冲清空为止。
+   */
+  flush(): Promise<void> {
+    const run = this.writeChain.then(() => this.doFlush());
+    this.writeChain = run.catch(() => { /* 链不断：单轮失败不影响后续轮 */ });
+    return run;
+  }
+
+  private async doFlush(): Promise<void> {
+    // v0.20.1：先排水再判 file——无 logDir（纯内存模式）时 buf 也必须清空，
+    // 否则 dispose 的「冲到缓冲清空」循环永真（dbg-apply 实测 cleanup 挂死）。
     const batch = this.buf.splice(0, this.buf.length);
+    if (batch.length === 0 || this.file === undefined) return;
     try {
       if (!this.dirEnsured) {
         await mkdir(join(this.file, '..'), { recursive: true });
@@ -114,11 +129,6 @@ export class AuditLog {
       await appendFile(this.file, `${batch.join('\n')}\n`, 'utf8');
     } catch {
       this.stats.writeErrors += batch.length;
-    } finally {
-      this.flushing = false;
-      if (this.buf.length > 0) queueMicrotask(() => {
-        void this.flush();
-      });
     }
   }
 
@@ -155,13 +165,18 @@ export class AuditLog {
     }
   }
 
-  /** 终态：停定时器并冲刷残留缓冲（gateway 关停时调用）。 */
+  /** 终态：停定时器并冲刷残留缓冲（gateway 关停时调用）。
+   *  v0.20.1：循环冲到缓冲清空——dispose 返回时**所有**已 write 的行必已落盘
+   *  （writeChain 串行化保证与在途 flush 排队；drain 期新 write 也被覆盖）。 */
   async dispose(): Promise<void> {
     if (this.timer !== undefined) {
       clearInterval(this.timer);
       this.timer = undefined;
     }
-    await this.flush();
+    for (;;) {
+      await this.flush();
+      if (this.buf.length === 0) break;
+    }
   }
 
   /**

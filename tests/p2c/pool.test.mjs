@@ -4,7 +4,8 @@
  * 覆盖面（与任务书必测清单一一对应）：
  *   1. 三类绑定键与盐子键（session-chain 头原文 / prefix 档 sha256 前 N 字节配方 /
  *      pfx:<hash>:sess:<sid> 盐子键存在性不随热类翻转 / messages 非法不绑定）
- *   2. pow2 放置与 θ=0.8 改派（类哈希初选与 pow2 当选者通用；绑定命中不做 θ）
+ *   2. pow2 放置与 θ=0.8 改派（类哈希/pow2 当选者与绑定命中通用——v0.20.1 A-D1，
+ *      改派即绑定随迁 why=theta-drift；全池同负载不迁移）
  *   3. 有界负载疏散触发滞回两向（转热 / 滞回带保持 / 低于均值解除）
  *   4. CACHE_MIGRATE 三类恰好计数（首次绑定/热类疏散/pow2 新放置一律不计）
  *   5. 反馈升级四条件与单向性（跨池采纳 = 不降级驻留；escalate 计数）
@@ -169,7 +170,7 @@ test('绑定键：盐子键恒落 pfx:<hash>:sess:<sid>，存在性不随热类�
 
 // ---------- 2. pow2 放置与 θ 改派 ----------
 
-test('放置：类哈希初选 θ=0.8 改派池内最空；空闲不触发；绑定命中不做 θ', () => {
+test('放置：类哈希初选 θ=0.8 改派池内最空；空闲不触发；绑定命中受 θ 复查（A-D1 绑定随迁）', () => {
   // 暴力找一组消息使其类哈希指向成员 a（idx 0，候选 [a,b]）
   let msgs = null;
   for (let i = 0; i < 5000; i++) {
@@ -190,11 +191,28 @@ test('放置：类哈希初选 θ=0.8 改派池内最空；空闲不触发；绑
   const m2 = new PoolManager({ pools: [{ id: 'sim', members: ['a', 'b'] }], now: nowConst, random: seqRandom([0]) });
   m2.updateMembers(recs(['a', 'little', 4, 0, 0], ['b', 'little', 4, 0, 0]));
   assert.equal(m2.resolvePoolForRequest({}, msgs).memberId, 'a');
-  // 绑定命中短路放置：命中成员即使过载也不改派（防漂移风暴，稳态零迁移前提）
+  // v0.20.1 A-D1：绑定命中同样受 θ 满载复查——§5.8.1「缓存命中最优 upstream 但
+  // load≥0.8 改派最空者」。此前「命中不改派」让绑定成员被打满后同会话请求只会
+  // 排队至超时（2026-11-01 核验实证 cacheMigrate=0）。防漂移风暴机制 = 绑定随迁：
   m2.updateMembers(recs(['a', 'little', 4, 4, 0], ['b', 'little', 4, 0, 0]));
   const r3 = m2.resolvePoolForRequest({}, msgs);
-  assert.equal(r3.memberId, 'a');
-  assert.equal(r3.events.length, 0);
+  assert.equal(r3.memberId, 'b', 'θ 满载改派作用于绑定命中（A-D1）');
+  assert.equal(r3.events.length, 1, '改派发 cache_migrate 事件（计数）');
+  assert.equal(r3.events[0].why, 'theta-drift');
+  assert.equal(r3.events[0].from, 'a');
+  assert.equal(r3.events[0].to, 'b');
+  // 绑定随迁：下一请求直接命中 b → 稳态零迁移（防漂移风暴前提保持）
+  const r4 = m2.resolvePoolForRequest({}, msgs);
+  assert.equal(r4.memberId, 'b');
+  assert.equal(r4.events.length, 0, '绑定已随迁，稳态零迁移');
+  // 全池同负载（最空者 = 命中者）→ 不迁移、维持排队语义
+  const m3 = new PoolManager({ pools: [{ id: 'sim', members: ['a', 'b'] }], now: nowConst, random: seqRandom([0]) });
+  m3.updateMembers(recs(['a', 'little', 4, 0, 0], ['b', 'little', 4, 0, 0]));
+  m3.resolvePoolForRequest({}, msgs); // 绑定落 a（空闲）
+  m3.updateMembers(recs(['a', 'little', 4, 4, 0], ['b', 'little', 4, 4, 0]));
+  const r5 = m3.resolvePoolForRequest({}, msgs);
+  assert.equal(r5.memberId, 'a', '全池同负载不迁移（无处可去，维持排队）');
+  assert.equal(r5.events.length, 0);
 });
 
 test('不绑定：messages 非法 → 每请求现选（pow2）不写绑定，同 sid 换成员计 drift', () => {
@@ -440,6 +458,31 @@ test('work-steal：借用额度记账（一次性、离场还、小池保底 1�
   // 借用不写绑定、不计迁移
   assert.equal(m2.affinityView().cacheMigrate, 0);
   assert.equal(m2.affinityView().pools.lit.bindings, 0);
+});
+
+test('work-steal：拥堵计数 Σ(busy+queue) ≥ Σsem 与 borrow-limit 分支可达（A-D3 单测复核）', () => {
+  // 2026-11-01 核验 A-D3（exp4a ②d）：e2e 观察到「1 busy + 1 queued + sem=1 时
+  // why=little-not-congested、borrow-limit 未触达」。单测级复核结论：计数源
+  // （busy+queueLen 对 Σsem）本身正确，borrow-limit 分支可达；e2e 现象是
+  // steal 评估先于入队的时序伪影（B 评估时另一 batch 请求尚未计入 little 队列
+  // ——canSteal 在准入前评估，见 gateway runScheduled 顺序）。本测试用 e2e
+  // 同款最小数字锁定两条口径：
+  const m = new PoolManager({
+    pools: [{ id: 'lit', members: ['c1'] }, { id: 'big', members: ['g1'] }],
+    now: nowConst,
+    random: seqRandom([0]),
+  });
+  // ① little 单成员 sem=1、busy=1、queue=1：Σqueue(1) ≥ Σsem(1) → 拥堵成立
+  m.updateMembers(recs(['c1', 'little', 1, 1, 1], ['g1', 'big', 2, 0, 0]));
+  const v1 = m.canSteal({ poolId: 'lit', priority: 'batch', qualityTolerant: true });
+  assert.equal(v1.allowed, true, 'busy+queue(1) >= sem(1) counts as congested');
+  assert.equal(v1.borrowLimit, 1, 'borrow limit = max(1, floor(0.25×C_big=2)) = 1');
+  // ② 首借成功后第二并发拒于 borrow-quota-exhausted（分支可达性锁定）
+  assert.equal(m.acquireBorrow('big'), true, 'first borrow ok');
+  const v2 = m.canSteal({ poolId: 'lit', priority: 'batch', qualityTolerant: true });
+  assert.equal(v2.allowed, false);
+  assert.equal(v2.why, 'borrow-quota-exhausted', 'borrow-limit branch reachable (A-D3)');
+  m.releaseBorrow('big');
 });
 
 // ---------- 7. 类型路由 ----------

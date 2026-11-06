@@ -1,33 +1,39 @@
 # dsh-plugin-agentos bundle patch: 挂载一行，交给 profile 的
 # dsh.profile.bundles（与 dsh-plugin-context-trim 同款机制）自动应用。
 # `name` 必须等于 package.json 的 `name`（loader 按该名从 profile 的
-# node_modules 解析插件模块）。严禁在 profile 层再 insert 同 id（双挂载即崩）。
+# node_modules 解析插件模块）。严禁在 profile 层再 insert 同 id（双挂载即崩）；
+# 但 profile 层可按 id 写 config 覆盖条目（- id: dsh-plugin-agentos + config），
+# 语义 = 整体替换不是深合并——覆盖时须写全所需键。
 #
-# upstream 配置说明（0.4.1 起 = GLM/智谱，2026-10-11 用户拍板）：
-#  - 上游端点示例（open.bigmodel.cn）。选 GLM 的原因：账号并发上限低（≈5），
-#    网关 4 并发即可真实触发排队/429/AIMD 降容——DeepSeek 200 并发压不出调度语义。
+# 本文件是「随包分发的中性缺省」：无个人路径、无真实凭据引用。上游占位为
+# example.invalid 形态——§14.2 对解析不到 key 的 upstream 拒绝启用（调度端点
+# 503 UPSTREAM_FAILED 响亮失败，不炸宿主），照形状改成你的真上游即可。
+#
+# ── upstream 配置示例（以 GLM/智谱为例；本机实配已迁作者 profile 层）──────
 #  - **单 upstream = 单账号一个插槽**（§5.8）：并发是 per-upstream 信号量，同账号
-#    开两个 alias 会各自 4 并发、合计 8 顶爆账号上限。批次优先级在同一 unit 内的
+#    开两个 alias 会各自 N 并发、合计翻倍顶爆账号上限。批次优先级在同一 unit 内的
 #    high/normal/batch 三级子队列照常生效（§5.4），无需第二个 alias。
-#  - API key 读凭据引用 ZAI_CODING_CN_API_KEY（2026-10-15 定案：该 ref 已在用户
-#    .credentials.yaml refs 中，经 ctx.credentials 按请求解析；三候选 key 对
-#    coding/normal 两端点探针均 200，选名实相符的 coding ref，免设用户级环境变量）。
-#    ref 缺失时该 upstream 按 §14.2 拒绝启用（调度端点 503 UPSTREAM_FAILED
-#    响亮失败，不炸宿主）。
-#  - 端点二选一（rewrite 把 /v1 前缀改写到对应版本路径）：
+#  - API key 读凭据引用（apiKeyEnv 指向 ctx.credentials 的 ref 或同名环境变量；
+#    经 ctx.credentials 按请求解析，本插件不经手 key 明文）。ref 缺失时该 upstream
+#    按 §14.2 拒绝启用（503 UPSTREAM_FAILED，不炸宿主）。
+#  - 端点二选一（rewrite 把 /v1 前缀改写到对应版本路径，GLM 例）：
 #      编码计划 key → rewrite to: /api/coding/paas/v4
 #      普通API key  → rewrite to: /api/paas/v4
-#    装反了会 401/403（两种 key 各自只在自家端点有效）。当前默认 = 编码计划端点。
+#    装反了会 401/403（两种 key 各自只在自家端点有效）。
 #  - GLM 并发超限 429 无 Retry-After 头 → 归因走「无头+桶未触底→并发域」兜底
 #    （§5.5），恰为期望语义：压 sem 而非压令牌桶。
-#  - 跑 agentos-sim（E2-a 等）请临时改回 baseUrl: http://127.0.0.1:9001 +
-#    apiKeyEnv: DS_KEY（mock 形态），勿把 mock 地址留在挂载配置里上真机。
 #
-# 预算配置说明（v0.10.0 起；下方 config 块未配 budget 组 = 不限额，行为零变化）：
+# ── logDir 说明 ──────────────────────────────────────────────────────────
+# 缺省不配 = 纯内存（审计/台账/影子快照不落盘）。要落盘就配一个绝对目录
+# （产物：scheduler.ndjson / agentos-shell.ndjson / budget-day.json /
+# shadow-profile.json / agentos-mix.json / agentos-upstreams.json /
+# agentos-modules.json / gateway-token.txt）。
+#
+# ── 预算配置说明（v0.10.0 起；下方 config 块未配 budget 组 = 不限额，行为零变化）──
 #  - 顶层 budget 组（与 budgetEnforce 平级，键名与 BudgetManagerOptions 逐字对齐）：
 #      budget:
 #        dayLimitTokens: 2000000   # 全局日限额（加权 tokens：input×1+output×1+cacheRead×0.1+cacheWrite×1.25）
-#        taskLimitTokens: 500000   # 单身份当日限额（触发即全局闩锁 pause 至日切——拉闸不是熔丝）
+#        taskLimitTokens: 500000   # 单任务（taskId=调度身份键）当日限额（触发即全局闩锁 pause 至日切——拉闸不是熔丝）
 #        weights: { input: 1, output: 1, cacheRead: 0.1, cacheWrite: 1.25 }   # 可选 §17 权重覆盖（只重启生效）
 #    缺整组/缺键 = 对应限额 null 不限；非法值**响亮忽略不拒启**（stderr 逐键告警）。
 #  - 与 budgetEnforce 正交：只配限额不开 budgetEnforce = 影子告警不拦（BUDGET_WARN +
@@ -42,42 +48,28 @@
     - id: dsh-plugin-agentos
       name: dsh-plugin-agentos
       config:
-        # logDir（2026-10-21 E15 开窗）：审计/台账/shadow 快照统一落此（scheduler.ndjson /
-        # agentos-shell.ndjson / budget-day.json / shadow-profile.json）。缺省不配 = 纯内存，
-        # E15 影子序列无从采样——故挂载态显式指定（= 0.9.0 时代 scheduler.ndjson 的既有位置）。
-        logDir: DSH_HOME\agentos
         port: 8391
-        # usageInjection: auto（2026-10-30 排查定案）——⚠️ 顶层键（与 port 同级，
-        # gateway.ts parseConfig 读 raw['usageInjection']；放 gateway: 块内会被静默
-        # 忽略——首次修复就栽在这）。缺省 'off' 时流式请求不注入
-        # stream_options.include_usage，GLM 不回 usage chunk ⇒ usagePresent 43/43 false，
-        # 身份台账 tokens 恒 0 ⇒ 面板 tok/s / 累计 token 全零（可视化「数据不动」根因一）。
-        # 已实测 GLM coding 端点支持 include_usage（末 chunk 附 usage，openai-details 档）。
+        # usageInjection: auto —— ⚠️ 顶层键（与 port 同级，gateway.ts parseConfig 读
+        # raw['usageInjection']；放 gateway: 块内会被静默忽略）。缺省 'off' 时流式请求
+        # 不注入 stream_options.include_usage，部分上游不回 usage chunk ⇒ 身份台账
+        # tokens 恒 0 ⇒ 面板 tok/s / 累计 token 全零。上游确认支持 include_usage 再开。
         usageInjection: auto
         upstreams:
-          glm-main:
-            baseUrl: https://open.bigmodel.cn
-            apiKeyEnv: ZAI_CODING_CN_API_KEY
+          example-upstream:
+            baseUrl: https://example.invalid
+            apiKeyEnv: EXAMPLE_API_KEY_REF
             defaultPriority: normal
             class: big
-            rewrite:
-              from: /v1
-              to: /api/coding/paas/v4
         gateway:
           mode: enforce
-          # AOSched-3（2026-10-30 压测诊断驱动，SCHEDULER-V3-DESIGN.md）：
-          # policy filler = 填泵人——AIMD 不再因 timeout/延迟乘减（实测塌缩 4→1）、
-          # 初始即填满 maxConcurrency、队列内最小 vruntime 选源（WFQ）、
-          # 未显式声明优先级的请求按 EMA(serviceMs) 观测浮沉（<3s→high / >20s→batch）。
-          policy: filler
-          # 临界资源 = AI API 真实并发上限（GLM 实测物理并发 ≈5，README/旧配置口径）。
-          # filler 档下 sem 恒钉此值：5/5 满载（利用率 100%），不再随 AIMD 塌缩。
-          # 套餐真实上限变化时改这两键即可（面板核心数随之变）。
-          concurrency: 5
-          maxConcurrency: 5
+          # policy 缺省 = guardian（AIMD 自适应伸缩）。另有 filler（填泵人：AIMD 不
+          # 乘减、初始即填满 maxConcurrency、队列内最小 vruntime 选源 WFQ、未显式
+          # 声明优先级的请求按 EMA(serviceMs) 观测浮沉）——适合「要把临界资源钉满」
+          # 的单账号压测/长跑负载，按需显式开启。
+          # concurrency 缺省 = 4（maxConcurrency = max(2, 2×concurrency)）；临界资源
+          # = 上游账号真实并发上限，按自家厂商套餐改。
           admissionTimeoutMs: 30000
-          # T1 硬顶 60s→600s（fixed 60s 在深队列误杀队尾：压测 16 条 ADMISSION_TIMEOUT
-          # 教训）；queueDeadlineMode adaptive = 位置感知精细豁免（E4 语义）。
+          # T1 硬顶：queueDeadlineMode adaptive = 位置感知精细豁免（E4 语义）。
           queueHardCapMs: 600000
           watchdogMs: 60000
           queueDeadlineMode: adaptive

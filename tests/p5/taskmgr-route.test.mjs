@@ -401,3 +401,127 @@ test('KB §3.1 Bearer 鉴权：无头/错 token 401；Bearer 对 200；?token= �
   await sseBlocked.body.cancel();
   assert.equal(executed, 0);
 });
+
+// ================= 9 v0.20.1 C-1：token 惰性回灌 + Origin 同源防线 =================
+
+test('v0.20.1 C-1 token 惰性读取：回灌前匿名 200，回灌后匿名 401 / Bearer 200', async () => {
+  const publisher = new TaskPublisher({ sources: ctx.sources });
+  // 生成态部署形态：opts 先无 token（回灌前窗口），网关 startGateway 返回后壳层
+  // 写回同一对象——route 层每请求重读 opts.token。
+  const opts = {};
+  const routes = createTasksRoutes(publisher, {
+    execute: async (req) => ({ ok: true, action: req.action, key: req.key }),
+  }, opts);
+  const server = await startServer(routes, 22904);
+  ctx.cleanup = async () => { routes.dispose(); await server.close(); };
+
+  // 回灌前：匿名直通（既有「回环单机」形态）
+  assert.equal((await fetch(`${server.base}${TASKS_PATH}`)).status, 200);
+
+  // 回灌：写回 opts.token（同一对象引用——route 层惰性重读生效）
+  opts.token = 'fed-back-token';
+
+  // 回灌后：匿名 401 / 对 token 200（快照 + 动作口双探）
+  assert.equal((await fetch(`${server.base}${TASKS_PATH}`)).status, 401);
+  assert.equal((await fetch(`${server.base}${TASKS_PATH}`, { headers: { Authorization: 'Bearer fed-back-token' } })).status, 200);
+  const act = await fetch(`${server.base}${TASKS_ACTION_PATH}`, {
+    method: 'POST',
+    headers: { Authorization: 'Bearer fed-back-token', 'content-type': 'application/json' },
+    body: JSON.stringify({ action: 'interrupt', key: 'sess:a' }),
+  });
+  assert.equal(act.status, 200);
+  assert.equal((await act.json()).ok, true);
+});
+
+test('v0.20.1 C-1 Origin 同源防线：跨源 POST 403 / 同源 200 / 无 Origin(curl) 200 / Origin:null 403', async () => {
+  const publisher = new TaskPublisher({ sources: ctx.sources });
+  const routes = createTasksRoutes(publisher, {
+    execute: async (req) => ({ ok: true, action: req.action, key: req.key }),
+  }, {});
+  const server = await startServer(routes, 22905);
+  ctx.cleanup = async () => { routes.dispose(); await server.close(); };
+  const post = (headers) => fetch(`${server.base}${TASKS_ACTION_PATH}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', ...headers },
+    body: JSON.stringify({ action: 'interrupt', key: 'sess:a' }),
+  });
+
+  // 跨源（恶意网页 CSRF 形态——agentC PoC 同款）：403，动作不执行
+  const csrfText = await post({ Origin: 'http://evil.example', 'content-type': 'text/plain' });
+  assert.equal(csrfText.status, 403, '跨源 text/plain POST 被拒（PoC 形态一）');
+  const csrfJson = await post({ Origin: 'http://evil.example' });
+  assert.equal(csrfJson.status, 403, '跨源 application/json POST 被拒（PoC 形态二）');
+
+  // Origin: null（sandbox iframe / file://）→ 按跨源拒
+  assert.equal((await post({ Origin: 'null' })).status, 403);
+
+  // 同源（Origin === Host，面板 fetch 形态）→ 放行
+  const host = server.base.replace('http://', '');
+  const ok = await post({ Origin: `http://${host}` });
+  assert.equal(ok.status, 200);
+  assert.equal((await ok.json()).ok, true);
+
+  // 无 Origin（curl / 服务间调用）→ 放行（鉴权交 Bearer 层）
+  assert.equal((await post({})).status, 200);
+
+  // GET 路由不做 Origin 校验（读面无 CSRF 面——无 CORS 头本就读不到）
+  assert.equal((await fetch(`${server.base}${TASKS_PATH}`, { headers: { Origin: 'http://evil.example' } })).status, 200);
+});
+
+// ================= 10 总校验 P1-3：Origin 回环硬锚（DNS rebinding 防线） =================
+
+test('P1-3 Origin 回环硬锚：rebinding（Host/Origin 同为攻击域互证相等）403；回环同源放行；非回环 Host 带 Origin 拒', async () => {
+  const publisher = new TaskPublisher({ sources: ctx.sources });
+  const routes = createTasksRoutes(publisher, {
+    execute: async (req) => ({ ok: true, action: req.action, key: req.key }),
+  }, {});
+  const server = await startServer(routes, 22906);
+  ctx.cleanup = async () => { routes.dispose(); await server.close(); };
+
+  // fetch 不允许伪造 Host 头——rebinding 形态用 node:http 直发可控 Host。
+  const rawPost = (hostHeader, origin) => new Promise((resolve, reject) => {
+    const req = http.request({
+      host: HOST,
+      port: new URL(server.base).port,
+      path: TASKS_ACTION_PATH,
+      method: 'POST',
+      headers: {
+        host: hostHeader,
+        ...(origin !== undefined ? { origin } : {}),
+        'content-type': 'application/json',
+      },
+    }, (res) => {
+      let body = '';
+      res.on('data', (c) => { body += c; });
+      res.on('end', () => resolve({ status: res.statusCode, body }));
+    });
+    req.on('error', reject);
+    req.end(JSON.stringify({ action: 'interrupt', key: 'sess:a' }));
+  });
+
+  // rebinding：attacker.com → 127.0.0.1，浏览器 Origin 与 Host 同为攻击域——
+  // 旧「Origin.host === Host」互证必然相等放行；回环硬锚下 403（总校验 P1-3 实证面）
+  const rebinding = await rawPost('attacker.example', 'http://attacker.example');
+  assert.equal(rebinding.status, 403, 'rebinding 形态（Host=Origin=攻击域）必须 403');
+
+  // 带 Origin 但 Host 非回环（隧道/反代换名形态）：拒（回环单机是部署形态，文档口径）
+  const lanHost = await rawPost('lan-host.example:8391', 'http://lan-host.example:8391');
+  assert.equal(lanHost.status, 403, '非回环 Host 即使「同源互证相等」也拒');
+
+  // 真回环同源（面板 fetch 形态，Host = 127.0.0.1:port + Origin 同值）→ 放行
+  const loopback = await rawPost(`127.0.0.1:${new URL(server.base).port}`, `http://127.0.0.1:${new URL(server.base).port}`);
+  assert.equal(loopback.status, 200);
+  assert.equal(JSON.parse(loopback.body).ok, true);
+
+  // localhost 同源 → 放行（回环集含 localhost）
+  const localhost = await rawPost(`localhost:${new URL(server.base).port}`, `http://localhost:${new URL(server.base).port}`);
+  assert.equal(localhost.status, 200);
+
+  // 回环 Host + 跨源 Origin（evil 域）：同源比对拒（原 C-1 行为保持）
+  const cross = await rawPost(`127.0.0.1:${new URL(server.base).port}`, 'http://evil.example');
+  assert.equal(cross.status, 403);
+
+  // 无 Origin（curl / 服务间调用）→ 放行（Bearer 层管鉴权）
+  const noOrigin = await rawPost('attacker.example', undefined);
+  assert.equal(noOrigin.status, 200, '无 Origin 不做 Host 校验（Bearer 层管）');
+});

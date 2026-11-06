@@ -28,7 +28,7 @@ export type ModuleStates = Record<ModuleName, boolean>;
 /** 面板显示名（中文短标签；客户端 hard-code 同值，此处供 status/日志用）。 */
 export const MODULE_LABELS: Record<ModuleName, string> = {
   gateway: '调度网关',
-  taskmgr: '任务面板',
+  taskmgr: 'AgentOS 面板',
   console: '控制台托管',
   mem: '内存池',
   sentinel: '哨兵巡检',

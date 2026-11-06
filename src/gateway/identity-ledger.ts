@@ -1,7 +1,7 @@
 /**
  * gateway/identity-ledger.ts — B3 身份台账（契约：docs/telemetry-notes.md §3 / §5.1 identities 段）
  *
- * 职责：把 identityOf 三档身份**消费**起来（identityOf 本体在 scheduler.ts，归 A，
+ * 职责：把 identityOf 四档+会话盐身份**消费**起来（identityOf 本体在 scheduler.ts，归 A，
  * 本模块只挂 GatewayEvents 记账，不动调度）：
  *  - admission（到达口径）：queued/backpressure 也计 requests（被背压拒绝的需求也算
  *    到达——与 scheduler 入队口径的 identityModes 可差被拒数，§3）；admitted →

@@ -1,7 +1,7 @@
 /**
  * selfcheck.mjs — 离线纯函数自检（零依赖、零网络），驱动 ../dist/ 编译产物。
  *
- * 断言面：配置归一化与 ≤6 总尝试不变量机检（§5.12/§14）、身份三档（§5.3）、
+ * 断言面：配置归一化与 ≤6 总尝试不变量机检（§5.12/§14）、身份四档+会话盐（§5.3）、
  * Gate1 决策（§5.13）、upstream 注册表启用规则（§14.2）、自健康采样。
  * `npm run selfcheck`，退出码 0/1。
  *
@@ -99,8 +99,9 @@ section('shadow/enforce 双态 + 脏输入')
   // P2 起 §14 配置面扩展：pools/routing/rpm/rpmBurst/circuit/aimd 常驻归一（§14.1）；
   // 0.6.0 起 cacheTelemetry/dedup/capacityProbe 常驻归一（telemetry-notes §5.4/§29.4-13/14）；
   // 0.7.0 起 mem/console 常驻归一（§14.1 P4/P6——壳层建池/建 ConsoleHost 的选项源）；
-  // 0.11.1 起 usageInjection/identity 常驻归一（低⑰⑱ 配置口接线批）
-  assert.deepEqual(Object.keys(dirty).sort(), ['aimd', 'cacheTelemetry', 'capacityProbe', 'circuit', 'console', 'dedup', 'gateway', 'identity', 'mem', 'pools', 'port', 'retry', 'routing', 'rpm', 'rpmBurst', 'upstreams', 'usageInjection'], '未知字段不透传')
+  // 0.11.1 起 usageInjection/identity 常驻归一（低⑰⑱ 配置口接线批）；
+  // 0.20.1 起 audit 常驻归一（DOC-2 审计轮转配置面）
+  assert.deepEqual(Object.keys(dirty).sort(), ['aimd', 'audit', 'cacheTelemetry', 'capacityProbe', 'circuit', 'console', 'dedup', 'gateway', 'identity', 'mem', 'pools', 'port', 'retry', 'routing', 'rpm', 'rpmBurst', 'upstreams', 'usageInjection'], '未知字段不透传')
   assert.deepEqual(dirty.mem, { poolLimitMB: 4096, sessionWorkingSetMB: 512, scratchTTLh: 24 }, '§14.1 mem 默认')
   assert.deepEqual(dirty.console, { maxJobs: 6, resultRetentionH: 23, archiveBlockMaxMs: 600000 }, '§14.1 console 默认（F11=23h 严格 < scratch TTL 24h）')
   ok('非数值/异形输入落到默认值，形状不漂移')
@@ -121,8 +122,8 @@ section('shadow/enforce 双态 + 脏输入')
   ok('upstream apiKey 内联归一（非空保留/空串丢弃，优先于 env）')
 }
 
-// ---------- 4) 身份三档 + §30-P2 调度核恢复件（§5.3/§5.2/§18/§29.4-16，依赖 scheduler.ts） ----------
-section('identityOf 三档')
+// ---------- 4) 身份四档+会话盐 + §30-P2 调度核恢复件（§5.3/§5.2/§18/§29.4-16，依赖 scheduler.ts） ----------
+section('identityOf 四档+会话盐')
 {
   const sched = await imp('../dist/scheduler.js')
   if (!sched || typeof sched.identityOf !== 'function') {
@@ -167,7 +168,7 @@ section('identityOf 三档')
       appliers.get('reserveSlotForHigh')(false)
       assert.equal(s.adminConfigSnapshot().reserveSlotForHigh, false, '预留位热切生效')
       appliers.get('rpm')(600)
-      assert.equal(s.statsSnapshot().upstreams['selfcheck-u'].bucket.rate, 10, 'rpm 热切直达桶（rate=rpm/60，与构造期同式）')
+      assert.equal(s.statsSnapshot().upstreams['selfcheck-u'].bucket.rate, 0.01, 'rpm 热切直达桶（rate=rpm/60/1000，v0.20.1 BUG-1 tokensPerMs 量纲，与构造期同式）')
       appliers.get('queueFullRatio')(0.5)
       assert.equal(s.adminConfigSnapshot().queueFullRatio, 0.5, '§19 水位门热切生效')
       appliers.get('concurrency')(8)

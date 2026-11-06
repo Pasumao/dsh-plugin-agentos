@@ -92,6 +92,21 @@ test('⑧ 拍板：min > max 拒启（同 deadlineMs 族机检；不静默交换
   );
 });
 
+// ---------- 2c: audit.maxFileBytes（v0.20.1 DOC-2；null 契约=总校验 P0-2 连带修复） ----------
+
+test('audit.maxFileBytes：正整数收/非法回缺省/undefined 缺席/null 显式关轮转（缺席与 null 两态不归一）', () => {
+  assert.equal(normalizeConfig({}).audit.maxFileBytes, undefined, '键缺席 = AuditLog 内建 16MiB');
+  assert.deepEqual(
+    normalizeConfig({ audit: { maxFileBytes: null } }).audit,
+    { maxFileBytes: null },
+    '显式 null = 关闭轮转（契约值穿透，不得归一成缺席——此前不可达）',
+  );
+  assert.equal(normalizeConfig({ audit: { maxFileBytes: 4096 } }).audit.maxFileBytes, 4096);
+  assert.equal(normalizeConfig({ audit: { maxFileBytes: 4096.9 } }).audit.maxFileBytes, 4096);
+  assert.equal(normalizeConfig({ audit: { maxFileBytes: 0 } }).audit.maxFileBytes, undefined, '非法值响亮忽略回缺省');
+  assert.equal(normalizeConfig({ audit: { maxFileBytes: 'x' } }).audit.maxFileBytes, undefined);
+});
+
 // ---------- 4: 调度核消费（④⑧） ----------
 
 /** AIMD 静默参数（不扩容/不结算干扰）。 */

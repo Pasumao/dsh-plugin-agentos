@@ -10,7 +10,7 @@
  *      缺 = 真上游格会 503 UPSTREAM_FAILED，mock 八格不受影响 → SKIP 而非 FAIL）
  *   P3 端口 8391 探活（/​__agentos/health）：desktop 未起 → SKIP + 启动顺序
  *      提示；在起且是本插件网关 → PASS；在起但应答方不是本插件 → FAIL
- *   P4 mock-upstream 在位（WORKSPACE\agentos-sim\mock-upstream.mjs）
+ *   P4 mock-upstream 在位（--mock-path 指定；agentos-sim 测试床自备，未随包分发）
  *
  * 用法：
  *   node scripts/e-gates/preflight.mjs [--profile-dir <dir>] [--mock-path <file>] [--base <url>]
@@ -19,6 +19,7 @@
  * 依赖注入 seam：runPreflight(deps) 全程可注入 fs/fetch/env（单测零真机）。
  */
 import { join, dirname } from 'node:path';
+import { homedir as osHomedir } from 'node:os';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -44,8 +45,8 @@ function parseArgs(argv) {
 function usage() {
   console.log(`用法：node scripts/e-gates/preflight.mjs [--profile-dir <dir>] [--mock-path <file>] [--base <url>]
 
-  --profile-dir  desktop profile 根（缺省 DSH_HOME\\profiles\\desktop）
-  --mock-path    mock-upstream.mjs 路径（缺省 WORKSPACE\\agentos-sim\\mock-upstream.mjs）
+  --profile-dir  desktop profile 根（缺省 <用户主目录>\\.dsh\\profiles\\desktop）
+  --mock-path    mock-upstream.mjs 路径（agentos-sim 测试床自备，未随包分发；缺省跳过 P4）
   --base         8391 探活基址（缺省 http://127.0.0.1:8391）
 
 逐项输出 PASS/FAIL/SKIP 清单；有 FAIL 退出码 1。只读 + 探活，不改任何东西。`);
@@ -61,9 +62,11 @@ function usage() {
 export async function runPreflight(deps = {}) {
   const fs = deps.fsImpl ?? await import('node:fs/promises');
   const fetchImpl = deps.fetchImpl ?? globalThis.fetch;
-  const profileDir = deps.profileDir ?? join(deps.homedir ?? 'USER_HOME', '.dsh', 'profiles', 'desktop');
+  const profileDir = deps.profileDir ?? join(deps.homedir ?? osHomedir(), '.dsh', 'profiles', 'desktop');
   const repoRoot = deps.repoRoot ?? REPO_ROOT;
-  const mockPath = deps.mockPath ?? 'WORKSPACE\\agentos-sim\\mock-upstream.mjs';
+  // mock-upstream 属 agentos-sim 测试床（未随包分发）——不内置任何机器特定路径；
+  // 未指定时 P4 走 SKIP 并给出自备指引。
+  const mockPath = typeof deps.mockPath === 'string' && deps.mockPath !== '' ? deps.mockPath : null;
   const base = (deps.base ?? 'http://127.0.0.1:8391').replace(/\/+$/, '');
   const rows = [];
 
@@ -72,7 +75,7 @@ export async function runPreflight(deps = {}) {
   const mountPkgRaw = await readIfExists(fs, join(mountDir, 'package.json'));
   if (mountPkgRaw === null) {
     rows.push(row('P1', 'desktop 挂载副本', 'FAIL',
-      `${mountDir} 不存在或缺 package.json —— 按 §0-1 刷新：rm -rf 该目录 → profile 目录 pnpm install → node WORKSPACE\\scripts\\check-profile.mjs`));
+      `${mountDir} 不存在或缺 package.json —— 按 §0-1 刷新：rm -rf 该目录 → profile 目录重装依赖 → 重启前跑 profile 自检`));
   } else {
     const repoVersion = (await readIfExists(fs, join(repoRoot, 'VERSION')))?.trim() ?? null;
     let mountVersion = null;
@@ -118,10 +121,15 @@ export async function runPreflight(deps = {}) {
     rows.push(row('P3', '端口 8391 探活', 'FAIL', `${base} 应答异常：${probe.detail}`));
   }
 
-  // ---- P4 mock-upstream 在位 ----
-  const mockExists = await statExists(fs, mockPath);
-  rows.push(row('P4', 'mock-upstream 在位', mockExists ? 'PASS' : 'FAIL',
-    mockExists ? mockPath : `${mockPath} 不存在 —— E11 八格与 M 系 live 项都依赖它（agentos-sim 测试床）`));
+  // ---- P4 mock-upstream 在位（agentos-sim 测试床自备，未随包分发）----
+  if (mockPath === null) {
+    rows.push(row('P4', 'mock-upstream 在位', 'SKIP',
+      '未指定 --mock-path —— E11 八格与 M 系 live 项依赖 agentos-sim 测试床的 mock-upstream.mjs（未随包分发），自备后传入复跑'));
+  } else {
+    const mockExists = await statExists(fs, mockPath);
+    rows.push(row('P4', 'mock-upstream 在位', mockExists ? 'PASS' : 'FAIL',
+      mockExists ? mockPath : `${mockPath} 不存在 —— E11 八格与 M 系 live 项都依赖它（agentos-sim 测试床）`));
+  }
 
   const pass = rows.every((r) => r.status !== 'FAIL');
   return { rows, pass };

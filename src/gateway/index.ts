@@ -1,3 +1,4 @@
+#!/usr/bin/env node
 /**
  * gateway/index.ts — standalone CLI 入口（§13.4 独立进程开关）
  *

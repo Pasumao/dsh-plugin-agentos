@@ -7,6 +7,7 @@ scheduler.ndjson
 reports/E2A-verdict.json
 reports/E2a-stats.json
 reports/E2a-gwstats.json
+reports/E2a-ts-*.json
 agentos.config.glm.json
 
 reports/e11-runs/

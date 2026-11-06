@@ -499,7 +499,7 @@ test('queueDeadlineMode 热切即时生效：fixed 运行中切 adaptive，豁�
   } finally { s.dispose(); }
 });
 
-test('rpm 热切直达各桶（rate=rpm/60 与构造期同式）；per-upstream 显式覆盖的 upstream 不被全局值冲掉', async () => {
+test('rpm 热切直达各桶（rate=rpm/60/1000 与构造期同式——v0.20.1 BUG-1 量纲修复）；per-upstream 显式覆盖的 upstream 不被全局值冲掉', async () => {
   const ck = makeClock();
   const s = makeSched(ck, {
     concurrency: 2,
@@ -510,11 +510,15 @@ test('rpm 热切直达各桶（rate=rpm/60 与构造期同式）；per-upstream 
   try {
     const appliers = new Map();
     s.registerAdminAppliers(appliers);
-    assert.equal(s.statsSnapshot().upstreams.u1.bucket.rate, 4, '构造期 240/60');
-    assert.equal(s.statsSnapshot().upstreams.u2.bucket.rate, 1, '覆盖期 60/60');
+    // v0.20.1 BUG-1：桶量纲 tokensPerMs = rpm/60/1000（此前 /60 把「每秒请求数」当
+    // tokensPerMs 喂入，等效 RPM×1000、桶形同虚设——2026-11-01 核验补丁级实证）。
+    assert.equal(s.statsSnapshot().upstreams.u1.bucket.rate, 0.004, '构造期 240/60/1000');
+    assert.equal(s.statsSnapshot().upstreams.u2.bucket.rate, 0.001, '覆盖期 60/60/1000');
     appliers.get('rpm')(600);
-    assert.equal(s.statsSnapshot().upstreams.u1.bucket.rate, 10, '全局热调 600/60');
-    assert.equal(s.statsSnapshot().upstreams.u2.bucket.rate, 1, '覆盖 upstream 保持（§14 语义）');
+    assert.equal(s.statsSnapshot().upstreams.u1.bucket.rate, 0.01, '全局热调 600/60/1000');
+    assert.equal(s.statsSnapshot().upstreams.u2.bucket.rate, 0.001, '覆盖 upstream 保持（§14 语义）');
+    // 面板现值读回：adminConfigSnapshot().rpm = rate×60000 逆换算
+    assert.equal(s.adminConfigSnapshot().rpm, 600, '热调现值读回 = 600 RPM');
   } finally { s.dispose(); }
 });
 
@@ -535,7 +539,7 @@ test('热切非法值逐条 throw（rpm 非正数/非数值、queueDeadlineMode 
     assert.throws(() => appliers.get('reserveSlotForHigh')(1), /boolean/);
     assert.equal(s.adminConfigSnapshot().queueDeadlineMode, 'fixed');
     assert.equal(s.adminConfigSnapshot().reserveSlotForHigh, false);
-    assert.equal(s.statsSnapshot().upstreams.u1.bucket.rate, 4, '非法 rpm 不动桶');
+    assert.equal(s.statsSnapshot().upstreams.u1.bucket.rate, 0.004, '非法 rpm 不动桶（v0.20.1 BUG-1 量纲 240/60/1000）');
   } finally { s.dispose(); }
 });
 
@@ -829,7 +833,7 @@ test('absorb429 并发域吸收：短 Retry-After → sem 乘减 ×0.5；无头�
 test('absorb429 速率域驻留（park）：Retry-After 窗边界前桶空不放行、边界后恢复放行；sem 不动', async () => {
   const ck = makeClock();
   // admission 120s：让驻留观察窗（30s/60s）远短于 deadline，排除 watchdog 干扰
-  const s = makeSched(ck, { concurrency: 2, rpm: 240, admissionTimeoutMs: 120_000 }); // burst=2, rate=4 tokens/ms
+  const s = makeSched(ck, { concurrency: 2, rpm: 240, admissionTimeoutMs: 120_000 }); // burst=2, rate=240/60/1000=0.004 tokens/ms（v0.20.1 BUG-1 量纲）
   try {
     // 占满桶（2 币）再放掉 slot，制造「桶空 + 空闲 slot」的可观察驻留
     const p1 = tracked(s.acquire('u1', { identity: 'hdr:x1', priority: 'normal', enqueueTs: ck.now() }));
@@ -846,7 +850,10 @@ test('absorb429 速率域驻留（park）：Retry-After 窗边界前桶空不放
     ck.advance(30_000);
     s.onTick();
     assert.equal(flag.settled === false, true, '窗边界前：桶空驻留（排队不转发）');
-    ck.advance(30_001); // 60001 > 60000：过边界，惰性补币 → 饥饿恢复唤醒 pump
+    // 边界后恢复：罚后速率 = 0.004×0.5 = 0.002 tokens/ms（=2 币/秒）——推进到边界
+    // 后 1000ms 惰性补币 2 币 → 饥饿恢复唤醒 pump（此前只 +1ms，靠的是 1000× 错
+    // 量纲下 1ms 即补满 4 币——BUG-1 修复后需真实补币时长，v0.20.1 同步修正）。
+    ck.advance(31_000); // 61000 > 60000：过边界 1s
     s.onTick();
     await p3;
     assert.ok(true, '边界后恢复放行');
@@ -1032,9 +1039,15 @@ test('absorb429 三态③passthrough：surfaced = max(上游头, 熔断开闸剩
       await s.acquire('u1', { identity: id, priority: 'normal', enqueueTs: ck.now() });
       s.release('u1', 'upstream-5xx', { identity: id });
     }
-    assert.equal(s.circuitRemainingMs('u1'), 30_000, '开闸剩余 = openMs（closed/half-open 恒 0 的对照面）');
+    // 熔断窗走真实墙钟（假钟只喂调度面），开闸到断言间可滑过几 ms——容差带
+    // 断言，不钉死 30_000 整（0.20.1 总校验回归时实锤的间歇 flake：29999≠30000）。
+    const openRem = s.circuitRemainingMs('u1');
+    assert.ok(openRem > 29_000 && openRem <= 30_000, `开闸剩余 ≈ openMs（实测 ${openRem}；closed/half-open 恒 0 的对照面）`);
     const d3 = s.absorb429('u1', null, { attemptsUsed: 9, absorbMax: 2 });
-    assert.equal(d3.surfacedRetryAfterMs, 30_000, 'surfaced ≥ 熔断剩余冷却（无头时由熔断窗供数，§19）');
+    assert.ok(
+      d3.surfacedRetryAfterMs !== null && d3.surfacedRetryAfterMs > 29_000 && d3.surfacedRetryAfterMs <= 30_000,
+      'surfaced ≈ 熔断剩余冷却（无头时由熔断窗供数，§19）',
+    );
     assert.ok(d3.surfacedRetryAfterMs >= s.circuitRemainingMs('u1'));
     const d4 = s.absorb429('u1', 45_000, { attemptsUsed: 9, absorbMax: 2 });
     assert.equal(d4.surfacedRetryAfterMs, 45_000, 'max 语义：上游头更大时胜出');

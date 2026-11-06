@@ -56,7 +56,7 @@ export function buildDisciplineSection(options: DisciplineOptions): {
   if (options.mode !== 'enforce') return null;
 
   const lines: string[] = [];
-  lines.push('[agentos 调度纪律] 以下四条在网关 enforce 期强制适用：');
+  lines.push('[agentos] 调度纪律：以下四条在网关 enforce 期强制适用：');
   const pools = (options.upstreamNames ?? [])
     .filter((n) => typeof n === 'string' && n.trim().length > 0)
     .map((n) => n.trim());

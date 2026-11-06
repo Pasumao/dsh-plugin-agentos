@@ -5,7 +5,8 @@
  *   1  filler：初始 sem = maxC（立即填满）；guardian：初始 = initialC（零变化）
  *   2  filler：onTimeout 只容忍不乘减（2026-10-30 塌缩根因一的修复面）
  *   3  filler：延迟超标 + 积压增长同样容忍（根因二修复面）；guardian 仍真减
- *   4  filler：并发域 429 仍乘减，但 streakNeed 缺省 4（快探测恢复）
+ *   4  filler：并发域 429 也只记账容忍（v0.20.1 A-D4——GLM 429 风暴残余塌缩面闭合）；
+ *      streakNeed 缺省 4（快探测恢复，经 updateLimits 上调界后可观测）
  *   5  Unit.classWeight / observeCompletion / reclassifyPrio：EMA 滞回带 [3s,20s]
  *   6  LlmScheduler filler：显式 priorityExplicit 豁免观测分类；未显式按 EMA 浮沉
  *   7  scheduler.statsSnapshot 在 filler 下 sem 上报与 aimd 一致（面板语义修复）
@@ -28,17 +29,34 @@ test('filler: initial sem = maxC; guardian unchanged', () => {
   assert.equal(g.describe().policy, 'guardian');
 });
 
-test('filler: onTimeout tolerated (no reduce); guardian reduces', () => {
+test('filler: onTimeout + concurrency-429 tolerated (no reduce); guardian reduces', () => {
   const f = new AimdController({ minC: 1, maxC: 8, policy: 'filler' });
-  f.onConcurrency429(); // 8 → 4（filler 下 429 仍减）
-  const before = f.sem;
+  f.onConcurrency429(); // v0.20.1 A-D4：filler 429 只记账容忍（8 → 8）
+  assert.equal(f.sem, 8, 'filler: concurrency-429 must not shrink sem (A-D4)');
   f.onTimeout();
-  assert.equal(f.sem, before, 'filler: timeout must not shrink sem');
+  assert.equal(f.sem, 8, 'filler: timeout must not shrink sem');
   assert.equal(f.describe().counts.timeouts, 1, 'still counted');
+  assert.equal(f.describe().counts.concurrency429, 1, '429 still counted');
 
   const g = new AimdController({ minC: 1, maxC: 8, initialC: 4 });
   g.onTimeout();
   assert.equal(g.sem, 2, 'guardian: timeout halves sem (v2 semantics intact)');
+  const g2 = new AimdController({ minC: 1, maxC: 8, initialC: 4 });
+  g2.onConcurrency429();
+  assert.equal(g2.sem, 2, 'guardian: concurrency-429 halves sem (v2 intact)');
+});
+
+test('filler: report429 concurrency-domain tolerated with action=tolerated; guardian reduce-sem', () => {
+  const f = new AimdController({ minC: 1, maxC: 8, policy: 'filler' });
+  const fa = f.report429({}); // 无头 + 桶未传 → 并发域兜底
+  assert.equal(fa.domain, 'concurrency');
+  assert.equal(f.sem, 8, 'filler: report429 concurrency domain must not shrink sem (A-D4)');
+  const rec = f.attributions().at(-1);
+  assert.equal(rec.action, 'tolerated', 'attribution records tolerated (bookkeeping)');
+  const g = new AimdController({ minC: 1, maxC: 8, initialC: 4 });
+  g.report429({});
+  assert.equal(g.sem, 2, 'guardian: report429 concurrency domain reduces');
+  assert.equal(g.attributions().at(-1).action, 'reduce-sem', 'guardian attribution unchanged');
 });
 
 test('filler: latency-over + backlog-growing tolerated; guardian reduces', () => {
@@ -59,17 +77,18 @@ test('filler: latency-over + backlog-growing tolerated; guardian reduces', () =>
   assert.equal(gr.reduced, true, 'guardian reduces on latency+backlog (v2 intact)');
 });
 
-test('filler: concurrency-429 still reduces; fast recovery streak=4 default', () => {
+test('filler: concurrency-429 bookkeeping + streak reset (A-D4); streakNeed=4 intact', () => {
   const f = new AimdController({ minC: 1, maxC: 8, policy: 'filler' });
   f.onConcurrency429();
-  assert.equal(f.sem, 4, 'filler still reduces on concurrency-domain 429');
+  assert.equal(f.sem, 8, 'filler tolerates concurrency-domain 429 (A-D4: no reduce)');
+  assert.equal(f.describe().counts.concurrency429, 1, 'attribution still counted');
   const applied = [];
   const f2 = new AimdController({ minC: 1, maxC: 8, policy: 'filler', onApply: (s) => applied.push(s) });
-  f2.onConcurrency429();
+  f2.forceC(5, 'admin-concurrency'); // 制造扩容空间（管理面压低）
   f2.recordLatency({ ttftMs: 100, streaming: true }); // 延迟门需 ≥1 样本（无证据不判达标）
   for (let i = 0; i < 4; i++) f2.recordSuccess();
-  assert.equal(f2.sem, 5, 'streakNeed defaults to 4 in filler (probe recovery)');
-  assert.ok(applied.includes(5), 'onApply fired on expansion');
+  assert.equal(f2.sem, 6, 'streakNeed=4 in filler: +1 probe per streak window');
+  assert.ok(applied.includes(6), 'onApply fired on expansion');
 });
 
 test('Unit: classWeight / observeCompletion / reclassifyPrio hysteresis band', async () => {

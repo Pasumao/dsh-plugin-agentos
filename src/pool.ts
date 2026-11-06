@@ -16,11 +16,17 @@
  * - 放置：候选 = 可用成员（熔断 open / 无注册记录者排除；全不可用回退全表）；
  *   hot 类与未绑定请求走 pow2（随机取二选较空），常温类走类哈希 T（确定性）；
  *   θ 检查：当选成员瞬时负载 busy+queue ≥ loadMargin × sem.current → 改派池内
- *   最空成员（对类哈希初选与 pow2 当选者通用；绑定命中短路放置、不做 θ 改派，
- *   否则亲和失效成漂移风暴——§5.8.1「稳态零迁移」的字面要求）。
+ *   最空成员（对类哈希初选与 pow2 当选者通用）。**绑定命中同样受 θ 复查**
+ *   （v0.20.1 A-D1：此前「命中不做 θ 改派」让绑定成员被打满后同会话请求只会
+ *   排队至超时、cacheMigrate 恒 0，§5.8.1「缓存命中最优 upstream 但 load≥0.8
+ *   改派最空者」不成立——2026-11-01 核验实证）。防漂移风暴的机制改为「绑定
+ *   随迁」：改派即重写绑定（sticky 到新成员，事件 why='theta-drift'），下一
+ *   请求直接命中新成员——稳态零迁移前提保持；全池同负载（最空者 = 命中者）
+ *   不迁移、维持排队语义。
  * - CACHE_MIGRATE 计数定版：仅 unbound-failover（绑定成员熔断/不在注册表）、
- *   drift（同 sid 后续请求换成员；一次请求可同时命中两类，各计一次）、escalate
- *   三类；首次绑定 / 热类疏散 / pow2 新放置一律不计数。事件载荷
+ *   drift（同 sid 后续请求换成员；一次请求可同时命中两类，各计一次）、escalate、
+ *   theta-drift（v0.20.1 A-D1，绑定命中 θ 改派）四类；首次绑定 / 热类疏散 /
+ *   pow2 新放置一律不计数。事件载荷
  *   `{t, pool, key8, from, to, why}`（key8 = 键前 8 字符）。
  * - 反馈升级（§5.8.2）：decideEscalation 纯谓词（attempt ≥ escalateAfterRetries
  *   且当前成员属 little 且存在可用 big → 升级决定）+ pickEscalateTarget（可用
@@ -156,7 +162,7 @@ export interface PoolManagerOptions {
   readonly persist?: PoolPersistOptions;
 }
 
-export type CacheMigrateWhy = 'unbound-failover' | 'drift' | 'escalate';
+export type CacheMigrateWhy = 'unbound-failover' | 'drift' | 'escalate' | 'theta-drift';
 
 /** cache_migrate 事件载荷（§5.8.3 定版形状；t 为 ISO 串，key8 = 键前 8 字符）。 */
 export interface CacheMigrateEvent {
@@ -607,6 +613,32 @@ export class PoolManager {
     const bound = k !== null ? target.bindings.get(k) : undefined;
     if (bound !== undefined && this.isMemberAvailable(bound.member)) {
       member = bound.member; // 绑定命中：短路放置（吃热缓存）
+      // v0.20.1 A-D1：θ 满载复查作用于绑定命中——§5.8.1「缓存命中最优 upstream
+      // 但 load ≥ loadMargin × sem 时改派池内最空者」。此前 θ 只在放置路径
+      // （placeInPool）复查，绑定成员被打满后同会话新请求只会排队至超时（503 族），
+      // cacheMigrate 恒 0。改派 = 绑定随迁（sticky 迁到新成员，事件 why='theta-drift'）
+      // ——不重写绑定会每次命中都反复改派（抖动）；全池同负载（最空者 = 命中者）
+      // 不迁移、维持排队语义。
+      const rec = this.records.get(member);
+      if (rec !== undefined && rec.semCurrent > 0
+        && rec.busy + rec.queueLen >= target.loadMargin * rec.semCurrent) {
+        const cands = target.members.filter((m) => this.isMemberAvailable(m));
+        let emptiest = member;
+        let emptiestRatio = this.memberLoadRatio(member);
+        for (const m of cands) {
+          const r = this.memberLoadRatio(m);
+          if (r < emptiestRatio) {
+            emptiestRatio = r;
+            emptiest = m;
+          }
+        }
+        if (emptiest !== member) {
+          events.push(this.emitMigrate(target.id, k ?? '', member, emptiest, 'theta-drift'));
+          target.bindings.set(k ?? '', { member: emptiest, t: this.now() });
+          this.schedulePersist();
+          member = emptiest;
+        }
+      }
     } else {
       const failedFrom = bound !== undefined ? bound.member : null; // 绑定成员熔断/不在注册表
       member = this.placeInPool(target, cls);

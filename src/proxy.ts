@@ -34,6 +34,7 @@
 import http from 'node:http';
 import https from 'node:https';
 import type { ForwardOnceArgs, ForwardResult } from './types.js';
+import { GatewayError } from './errors.js';
 import { matchUsage, mergeUsage } from './gateway/usage-adapter.js';
 import type { CanonicalUsage, UsageVendor } from './gateway/usage-adapter.js';
 
@@ -169,6 +170,14 @@ export interface ForwardResultDetail extends ForwardResult {
   /** 高-1 专项批：网关错误码（KILLED_OVERSIZE / piped 中途断流 PRIMITIVE_BROKEN）；
    *  缓冲路径由协调器按契约出错误帧，piped 路径帧已附流内、协调器仅审计。 */
   errorCode?: import('./types.js').ErrorCode | null;
+  /**
+   * v0.20.1 BUG-2：传输层失败标记（本次尝试自始至终没有拿到完整上游响应——
+   * 连接阶段失败 / 响应未提交前断流）。forwardWithRetry 据此在重试穷尽时抛
+   * GatewayError('GATE1_EXHAUSTED')（§5.12 抛出形态：502 帧 + x-agentos-error
+   * 码头），而非把合成 502 空 body 当普通响应透传给协调器。
+   * 持续 5xx（上游真回过响应）不置位 → 维持「末个上游 5xx 原样透传」返回形态。
+   */
+  transportError?: boolean;
 }
 
 /**
@@ -417,6 +426,7 @@ export function forwardOnce(args: ForwardOnceArgs): Promise<ForwardResult> {
             retryAfterMs: parseRetryAfter(raStr),
             retryAfterHeader: raStr,
             killed,
+            transportError: true, // 未提交（未 pipe）即断流 = 传输层失败（v0.20.1 BUG-2）
             error: msg,
           });
         });
@@ -427,6 +437,8 @@ export function forwardOnce(args: ForwardOnceArgs): Promise<ForwardResult> {
     upstreamReq.on('error', (err: Error) => {
       // 请求阶段（连接失败等）：未提交，Gate1 可重试；killAfterMs 触发的
       // destroy 走同类路径（killed 标记归因，§6.3）。
+      // v0.20.1 BUG-2：置 transportError——forwardWithRetry 穷尽后据此抛
+      // GATE1_EXHAUSTED（§5.12 抛出形态），不再把合成 502 空 body 当响应透传。
       finish({
         status: 502,
         headers: {},
@@ -435,6 +447,7 @@ export function forwardOnce(args: ForwardOnceArgs): Promise<ForwardResult> {
         retryAfterMs: null,
         retryAfterHeader: null,
         killed,
+        transportError: true,
         error: String(err?.message ?? err),
       });
     });
@@ -448,9 +461,17 @@ export function forwardOnce(args: ForwardOnceArgs): Promise<ForwardResult> {
  * 调本函数即可——重试不重新排队、不重新等桶，v1.3-R1）。
  * 429 与最终失败原样返回给协调器，由其决定吸收重排队或透传。
  *
+ * v0.20.1 BUG-2（§5.12 抛出形态）：传输层耗尽——重试穷尽（或码集不重试）时
+ * 末次尝试仍是传输层失败（连接阶段失败 / 未提交即断流，transportError=true）→
+ * 抛 GatewayError('GATE1_EXHAUSTED')，由协调器出 502 帧 + x-agentos-error 码头
+ * （gateway 协调器 catch 分支原样接住：P2.5 escalate 联动 + writeFrame）。
+ * 持续 5xx（上游真回过响应）维持「末个上游 5xx 原样透传」返回形态，不发本帧
+ * （errors.ts §5.12 定版注：GATE1_EXHAUSTED 仅传输层耗尽抛出形态在场）。
+ *
  * §14.1 per-upstream 覆盖（0.5.0）：policy.retryableCodes 在场时按码集判定
- * 可重试（含 502 传输错误形态——码集不含 502 即不重试，语义如实交给配置方）；
- * 缺省维持原行为（5xx 可重试）。
+ * 可重试（含 502 传输错误形态——码集不含 502 即不重试，语义如实交给配置方；
+ * 不重试的传输层失败同样抛 GATE1_EXHAUSTED——合成 502 空 body 原样透传从未
+ * 是有用的交付物）；缺省维持原行为（5xx 可重试）。
  */
 export interface Gate1RetryPolicy { retryableCodes?: readonly number[] }
 
@@ -461,9 +482,17 @@ export async function forwardWithRetry(
 ): Promise<ForwardResult> {
   const codes = policy?.retryableCodes;
   let attempt = 0;
+  // v0.20.1 BUG-2：传输层耗尽抛出（§5.12）。attendants：attempts=实际尝试数、
+  // lastError=末次传输错误原文（审计与帧 detail 复用；不含 key）。
+  const throwTransportExhausted = (r: ForwardResultDetail): never => {
+    throw new GatewayError('GATE1_EXHAUSTED', `transport-layer failure exhausted Gate1 retries: ${r.error ?? 'unknown transport error'}`, {
+      context: { attempts: attempt, lastError: r.error ?? null },
+    });
+  };
   for (;;) {
     attempt++;
     const r = (await forwardOnce(args)) as ForwardResultDetail;
+    const transport = r.transportError === true;
     // 429 一律立即返回（§5.13「429 不走重试通道」）：吸收/透传由协调器决定。
     // 0.2.1 前写成 `r.status !== 429 && !r.retryable` ——429 落进重试分支，
     // slot 内退避重试最长 30s×次数，恰与吸收循环设计相抵（README 已知张力，
@@ -471,13 +500,20 @@ export async function forwardWithRetry(
     const retryable = codes !== undefined
       ? r.status >= 400 && r.status < 600 && codes.includes(r.status)
       : r.retryable;
-    if (r.status === 429 || !retryable) return r;
+    if (r.status === 429 || !retryable) {
+      if (transport) return throwTransportExhausted(r); // 码集不含 502 → 不重试，但照样出抛出形态帧
+      return r;
+    }
     const retryAfterMs = r.retryAfterMs ?? null;
     if (retryAfterMs !== null && retryAfterMs > PASS_THROUGH_AFTER_S * 1000) {
       // >120s 硬限速直通：上游明确要求长冷却，等待不如把信号交给上层（retry.js 同义）。
+      if (transport) return throwTransportExhausted(r); // 防御：传输错误无 Retry-After，恒不达此
       return r;
     }
-    if (attempt >= Math.max(1, maxAttempts)) return r;
+    if (attempt >= Math.max(1, maxAttempts)) {
+      if (transport) return throwTransportExhausted(r);
+      return r;
+    }
     // 退避：base×2^k ± 25% 抖动，cap 30s；上游 Retry-After 作下限（可超 cap）。
     const raw = GATE1_BASE_DELAY_MS * 2 ** (attempt - 1);
     const jittered = raw * (0.75 + 0.5 * Math.random());

@@ -18,6 +18,7 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { readFile } from 'node:fs/promises';
+import { waitForAuditRows } from '../helpers/audit-wait.mjs';
 
 const { normalizeConfig, startGateway } = await import('../../dist/gateway.js');
 
@@ -93,8 +94,12 @@ test('dedup 接线：同指纹非流式并发合并 + usage/identities/审计贯
     assert.equal(top.tokens.input, 181, 'per-identity tokens 累计');
 
     // ---- 3: USAGE 审计行落盘（构造期 followEvents 直连）----
-    const auditText = await readFile(join(TMP, 'scheduler.ndjson'), 'utf8');
-    const usageLines = auditText.split('\n').filter((l) => l.includes('"USAGE"'));
+    // v0.20.1 TEST-1：flush 是 microtask+异步 I/O，立即读会 miss（30-50ms 滞后）
+    // → 轮询等待 USAGE 行出现。
+    const usageLines = await waitForAuditRows(
+      async () => (await readFile(join(TMP, 'scheduler.ndjson'), 'utf8')).split('\n').filter((l) => l.includes('"USAGE"')),
+      (lines) => lines.length >= 1,
+    );
     assert.ok(usageLines.length >= 1, 'USAGE 审计行存在');
     const usageRow = JSON.parse(usageLines[0]);
     assert.equal(usageRow.upstream, 'main');

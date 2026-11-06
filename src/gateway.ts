@@ -38,7 +38,7 @@ import type {
   UpstreamConfig,
 } from './types.js'
 
-export const VERSION = '0.18.0'
+export const VERSION = '0.20.2'
 // 常量单一事实来源 = routes.ts（避免各模块自持副本漂移——0.2.1 前 routes.ts
 // 的 PLUGIN_ID 曾停留旧插件名 'dsh-plugin-agentos'）。再导出维持 gateway 模块
 // 对外面（shell index.ts / CLI / selfcheck·smoke 从 gateway.js 取）。
@@ -372,7 +372,7 @@ export function normalizeConfig(partial: unknown): GatewayConfig {
       warnConfig(`usageInjection: 非法值 ${JSON.stringify(v)}（需 'auto'|'off'）— 忽略，回缺省 'off'（§5.11）`)
       return 'off'
     })(),
-    // ---- §5.3（v0.11.1 低⑱）identity.mode：'auto'（缺省）三档自动择优零变化；
+    // ---- §5.3（v0.11.1 低⑱）identity.mode：'auto'（缺省）四档+会话盐自动择优零变化；
     // 'explicit'|'header'|'prefix' 强制单档（该档缺席退化 route 档）；非法值响亮
     // 忽略回 'auto'。
     identity: (() => {
@@ -382,6 +382,20 @@ export function normalizeConfig(partial: unknown): GatewayConfig {
       if (m === 'explicit' || m === 'header' || m === 'prefix') return { mode: m }
       warnConfig(`identity.mode: 非法值 ${JSON.stringify(m)}（需 'auto'|'explicit'|'header'|'prefix'）— 忽略，回缺省 'auto'（§5.3）`)
       return { mode: 'auto' as const }
+    })(),
+    // ---- §13（v0.20.1 DOC-2）audit：审计轮转配置面——此前 AuditLog 轮转机制
+    // （maxFileBytes 单代 .1）在 0.14.4 已落地但网关构造不传 opts，键面缺失。
+    // undefined = AuditLog 内建 16MiB；正整数 = 自定；null = 关闭轮转。
+    audit: (() => {
+      const a = isObj(raw['audit']) ? raw['audit'] : {}
+      const v = a['maxFileBytes']
+      // undefined（键缺席）与 null（显式关轮转）是两种语义，不得归一——此前把
+      // null 并进 undefined 使「null=关闭轮转」契约不可达（0.20.1 总校验 P0-2 连带）。
+      if (v === null) return { maxFileBytes: null }
+      if (v === undefined) return {}
+      if (typeof v === 'number' && Number.isFinite(v) && v >= 1) return { maxFileBytes: Math.floor(v) }
+      warnConfig(`audit.maxFileBytes: 非法值 ${JSON.stringify(v)}（需正整数或 null）— 忽略，回内建缺省 16MiB（§13）`)
+      return {}
     })(),
   }
   const adminToken = raw['adminToken']
@@ -650,14 +664,14 @@ export function defaultConfig(): GatewayConfig {
  */
 export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> {
   // ---- admin token（§14.2 密文纪律：token 只进 stderr 与运行目录文件）----
+  // v0.20.1 D2b：token 值可早生成（纯内存 UUID，isAdminRequest 闭包消费），但
+  // stderr 自曝与 gateway-token.txt 落盘必须晚于「确认本进程是 primary」——
+  // 此前生成+落盘先于 §5.9 单例探活，共享 logDir 下每个 client-mode boot 都会
+  // 覆写主实例的真实 token 文件（凭文件调 admin 口 401）。落盘点移至 listen
+  // 确认 listening 之后（两条 client 路径——探活命中 / EADDRINUSE 二次探活——
+  // 都在落盘之前 return，主实例 token 文件不再被从进程覆写）。
   let adminToken = cfg.adminToken ?? process.env.AGENTOS_ADMIN_TOKEN ?? ''
-  if (adminToken === '') {
-    adminToken = randomUUID()
-    process.stderr.write(`[agentos] admin token (auto-generated): ${adminToken}\n`)
-    try {
-      await writeFile(join(cfg.logDir ?? process.cwd(), 'gateway-token.txt'), adminToken + '\n', { encoding: 'utf8', mode: 0o600 })
-    } catch { /* 运行目录不可写时仅 stderr */ }
-  }
+  if (adminToken === '') adminToken = randomUUID()
 
   // ---- 单例探活（§5.9）----
   const existing = await probeExisting(cfg.port)
@@ -743,7 +757,9 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
   // §29.4-16/§30-P2 恢复 seam：调度核注册热更 applier（rpm/queueDeadlineMode/
   // reserveSlotForHigh；非法值 applier 内 throw，路由逐条拒绝 207 收敛）。
   scheduler.registerAdminAppliers(adminConfigAppliers)
-  const audit = new statsMod.AuditLog(cfg.logDir)
+  // v0.20.1 DOC-2：轮转上限配置面接通（audit.maxFileBytes；undefined = AuditLog
+  // 内建 16MiB 缺省，null = 关闭轮转）。
+  const audit = new statsMod.AuditLog(cfg.logDir, cfg.audit.maxFileBytes !== undefined ? { maxFileBytes: cfg.audit.maxFileBytes } : {})
   // P1 修复（v0.14.3）：启动即落盘运行时有效配置（normalizeConfig 后的最终值）。
   // 此前 NDJSON 无处可查有效配置（含热切换前基线），「deadline≥120s 却大量超时」
   // 这类问题只能存疑。不含 key/baseUrl 等敏感字段（§14.2 脱敏纪律）。
@@ -1066,7 +1082,23 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
       return
     }
     const upstream = cfg.upstreams[alias]
-    if (!upstream) { writeJson(res, 404, { error: { code: 'NOT_FOUND', detail: `unknown upstream ${alias}` } }); return }
+    if (upstream === undefined) {
+      // v0.20.1 A-D2：池 id 路径寻址——§5.8.3「路径 alias 命中池表同样走池」。
+      // 此前 upstream 注册表 404 先于池解析，PoolManager.pickPool 的 viaAlias 分支
+      // 不可达（池路由唯一入口 = 成员路径 + x-agentos-pool 头）。alias 非上游但
+      // 命中池表 → 放行进调度协调器（成员经 resolvePoolForRequest 的 viaAlias
+      // 分支采纳；占位 upstream 仅在池解析 degenerate 失败时被 fail-open 引用，
+      // new URL('') 抛错由 fail-open catch 收敛为 502 UPSTREAM_FAILED）。
+      const poolAlias = poolEntries.some(([id]) => id.toLowerCase() === alias.toLowerCase())
+      const scheduledPath = method === 'POST' && (rest === SCHEDULED_PATH || rest.endsWith(SCHEDULED_PATH))
+      if (!poolAlias || !scheduledPath) {
+        writeJson(res, 404, { error: { code: 'NOT_FOUND', detail: poolAlias ? `pool alias ${alias} only supports the scheduled endpoint (POST ${SCHEDULED_PATH})` : `unknown upstream ${alias}` } })
+        return
+      }
+      const placeholder: UpstreamConfig = { baseUrl: '', apiKeyEnv: '' }
+      await runScheduled(req, res, alias, placeholder, method, rest)
+      return
+    }
     if (apiKeyOf(upstream) === undefined) {
       writeFrame(res, { status: 503, code: 'UPSTREAM_FAILED', detail: `upstream ${alias} disabled: neither apiKey nor env ${upstream.apiKeyEnv || '(unset)'} present (§14.2)` })
       return
@@ -1127,10 +1159,19 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
       for (const ev of decision.events) audit.write({ event: 'cache_migrate', ...ev })
       const member = decision.memberId
       // 成员采纳判定用 keyEntriesOf 口径（内联 apiKey / 多 key 任一可用即可，
-      // 0.4.2 起内联 key 的池成员此前会被误拒——0.5.0 修复）
-      if (member !== null && cfg.upstreams[member] !== undefined
-        && apiKeyOf(cfg.upstreams[member]) !== undefined) {
-        effectiveAlias = member
+      // 0.4.2 起内联 key 的池成员此前会被误拒——0.5.0 修复）。
+      // v0.20.1 A-D2：pool 侧成员 id 恒小写归一（PoolManager 构造/updateMembers
+      // toLowerCase），混合大小写 upstream 别名时 cfg.upstreams[member] 直查会 miss
+      // → 成员采纳失败、调度 acquire 打池 id 炸 UPSTREAM_FAILED。先精确后小写
+      // 解析回 cfg.upstreams 实键（大小写保持）。
+      const memberKey = member !== null
+        ? (cfg.upstreams[member] !== undefined
+          ? member
+          : Object.keys(cfg.upstreams).find((k) => k.toLowerCase() === member.toLowerCase()))
+        : undefined
+      const memberUpstream = memberKey !== undefined ? cfg.upstreams[memberKey] : undefined
+      if (memberKey !== undefined && memberUpstream !== undefined && apiKeyOf(memberUpstream) !== undefined) {
+        effectiveAlias = memberKey
       }
       // 池不可用/成员全灭 → 回退路径寻址的 alias（§14：alias 寻址回退）。
     }
@@ -1644,7 +1685,12 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
           dedupLeader.settle({ status: r.status, headers: r.headers, body: r.body })
           dedupLeader = null
         }
-        audit.write({ event: 'REQUEST', outcome: 'ok', upstream: effectiveAlias, status: r.status, identity, priority, queuedMs, bytes: r.body.length, ...roleField })
+        // v0.20.1 BUG-3：审计 outcome 按状态分类（同族分类：drop() 侧 4xx 计
+        // 'rate-limited'，终态透传侧细分 'upstream-4xx'；E11 只 filter 'ok'
+        // 不受影响，消费方枚举 outcome 词表时需含两词）——5xx 透传/4xx 透传
+        // 不再计 'ok'（E11 对账 filter outcome==='ok' 不再把失败计成功；status
+        // 字段本就在案，outcome 补机器可读分类）。
+        audit.write({ event: 'REQUEST', outcome: r.status >= 500 ? 'upstream-5xx' : r.status >= 400 ? 'upstream-4xx' : 'ok', upstream: effectiveAlias, status: r.status, identity, priority, queuedMs, bytes: r.body.length, ...roleField })
         return
       } catch (e) {
         const frame = frameOf(e)
@@ -1736,6 +1782,14 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
   const actualPort = typeof address === 'object' && address !== null ? address.port : cfg.port
   audit.write({ event: 'listening', port: actualPort, mode: cfg.gateway.mode })
 
+  // ---- admin token 自曝 + 落盘（v0.20.1 D2b：已确认 primary 才执行）----
+  if (cfg.adminToken === undefined && process.env.AGENTOS_ADMIN_TOKEN === undefined) {
+    process.stderr.write(`[agentos] admin token (auto-generated): ${adminToken}\n`)
+    try {
+      await writeFile(join(cfg.logDir ?? process.cwd(), 'gateway-token.txt'), adminToken + '\n', { encoding: 'utf8', mode: 0o600 })
+    } catch { /* 运行目录不可写时仅 stderr */ }
+  }
+
   // ---- §29.4-13 容量探测（默认 off；boot 期外部副作用交运维显式开启）----
   // fire-and-forget：绝不阻塞就绪、绝不 throw（探测失败回退经验初值，§29.4-13）。
   // 本批只落 probes 视图 + PROBE 审计行，不回写 AIMD 初始 sem（应用策略随 E15 校准）。
@@ -1770,6 +1824,11 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
     mode: 'primary',
     close: disposeAll,
     telemetry: { events: scheduler.events },
+    // v0.20.1 C-1/D2a：生效 admin token 回灌壳层（壳层用它挂载 taskmgr 三路由的
+    // Bearer 鉴权——此前生成态 token 只落 stderr+文件、cfg.adminToken 仍 undefined，
+    // taskmgr 路由以「未配 token = 不鉴权」缺省裸奔）。配置态（cfg/env 提供）原样
+    // 回传；client 模式不生成也不回传（字段缺席）。
+    adminToken,
     // §29.4-2 预算准入闸门 seam（v0.9.0）：壳层注入/拆除身份级预算闸。
     setAdmissionGate(gate: AdmissionGate | undefined): void {
       admissionGate = gate

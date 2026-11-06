@@ -1,5 +1,249 @@
 # Changelog
 
+## 0.20.2（预发布总校验批：四路审查 P0/P1 全修 + 发布面卫生 + 文档术语批 + 测试稳定化）
+
+> 2026-11-06 发布前总校验（五段套件实跑 + 代码/仓库卫生/文本/术语四路独立审查，
+> 报告 `reports/预发布总校验-2026-11-06.md`）。功能面五段全绿（841/841）仍拦出
+> 一批跨文件接缝缺陷——典型如「自检桩写对了、真消费方写错了」。
+
+- **🔴 P0-1 面板 token 自举键名错位（生成态面板全 401）**：`lib/client.js` 自举读
+  `data.taskmgrAuth.token`——宿主从不发该键（实发 `subsystems.taskmgr.token`，
+  v0.20.1 C-1 载荷）；C-1 让生成态（默认形态）taskmgr 强制 Bearer 后，自举是唯一
+  token 恢复通道，读错键 ⇒ SSE 永远 401 重连循环。两路审查独立发现；doctor/
+  mix-shell-check 键名写对所以自检全绿。现改读正确键面（判空防御 + 注释同步）。
+- **🔴 P0-2 连带 `audit.maxFileBytes: null` 语义不可达**：normalizeConfig 把 null
+  （显式关轮转）归一成键缺席（落 16MiB 内建轮转），违反 types/CHANGELOG DOC-2 契约。
+  现在 null 原样穿透 `{ maxFileBytes: null }`（AuditLog 已支持关闭）；缺席/正整数/
+  null 三态测试锁定（tests/midbatch/config-keys）。
+- **🟠 P1-1 MixScheduler.setLimit 泄漏 busy 名额（并发上限静默失效）**：setLimit 借
+  `pump()`（release 语义，无等位者时 busy−1）唤醒——每次面板热改并发/mix-import
+  泄一个名额，limit=2 实证跑出 4 在途。现在抬限只按新容量唤醒等位者且 busy 同步
+  +1（无 release 对价的名额凭空多出须记账），`busy=在途` 不变量恒成立；回归测试
+  两态（重存同值不泄、抬限唤醒记账）。
+- **🟠 P1-2 dropProvider 丢弃等位 waiter（排队请求永久挂死）**：slot 连 resolver
+  一起 delete——排队中的 acquire promise 永不 settle（adapter 的 aborted 复查永远
+  执行不到），mix-import 清退时恰有请求排队即挂死会话 turn。现在删槽前 flush：
+  等位者以「上游已移除」拒绝 settle（错误沿 await acquire 抛出，llm.stream 折叠成
+  finish error）；markDone 对已清退 provider 跳过（幽灵统计不复活）。回归测试锁定。
+- **🟠 P1-3 Origin 同源校验挡不住 DNS rebinding（安全硬化）**：rebinding 下浏览器
+  Origin 与 Host 同为攻击域、互证必然相等。`originAllowed` 加回环白名单硬锚（网关
+  恒绑回环）：Host/Origin 域名必须 ∈ {127.0.0.1, localhost, ::1} 才进入同源比对；
+  rebinding 形态（node:http 直控 Host）与非回环 Host 形态测试锁定。口径注明：回环
+  上本地进程属信任边界内（Bearer 防线针对浏览器跨源；token 披露保持——面板自举
+  依赖它），经隧道以非回环名访问时动作口被拒（读面不受影响）。
+- **🟠 行为修正 mix 显式选择静默换靶**：显式 `<route>/<model>` 未中任何上游（上游
+  移除/改名）原静默滑入 auto 换上游执行——用户钉死的模型被无感换靶。现 MIX_NO_MODEL
+  响亮报错（「绑定失效回退 auto」只覆盖 auto 路径的会话绑定，不覆盖显式选择）；
+  mix 族错误消息统一中文。死变量 `rr`/`explicit` 清除。
+- **🟡 卫生批**：mix store 装载强制 `entry.provider` = 文件键（手改文件不一致不再
+  静默落默认 limit 槽）；mix/upstream-admin 并发 save 串行化（共享 .tmp 竞态，与
+  TEST-1 writeChain 同款）；mix-import 失败不再广播 adapters-updated；mix-upstream-set
+  先全键校验后落内存（部分应用脏态）；cordis.patch.yml 发布中性化（logDir/真实
+  upstream/并发钉值迁作者 profile 层按 id 覆盖——整体替换语义；占位 upstream
+  §14.2 fail-safe 拒启）；scripts/e-gates/preflight.mjs 缺省值去个人路径（os.homedir +
+  mock 自备 SKIP 指引）；bin 加 shebang；tsconfig removeComments（dist 零工作区
+  路径）；package.json +prepublishOnly 护栏/+CHANGELOG.md/+agentos.config.json 进
+  files/+keywords；双锁文件归一（package-lock 刷 0.20.1 基线、pnpm-lock 删除）；
+  git 出库三件测试产物（reports/E2a-ts-*.json → .gitignore）；agentos.config.json
+  刷新现行键面；VERSION 补换行。
+- **🟡 测试稳定化**（总校验回归实锤两枚预存 flake）：scheduler-core absorb429 冷却
+  断言加容差带（熔断窗走真实墙钟，开闸到断言间滑 ms 即炸：29999≠30000）；
+  pool-persist B2 debounce 落盘改轮询等待（并行负载下定时器迟于固定 sleep →
+  ENOENT）；test:node 固定 `--test-concurrency=4`（node v24.18.1 满并发下 runner
+  IPC 偶发「Unable to deserialize cloned data」整文件级假失败——kit.test.mjs 单跑
+  10/10 绿、并发 4 时 4/4 全绿，负载型 runner 瞬态）。
+- **📝 文档与术语批**：DESIGN §13.5 混合通道补写（此前零覆盖）+ §14.1 三键修正
+  （audit 键补入；usageInjection/identity.mode 从 gateway{} 块移回顶层——实现读
+  raw 顶层键，放错块会被静默忽略）+ §5.12 补 GATEWAY_DISABLED 契约行 + §5.3
+  四档+会话盐 + §10.2 回写（SSE 非 WebSocket/暂停受理/结束子会话/状态态名/已结束
+  开关已删）+ §13.1 树刷新 + adminToken/logDir 口径随 C-1/0.20.2 实况；README 新增
+  「安装与接入」（宿主版本要求 0.2.1-rc.x/bundles 挂载/profile 覆盖语义/standalone）
+  + 计数全面刷新（60 文件/843 用例、mix 18 例、mix-shell 23 项）+ 结构表补 mix/
+  upstream-admin 行 + DESIGN 链接改仓库指引 + agentos-sim 段标注内部性；设计说明
+  补 0.19.0/0.20.0/0.20.1/0.20.2 四批映射 + 三处旧路径改现名；INTEGRATION/设计说明
+  DESIGN 指针 v2.3→v2.4；telemetry-notes events.ts 销账注。术语统一：错误契约
+  8→11 码、事件总线七→八频道、身份三档→四档+盐、「暂停准入→暂停受理」族
+  （budget/errors/注释 ~45 处）、「AgentOS 面板」标签、`[agentos]` 前缀统一、
+  client.js 注释层处理器/核心/摄入旧词清零。
+- **回归**：selfcheck 15 + smoke 29 + shell-check 21 + node:test **843/843**
+  （含本批新增 6 用例）。版本三件套 0.20.2。
+# Changelog
+
+## 0.20.1（核验修复批：BUG-1/2/3 + C-1/D2a/D2b + A-D1/A-D2/A-D4 + D1(B)/C-4 + DOC-1/DOC-2 + TEST-1/A-D3/A-D6）
+
+> 2026-11-01 全功能核验（~150 项断言，报告 `agentos-verify-20261101/reports/`）后
+> 的集中修复批：缺陷集中在「单位换算、回退形态、鉴权口径、导入覆写」四个缝里。
+
+- **🔴 BUG-1 RPM 令牌桶单位错 1000×（功能失效）**：`scheduler.ts` 构造期 `p2.rpm/60`
+  与热切 `setRate(rpm/60)` 把「每秒请求数」喂给了 tokensPerMs 量纲（等效 RPM×1000，
+  桶形同虚设——rpm:60 配 14 请求零节流）；`adminConfigSnapshot` 读回 `rate*60` 同错。
+  三处统一 `/60/1000` 与 `*60000`（补丁级实证：修复后节流恢复、面板现值正确）。
+- **🔴 D1(B)/C-4 mix-import 整表覆写（数据丢失）**：导入以执行宿主的 provider 目录
+  快照**整表覆写** baseUrl/models——目录空视图（headless 视角/内建占位）把手填上游
+  抹成 `models:[]/baseUrl:null`，autoModel 残留指向空表 → MIX_NO_MODEL 连锁故障。
+  合并逻辑抽为纯函数 `mergeMixImport`（mix/store.ts，单测锁定）：**目录有值才刷新、
+  空值保留本地现值**；决策字段（enabled/concurrency/autoModel）规格不变、目录消失
+  仍清退。
+- **🟠 C-1/D2a taskmgr 三路由生成态不鉴权（安全）**：生成态 adminToken 只落
+  stderr+文件、不回灌挂载 ⇒ route 层 `token?:` 缺省裸奔（含 CSRF 可达——跨源 POST
+  直达 gateway-off/upstream-set）。双层修复：① `StartedGateway.adminToken` 回灌
+  （primary 态暴露生效 token，壳层写入 taskRouteOpts，route 层每请求惰性重读）；
+  ② POST 动作口 Origin/Host 同源校验（跨源浏览器 POST 403，`Origin: null` 拒绝；
+  面板同源 fetch 与无 Origin 的 curl 形态不受影响）。面板自举：生成 token 经
+  `/agentos/status` 的 `subsystems.taskmgr.token` 披露（仅生成态回灌态披露，配置态
+  adminToken 不经 status 复读），lib/client.js 首次轮询采纳后带 Bearer 重连 SSE。
+- **🟠 BUG-2 传输层耗尽 → 502 空 body 无 x-agentos-error 码头（错误契约违例）**：
+  proxy 请求阶段失败/未提交即断流原以合成 502 ForwardResult 返回、耗尽后走透传。
+  现在 `ForwardResultDetail.transportError` 标记 + `forwardWithRetry` 穷尽后抛
+  `GatewayError('GATE1_EXHAUSTED')`（§5.12 抛出形态：502 帧 + 码头 + 结构化 body +
+  escalate 联动分支自此活过来）；持续 5xx 维持「末个上游 5xx 原样透传」返回形态
+  （定版注不变）；§14.1 码集不含 502 的配置首试即出抛出形态（不重试语义保持）。
+- **🟠 D2b gateway-token.txt 被 client-mode boot 覆写**：token 生成/落盘先于 §5.9
+  单例探活——共享 logDir 下每个 client boot 都覆写主实例真实 token。落盘与 stderr
+  自曝移到 listen 确认 primary 之后（两条 client 路径都在落盘前 return）。
+- **🟠 A-D4 filler 档 429 并发域仍乘减 sem（设计违反）**：`report429`/`onConcurrency429`
+  并发域分支无 policy 判别——GLM 账号 429 风暴照样把 filler 钉满的 maxC 打塌回
+  minC（v0.15.0 反塌缩残余面，核验实证 4→1）。现在 filler 三通道（timeout/延迟/
+  并发域 429）**全部只记账容忍**（归因 action='tolerated'、trace `429-concurrency-
+  tolerated`、计数不变）；速率域 429 照常委托令牌桶（RPM 是另一维资源）。
+- **🟡 BUG-3 终态 5xx/4xx 透传审计 outcome='ok'**：终态写路径 outcome 按状态分类
+  （≥500 `upstream-5xx` / ≥400 `upstream-4xx` / 其余 'ok'，与 drop() 调度侧同口径）
+  ——E11 对账不再把失败计成功。
+- **🟡 A-D1 θ 满载改派不作用于绑定命中**：绑定命中短路放置绕过 θ 复查——绑定成员
+  被打满后同会话请求只会排队至超时（cacheMigrate 恒 0）。现在绑定命中同样受 θ
+  复查，改派即**绑定随迁**（事件 why=`theta-drift`，sticky 新成员防抖动）；全池
+  同负载不迁移、维持排队语义。
+- **🟡 A-D2 池 id 路径寻址 404（§5.8.3 不成立）**：upstream 注册表 404 先于池解析，
+  `pickPool` 的 viaAlias 分支不可达。现在 alias 非上游但命中池表 → 占位 upstream
+  放行进调度协调器（成员经 viaAlias 采纳；非调度端点 404 明示「池 alias 只支持
+  调度端点」）。同批修掉混合大小写成员采纳 miss（pool 侧 id 恒小写归一 vs
+  cfg.upstreams 原样键——先精确后小写解析回实键）。
+- **🟡 DOC-1 热切键名文档勘误**：DESIGN §14.3 表改为实现裸名（`rpm`/
+  `queueDeadlineMode`/`reserveSlotForHigh`/`queueFullRatio`/`concurrency`）+
+  `gateway.enabled` 补录——8 键即全部热更面（2026-11-01 HTTP 白名单实测对齐）。
+- **🟡 DOC-2 审计轮转配置面**：新增 `audit.maxFileBytes`（正整数 = 自定上限 /
+  null = 关闭轮转 / 缺席 = AuditLog 内建 16MiB），接通网关 scheduler.ndjson 与
+  壳层 agentos-shell.ndjson 两处构造。
+- **🟡 TEST-1 session-salt 测试竞态（20% flake）**：审计落盘恒晚于响应 30–50ms
+  （flush = microtask + 异步 I/O，产品行为无误）——「响应后立即读审计」断言改
+  轮询等待（`tests/helpers/audit-wait.mjs`；session-salt 五例 + gateway-dedup-wiring
+  USAGE 行 + 本批新测试全部轮询化）。**产品面收口（核验外发现）**：`AuditLog.flush`
+  串行化（writeChain，pool.ts 同款）+ `dispose()` 循环冲到缓冲清空——此前「flush
+  在途时 dispose 早退」让 close 后读审计少行（budget-enforce ⑥ 实测 ok 行 1/2），
+  「dispose 返回 = 已 write 的行必已落盘」自此成立；顺带修掉无 logDir 纯内存模式
+  下 dispose 死循环（buf 不排水）。
+- **🟢 A-D3 borrow-limit 分支单测复核**：e2e「未触达」为 steal 评估先于入队的时序
+  伪影——计数源（Σ(busy+queue) ≥ Σsem）与分支可达性以最小数字单测锁定
+  （`tests/p2c/pool.test.mjs` A-D3 用例）。
+- **🟢 A-D6 多 key sem 封顶显示同步**：statsSnapshot 的 `sem` 随 semCap 钳制
+  （与 effectiveSemLimit 调度闸同源）——禁 1 key 剩 1 的部署面板不再显示未封顶的
+  AIMD current。
+- **测试面**：新增 `tests/p2b/transport-exhausted.test.mjs`（BUG-2 四用例含网关层
+  e2e 码头断言）、`tests/mix/import-merge.test.mjs`（D1(B) 五用例）、
+  `tests/gateway/token-d2b.test.mjs`（D2b/C-1 四用例）、`tests/gateway/gw-fixes.test.mjs`
+  （BUG-3 + A-D2 e2e）、`tests/p5/taskmgr-route.test.mjs` 增 token 惰性回灌与 Origin
+  防线两组；`tests/aosched3/filler.test.mjs`、`tests/p2c/pool.test.mjs` 随语义修复
+  同步更新。
+- **docs**：`e-gates.md` §D2 口径升级（生成态 token 回灌后匿名一律 401，SKIP 判据
+  废止；doctor 探活支持 status 回读 token）；`e-gates/lib/doctor-core.mjs` D2 探活
+  同步。
+
+## 0.20.0（混合通道：上游 = dsh 已配置的模型 + 会话右下角混合入口）
+
+> 2026-10-31：用户拍板「上游」语义重构——上游不该是手填 baseUrl/key 的转发地址，
+> 而应是**用户在 dsh 里已配置好的各厂家模型 provider**（qwen/glm/…）；面板选上游、
+> 会话右下角选模型入口。调查实证（dsh 0.2.1-rc.5 asar + dev-kb 文档）后定案：
+> `ctx.llm.stream` 为公共进程内入口 + `registerAdapter` 虚拟 provider + adapter
+> `providerInfo/listModels/resolveModel` 三覆写 ⇒ 混合通道零协议转换、零 key 经手。
+
+- **🟢 新增混合通道子系统（src/mix/ 四文件）**：
+  - `store.ts`：覆盖文件 `<logDir>/agentos-mix.json`（**全量条目**——混合上游集合
+    动态随 dsh provider 增删，与 agentos-upstreams.json 的 patch 覆盖不同款）。
+    导入保留用户决策字段（enabled/concurrency/autoModel），消失 provider 清退。
+    装载 fail-open 逐条响亮（同 §12.4 先例）。
+  - `scheduler.ts`：轻调度器（有意不做第二个 LlmScheduler）——per-upstream
+    并发信号量（面板热改 limit）、会话绑定表（选特定模型 ⇒ session→上游，
+    TTL 6h + LRU 512 + 禁用即失效回退）、auto 选源（启用上游中余量比
+    busy/limit 最小者 + 等概率平手轮转）、运行统计（busy 单源于信号量槽位）。
+  - `adapter.ts`：虚拟 provider `agentos-mix`（providerInfo = 「AgentOS 混合通道」）。
+    模型目录动态：`auto`（智能调度）+ `<route>/<模型Id>`（选中即绑定该上游会话）。
+    执行 = 进程内委托 `ctx.llm.stream({...options, provider, model})`——**协议
+    转换/key resolve/重试全复用 dsh 既有链路（pi-ai 直连真上游），本插件零协议、
+    零 key（§14.2 加强版：连「能经手」都没有）**。providerRetryPolicy 覆写
+    maxRetries:0（外层零重试——重试职责全交被委托真 provider，避免外层×内层叠乘）。
+    错误契约：MIX_NO_UPSTREAM / MIX_TARGET_DISABLED / MIX_NO_MODEL / MIX_SELF_REFERENCE
+    （LLM 稳定 code；llm.stream 把 adapter 失败折叠成 finish error chunk，不炸调用方）。
+  - `types.ts`：MixUpstream/MixStatusView/MixUpstreamPatch 数据契约。
+- **🟢 壳层接线（index.ts）**：启动装载 mix 状态 + MixScheduler；`ctx.get('llm')`
+  首探测 + `ctx.inject(['llm'])` 急挂（llm 晚于壳激活的真机时序，2026-10-21 同款）
+  + 动态 import dsh-llm（包不可解析 → fail-open 禁用混合通道，bundle 不炸）。
+  status 新增 `gatewayConfig.mix`（registered/note/sources 目录现读/upstreams
+  运行视图）；动作新增 `mix-import`（无键动作——route 层 KEYLESS_ACTIONS 放行）
+  与 `mix-upstream-set`（value = {enabled|concurrency|autoModel}，热改 + 落盘 +
+  `handle.replace` 触发 llm/adapters-updated → 选择器即时刷新）。
+- **🟢 依赖变更**：新增 `dependencies: @deepseek-ai/dsh-llm@0.2.1-rc.5`（与宿主
+  dsh 同版本精确锁；**「零运行时依赖」纪律就此破例**——本包是 dsh 宿主自带同款，
+  动态 import + 缺席 fail-open 双保险，插件加载路径不因它变化）。类型走包内
+  lib/types（LlmAdapter abstract 基类 extends，skipLibCheck 兜底）。
+- **🟢 面板「上游」页重构（lib/client.js）**：主区 = 混合通道（注册态 pill +
+  「从 dsh 模型配置导入 / 刷新」按钮 + 可导入目录行 + 每上游卡：启停即改/
+  并发草稿+应用/调度模型下拉/模型列表/在途累计统计/绑定会话数）；原 HTTP
+  upstream 卡收进「网关直连 upstream（高级）」折叠区（agtm-sechead，行为不变）。
+  设置页「并发数」tooltip 更新（网关直连通道专用；混合上游并发在各自卡内）。
+- **🟢 测试**：`tests/mix/mix.test.mjs` 10 例（store 往返/消毒、信号量上限/排队/
+  释放、绑定 TTL/禁用回退/LRU、adapter 目标解析五态/委托透传/统计/名额归还/
+  零重试策略/动态目录）；`scripts/mix-shell-check.mjs` 22 项（假 llm 假宿主全链：
+  注册四态/status 段/导入落盘/热改落盘/auto 选源/禁用拒绝/委托透传/晚挂急挂）。
+  存量回归：selfcheck 15 ✅、smoke 29/29 ✅、test:node 809 中 808 ✅（session-salt
+  ① 单独重跑通过——全量并发时的预存时序 flake，与本批无关）。
+- **边界（本版不做）**：HTTP 网关 `/mix` 端点（外部 OpenAI 客户端走混合通道，需
+  经 credentials 导入 key——密文面另批）；混合上游故障自动转移（v1 交给 dsh
+  既有重试中间件）；模型筛选（导入即全量，禁用上游即可整体停用）。
+
+## 0.19.0（面板用词标准化 + 上游页）
+
+> 2026-10-31：面板验收时用户拍板的两批——① 面板解释文案过多 + OS 隐喻用词
+> （处理器/核心/进程态）造成误解，全局标准化（24 项逐条定案）；② 新增「上游」
+> 页栏：用户在 dsh 配完模型后到面板配网关上游（当前默认 GLM）。
+
+- **🔴 用词标准化（用户逐条拍板）**：处理器→**通道**、核心/核→**通道数**、
+  处理器信息→**网关信息**、CPU N→**通道 N**（方块角标同步 1-based）、
+  AIMD 区间→**并发区间**、满配 X 核→**并发 X（满载）**；会话四态统一
+  **运行态/就绪态/挂起态/阻塞态**；AIMD 降容/扩容→**自动收缩/自动扩容**、
+  park 水位门→**429 冷却水位**、high 优预留槽→**高优先级保留通道**、
+  全局 RPM→**请求速率上限（次/分）**、摄入→**输入**、EMA×在途→
+  **生成速率（估算）**（窗口口径→生成速率（实测））、身份档→**身份**、
+  subprocess ×N→**子会话 ×N**（含「结束子会话」按钮）、暂停准入→**暂停受理**、
+  tok/s 统计窗口→**速率窗口**、「AgentOS 任务管理器」→**AgentOS 面板**；
+  「调度队列」按用户拍板保留。
+- **解释文案删除**（~15 处）：队列卡头/峰值行两段长 tooltip、KPI 生成速率
+  EMA 原理段、会话卡 tok/s/在途/累计 token 口径 tooltip、身份表 tok/s 表头
+  tooltip、通道卡副标题与徽章 tooltip、网关信息底部大段 note、高级·调度 hint
+  与各行 setnote（filler 钉核/令牌桶/加权公式等）、网关开关 503 细节、
+  会话空态长句（→「暂无活跃会话」）；**设置页限额两行整行删除**
+  （全局日限额/单身份日限额——host 预算功能不动，只撤面板入口）。
+- **新增「上游」页栏**（概览/会话/上游/设置四 tab）：
+  - 读面：`/agentos/status` 新增 `gatewayConfig.upstreamDetails`（§14.2 脱敏——
+    env 名 + hasInlineKey 布尔，内联 key 绝不出门）+ `gatewayConfig.providers`
+    （best-effort 读 cordis `llm` 服务 `listConfigurableProviders()`，缺席 →
+    空表回退手填；只透出 provider/displayName/defaultBaseURL/nativeAuth.env）。
+  - 写面：新动作 `upstream-set`（key = upstream alias，value = patch）——宿主
+    先在候选对象上校验（key 源/baseUrl 域检，失败不动现值）再热切（数据面
+    转发路径逐请求现读 `cfg.upstreams[alias]` 活对象，新请求即用新值、在途跑
+    完旧值）+ 覆盖文件落盘 `<logDir>/agentos-upstreams.json`（原子写 0600，
+    启动时合并回 cfg——**重启保持**；内联 key 只落此文件与内存）。
+  - 面板：provider 下拉带出预填（baseUrl/Key 引用）+ GLM 端点预置二选一
+    （编码计划 `/api/coding/paas/v4` vs 标准 `/api/paas/v4`，检测到
+    bigmodel.cn 才显示）+ 手填回退（baseUrl/路径改写/Key env/内联 Key/
+    分档/默认优先级）。baseConcurrency 不在本页（unit 启动构建，只进覆盖
+    文件下次重启生效）；新增/删除上游同样改配置文件 + 重启。
+  - 实现：新模块 `src/upstream-admin.ts`（覆盖文件读写/patch 消毒/候选校验/
+    启动合并/status 明细）+ index 接线（apply 同步合并 + providersView +
+    upstream-set 执行体）+ taskmgr types/route 动作注册（value 透传扩
+    upstream-set）。
+- 回归：node:test 799 全绿 + selfcheck 15/15 + tsc 干净；`node --check
+  client.js` 通过。版本三件套 0.19.0。
+
 ## 0.18.0（并发热切键——核心数用户自填）
 
 > 2026-10-31：设置页验收讲解时用户拍板的扩面——「插件要适配各厂家接口，核心数该

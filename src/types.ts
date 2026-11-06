@@ -144,12 +144,20 @@ export interface GatewayConfig {
    */
   usageInjection: 'auto' | 'off';
   /**
-   * §5.3（v0.11.1 低⑱）：identity.mode 身份档选择口。'auto'（缺省）= 现三档
-   * 自动择优（explicit → header → prefix → route，零变化）；'explicit'/'header'/
+   * §5.3（v0.11.1 低⑱）：identity.mode 身份档选择口。'auto'（缺省）= 现四档
+   * +会话盐自动择优（explicit → header → prefix → route，零变化）；'explicit'/'header'/
    * 'prefix' = 只取对应单档，该档缺席时退化 route 档（rt:<remoteAddress>）。
    * 非法值响亮忽略回 'auto'（warnConfig 通道，不拒启）。
    */
   identity: { mode: 'auto' | 'explicit' | 'header' | 'prefix' };
+  /**
+   * §13（v0.20.1 DOC-2）：审计日志轮转配置面。maxFileBytes = 单文件字节上限，
+   * 超限单代轮转（rename 为 .1，机制 0.14.4 已在 AuditLog 落地——本键把网关侧
+   * 构造的 opts 接上）。缺省 undefined = AuditLog 内建 16MiB；数字 = 自定上限
+   * （≥1 整数，非法值响亮忽略回内建缺省）；null = 关闭轮转（单文件无限增长，
+   * 运维显式接管裁剪时用）。作用于网关 scheduler.ndjson 与壳层 agentos-shell.ndjson。
+   */
+  audit: { maxFileBytes?: number | null };
 }
 
 /** §14 pools.<id>：池别名 → 池配置（members 必须都在 upstreams 注册，校验失败拒启）。 */
@@ -559,6 +567,13 @@ export interface StartedGateway {
   close(): Promise<void>;
   /** 进程内事件流（primary 态暴露；client 模式复用既有网关时缺省）。 */
   telemetry?: { events: GatewayEvents };
+  /**
+   * v0.20.1 C-1/D2a：生效 admin token（primary 态暴露——生成态回传自动生成的
+   * UUID，配置态回传 cfg/env 提供值；client 模式缺省）。壳层用它为 taskmgr 三
+   * 路由补 Bearer 鉴权（生成态此前不回灌 ⇒ taskmgr 以「未配 token = 不鉴权」
+   * 缺省裸奔）。密文纪律不变：消费方仍不得写日志/面板（§14.2）。
+   */
+  adminToken?: string;
   /**
    * §29.4-2 预算准入闸门 seam（v0.9.0）：壳层注入身份级预算闸（budget enforce），
    * 每请求准入前调用一次；undefined = 拆除闸门（恢复直通）。仅 primary 态实现；

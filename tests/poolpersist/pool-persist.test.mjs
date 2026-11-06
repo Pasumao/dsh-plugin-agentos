@@ -199,7 +199,12 @@ test('B2 debounce 合并：两池先后变更，一个定时器到期后两文�
     await sleep(5);
     assert.equal(existsSync(pathLit), false); // debounce 窗口内未落盘
     assert.equal(existsSync(pathBig), false);
-    await sleep(35); // 单次定时器到期 → 两池一次落盘
+    // 单次定时器到期 → 两池一次落盘。落盘时刻 = 定时器调度（并行负载下会迟于
+    // 固定 sleep 窗，ENOENT 实锤过）——轮询等待到两文件在场（同 TEST-1 audit-wait 口径）。
+    const deadline = Date.now() + 3000;
+    while ((!existsSync(pathLit) || !existsSync(pathBig)) && Date.now() < deadline) {
+      await sleep(10);
+    }
     const lit = JSON.parse(readFileSync(pathLit, 'utf8'));
     const big = JSON.parse(readFileSync(pathBig, 'utf8'));
     assert.equal(lit.bindings.length, 1);

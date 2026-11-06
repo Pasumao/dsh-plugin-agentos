@@ -21,7 +21,7 @@
  *                       chips 单态过滤；prefix/route 档入底部折叠区不参与过滤
  *   §10.2 分级渲染 F5   identityClass='session'（头档）→ per-session 行 + 中断按钮；
  *                       'prefix'|'route' → per-class/per-route 行，中断按钮隐藏
- *                      （而非点了报错）；「结束子代理」不依赖网关身份，始终可用
+ *                      （而非点了报错）；「结束子会话」不依赖网关身份，始终可用
  *   §10.2 管理动作      interrupt（→ §6 pendingSignal 语义）/ pause-admission
  *                       （nice+10）/ kill-subagent（借父句柄——壳层职责）
  *   §29.4-18 红灯       admission backpressure/timeout 且 sess: 身份 → 置红
@@ -108,7 +108,7 @@ export interface RedEntry {
   detail?: string;
 }
 
-/** totals 内单 upstream 容量视图（v0.13.0 additive；核心矩阵按 upstream 分组用）。 */
+/** totals 内单 upstream 容量视图（v0.13.0 additive；通道矩阵按 upstream 分组用）。 */
 export interface UpstreamTotalsView {
   id: string;
   busy: number;
@@ -143,7 +143,7 @@ export interface TaskSnapshot {
     /** v0.16.0 additive：全池累计**生成** token（Σ per-upstream usage.outputTokens；
      *  客户端池级窗口差分 = 真实平均生成速率兜底副线）。无 usage 数据缺席。 */
     outputTokensTotal?: number;
-    /** v0.16.0 additive：全池累计 prompt 摄入 token（Σ usage.inputTokens；摄入副线）。 */
+    /** v0.16.0 additive：全池累计 prompt 输入 token（Σ usage.inputTokens；输入副线）。 */
     inputTokensTotal?: number;
     /** v0.16.0 additive：瞬时生成速率估计的 per-slot 值（per-upstream 生成速率
      *  EMA 的 busy 加权平均，tok/s per slot）；客户端 × slotUsed = 瞬时估计，
@@ -188,7 +188,10 @@ export type TaskAction =
   | 'gateway-off'
   | 'module-on'
   | 'module-off'
-  | 'admin-set';
+  | 'admin-set'
+  | 'upstream-set'
+  | 'mix-import'
+  | 'mix-upstream-set';
 
 /** 动作请求体。 */
 export interface TaskActionRequest {

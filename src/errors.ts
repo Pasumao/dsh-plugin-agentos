@@ -3,7 +3,7 @@
  *
  * 与 JS 版（lib/gateway/errors.js）的对应关系：
  * - ERROR_CONTRACT：code → { status, retryAfter, retryable, doc }，frozen；
- *   TS 契约（types.ts ErrorCode）收编为 8 个一等错误码，HTTP 映射沿用 §5.12 语义。
+ *   TS 契约（types.ts ErrorCode）收编为 11 个一等错误码，HTTP 映射沿用 §5.12 语义。
  * - GatewayError：机器可读码头 —— 响应头 `X-AgentOS-Error: <code>`（ +
  *   `X-AgentOS-Fingerprint` 指纹回声，§5.12），body 为结构化
  *   `{ error: { code, message, ...context } }`；实现契约接口 IGatewayError。
@@ -45,7 +45,7 @@ export interface ErrorContractEntry {
  * - PRIMITIVE_BROKEN    → 502，retryable=false（Gate2 已提交后断流，重试=双倍计费）；
  * - WATCHDOG            → 504，retryable=false（watchdogMs/T2 在途硬顶看门狗击杀）；
  * - BUDGET_BLOCKED      → 503 + Retry-After=预算窗口剩余，retryable=false（§29.4-2
- *   预算用尽停准入「宁停不超」；v0.9.0 契约桩新增，仅壳层注入闸门时出现）；
+ *   预算用尽停受理「宁停不超」；v0.9.0 契约桩新增，仅壳层注入闸门时出现）；
  * - KILLED_OVERSIZE     → 502，retryable=false（§15-7 响应字节超限资源保护击杀，
  *   高-1 专项批新增；同请求重试必然再次超限且计费已发生。缓冲路径 = 本帧直接
  *   错误响应；SSE 路径响应头已随首块透出，码头无法回补——以流内中止帧
@@ -107,7 +107,7 @@ export const ERROR_CONTRACT: Readonly<Record<ErrorCode, Readonly<ErrorContractEn
       status: 503,
       retryAfter: 'header',
       retryable: false,
-      doc: '预算用尽停准入（宁停不超，§29.4-2；Retry-After=预算窗口剩余）',
+      doc: '预算用尽停受理（宁停不超，§29.4-2；Retry-After=预算窗口剩余）',
     }),
     KILLED_OVERSIZE: Object.freeze({
       status: 502,

@@ -1,7 +1,7 @@
 /**
  * budget.ts — BudgetManager 预算管理（设计书 §29.4-2 电源管理，P8 内核）
  *
- * 设计条款：DESIGN.md §29.4-2（每日/每任务 token 预算，超预算暂停准入；
+ * 设计条款：DESIGN.md §29.4-2（每日/每任务 token 预算，超预算暂停受理；
  * 数据源 = tap 的 usage 汇总——供数桥接是壳层的事，本模块只记账）、§17
  * （计费与 token 语义——权重口径依据：canonical 归一后 input 为「重算输入」
  * 全价、cacheRead 缓存命中廉价、cacheWrite 缓存写入溢价、output 全价；
@@ -12,7 +12,7 @@
  *   null 字段按 0（未知 ≠ 0，但记账宁少不虚报——对账由 §29.4-4 兜底）。
  *
  * 超限状态机（flag/pause 两态，电源管理类比）：
- *   flag（正常）──check 判超限──▶ pause（暂停准入，onPause 上升沿恰一次）
+ *   flag（正常）──check 判超限──▶ pause（暂停受理，onPause 上升沿恰一次）
  *   pause ──日切自动清零──▶ flag（唯一恢复路径；持续超限不重复回调）
  * 判定口径：check() 在 dayUsed ≥ dayLimit 或 taskUsed ≥ taskLimit 时返回
  * allowed=false 并闩锁进 pause——预算用尽即断流（宁停不超，§29.4-2）；
@@ -75,7 +75,7 @@ export interface TaskView {
   remainingTokens: number | null;
 }
 
-/** 两态（电源管理类比）：flag=正常准入，pause=预算用尽暂停准入。 */
+/** 两态（电源管理类比）：flag=正常准入，pause=预算用尽暂停受理。 */
 export type BudgetState = 'flag' | 'pause';
 
 /** 超限原因（check 的 reason 与 onPause 载荷共用）。 */
@@ -203,7 +203,7 @@ const defaultPersistIo: BudgetPersistIo = {
  *
  * 调用方协议（架构师接线）：
  *   1. 桥接器把网关 usage 事件 → record(taskId, usage)（§17 归一后的 canonical 形状）；
- *   2. 网关准入前 → check(taskId)：allowed=false 即该 taskId 停准入（pause 已闩锁）；
+ *   2. 网关准入前 → check(taskId)：allowed=false 即该 taskId 停受理（pause 已闩锁）；
  *   3. 日切无需人工干预——任一入口惰性判定，自动清零复位。
  */
 export class BudgetManager {

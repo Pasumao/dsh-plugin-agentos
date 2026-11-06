@@ -16,6 +16,10 @@
  *                           无头通道）；webServer 挂的路由不在 dsh 认证墙内，插件
  *                           自行鉴权（KB §3.1 + AGENTS 0.2.0 实测）。无 token 配置
  *                           = 不启用鉴权（回环单机部署）。
+ *                           v0.20.1 C-1：token 每请求惰性重读（壳层可后置回灌
+ *                           生成态 adminToken）；POST 动作口另加 Origin/Host
+ *                           同源校验（跨源浏览器 POST 403——CSRF 防线，对
+ *                           token 缺省不鉴权的生成态部署也生效）。
  *   定时器                  ping 用注入 setTimeout/clearTimeout（缺省全局真定时器），
  *                           链式自续；dispose() 清全部活跃连接的定时器与订阅。
  *
@@ -38,7 +42,11 @@ export interface TaskActions {
 
 /** 路由工厂选项（鉴权 token / ping 节奏 / 注入定时器——测试确定性）。 */
 export interface TasksRouteOptions {
-  /** Bearer token（非空启用鉴权；缺省/空 = 不鉴权）。 */
+  /**
+   * Bearer token（非空启用鉴权；缺省/空 = 不鉴权）。
+   * v0.20.1 C-1：每请求**惰性读取**——壳层可在网关 startGateway 回灌生成态
+   * adminToken 后再写本字段（回灌前到达的请求按无 token 配置处理）。
+   */
   token?: string;
   /** SSE :ping 间隔 ms（缺省 30_000；测试可缩短）。 */
   pingMs?: number;
@@ -62,11 +70,11 @@ export interface TasksRoutes {
   dispose(): void;
 }
 
-/** 合法动作集（wire 冻结；v0.12.0 起含控制面四动作；v0.14.0 起 admin-set）。 */
+/** 合法动作集（wire 冻结；v0.12.0 起含控制面四动作；v0.14.0 起 admin-set；v0.19.0 起 upstream-set；v0.20.0 起混合通道两动作）。 */
 const KNOWN_ACTIONS: readonly TaskAction[] = [
   'interrupt', 'pause-admission', 'kill-subagent',
   'gateway-on', 'gateway-off', 'module-on', 'module-off',
-  'admin-set',
+  'admin-set', 'upstream-set', 'mix-import', 'mix-upstream-set',
 ];
 
 /** 动作请求体上限（防误用；合法请求远小于此）。 */
@@ -87,6 +95,48 @@ function isAuthorized(req: IncomingMessage, url: URL, token: string): boolean {
     if (m && m[1] === token) return true;
   }
   return url.searchParams.get('token') === token;
+}
+
+/** 回环主机名（网关恒绑回环，§5.9 HOST 常量——这是 Origin 校验的硬锚）。 */
+const LOOPBACK_HOSTNAMES = new Set(['127.0.0.1', 'localhost', '::1']);
+
+/** 读头域名（剥端口；IPv6 字面量剥方括号——WHATWG URL hostname 保留 [] 形态）。 */
+function hostnameOf(authorityLike: string): string | null {
+  try {
+    const name = new URL(`http://${authorityLike}`).hostname.toLowerCase();
+    return name.startsWith('[') && name.endsWith(']') ? name.slice(1, -1) : name;
+  } catch { return null; }
+}
+
+/**
+ * v0.20.1 C-1（CSRF 防线）：POST 动作口的 Origin/Host 同源校验。
+ * 浏览器跨源 POST 必带 Origin 且不可伪造（浏览器保证）——恶意网页跨源驱动
+ * gateway-off / module-off / upstream-set（可注入内联 key = 配置劫持）在此被
+ * 403 拒绝。非浏览器客户端（curl / 服务间调用 / EventSource 无 Origin）不带
+ * Origin → 放行，鉴权交给 Bearer token 层（同源面板 fetch 的 Origin === Host
+ * → 放行）。`Origin: null`（sandbox iframe / file://）按跨源拒绝。
+ *
+ * 硬锚 = 回环白名单（总校验 P1-3）：仅「Origin.host === Host」不够——DNS
+ * rebinding 下浏览器发出的 Origin 与 Host 同为攻击域，互证必然相等。网关恒绑
+ * 回环，凡 Host 头域名不在回环集 = rebinding 或 Host 伪造，直接拒；同源比对
+ * 也收紧到「两侧域名都回环」。代价：经隧道/反代以非回环名访问时动作口被拒
+ * （读面 GET 不受影响）——回环单机是本网关的部署形态，文档口径已注明。
+ */
+function originAllowed(req: IncomingMessage): boolean {
+  const origin = req.headers.origin;
+  if (typeof origin !== 'string' || origin === '') return true;
+  try {
+    const host = req.headers.host;
+    if (typeof host !== 'string' || host === '') return false;
+    const hostName = hostnameOf(host);
+    const originUrl = new URL(origin);
+    const originName = originUrl.hostname.toLowerCase();
+    if (hostName === null || !LOOPBACK_HOSTNAMES.has(hostName)) return false;
+    if (!LOOPBACK_HOSTNAMES.has(originName)) return false;
+    if (originUrl.host !== host) return false;
+    return true;
+  } catch { /* 不可解析 Origin（含 'null'）= 非同源 */ }
+  return false;
 }
 
 /** SSE 帧写出（一帧一 data 行）。 */
@@ -140,7 +190,12 @@ export function createTasksRoutes(
   actions: TaskActions,
   opts: TasksRouteOptions = {},
 ): TasksRoutes {
-  const token = typeof opts.token === 'string' && opts.token.length > 0 ? opts.token : null;
+  // v0.20.1 C-1：token 惰性读取（每请求重读 opts.token）——壳层在网关回灌生成态
+  // adminToken 后写入同一 opts 对象，后到请求即受鉴权；不破坏静态 token 语义。
+  const tokenOf = (): string | null => {
+    const t = opts.token;
+    return typeof t === 'string' && t.length > 0 ? t : null;
+  };
   const pingMs = typeof opts.pingMs === 'number' && opts.pingMs > 0 ? opts.pingMs : 30_000;
   const setTimeoutFn = opts.setTimeoutFn ?? ((cb: () => void, ms: number) => setTimeout(cb, ms));
   const clearTimeoutFn = opts.clearTimeoutFn ?? ((handle: unknown) => clearTimeout(handle as ReturnType<typeof setTimeout>));
@@ -151,6 +206,7 @@ export function createTasksRoutes(
   // ---- GET TASKS_PATH：全量快照 JSON ----
   async function handleSnapshot(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+    const token = tokenOf();
     if (token && !isAuthorized(req, url, token)) {
       deny(res);
       return;
@@ -165,6 +221,7 @@ export function createTasksRoutes(
   // ---- GET TASKS_STREAM_PATH：SSE 持流（订阅 + :ping 兜底） ----
   async function handleStream(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+    const token = tokenOf();
     if (token && !isAuthorized(req, url, token)) {
       deny(res);
       return;
@@ -234,8 +291,17 @@ export function createTasksRoutes(
   // ---- POST TASKS_ACTION_PATH：管理动作（壳层 seam 执行） ----
   async function handleAction(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+    const token = tokenOf();
     if (token && !isAuthorized(req, url, token)) {
       deny(res);
+      return;
+    }
+    // v0.20.1 C-1（CSRF 防线）：动作口是状态变更端点，跨源浏览器 POST 一律 403
+    // （token 缺省不鉴权的生成态部署也受保护——Origin 由浏览器保证不可伪造）。
+    if (!originAllowed(req)) {
+      res.statusCode = 403;
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.end(JSON.stringify({ ok: false, error: 'cross-origin origin/host mismatch (csrf guard, v0.20.1)' }));
       return;
     }
     if (req.method !== 'POST') {
@@ -266,7 +332,9 @@ export function createTasksRoutes(
       });
       return;
     }
-    if (typeof key !== 'string' || key.length === 0) {
+    // v0.20.0：mix-import 是无键动作（面向整个混合通道）——key 空串合法。
+    const KEYLESS_ACTIONS: ReadonlySet<string> = new Set(['mix-import']);
+    if (typeof key !== 'string' || (!KEYLESS_ACTIONS.has(action as string) && key.length === 0)) {
       jsonError(res, 400, { ok: false, action: action as TaskAction, key: '', reason: 'missing-key' });
       return;
     }
@@ -276,7 +344,9 @@ export function createTasksRoutes(
     }
     // v0.14.0：admin-set 的 value 透传（undefined 键不落——exactOptionalPropertyTypes；
     // 值合法性由壳层执行体按键校验，route 层不预判类型）。
-    if (action === 'admin-set' && 'value' in shape && shape.value !== undefined) {
+    // v0.19.0：upstream-set 同款透传（value = 上游 patch 对象）。
+    // v0.20.0：mix-upstream-set 同款透传（value = {enabled|concurrency|autoModel}）。
+    if ((action === 'admin-set' || action === 'upstream-set' || action === 'mix-upstream-set') && 'value' in shape && shape.value !== undefined) {
       request.value = shape.value;
     }
     try {

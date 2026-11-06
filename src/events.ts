@@ -6,14 +6,14 @@
  * **网关进程内**类型化事件流——后者是本总线的上游供数源之一，P8 桥接器
  * （不归本模块）订阅网关事件流转发进来；两者命名相近但职责不同。
  *
- * 七频道收拢面（§29.4-1 表条目 1，消费者背景 §10 任务管理器 / C7 哨兵 /
+ * 八频道收拢面（§29.4-1 表条目 1，消费者背景 §10 任务管理器 / C7 哨兵 /
  * §29.4-2 预算 / §29.4-4 对账）：
- *   gateway | console | mem | budget | reconcile | sentinel | taskmgr
+ *   gateway | console | mem | budget | reconcile | sentinel | taskmgr | control
  *
  * 纪律（本文件即契约）：
  *  - publish 同步分发、**发布永不阻塞**：单订阅者抛错被隔离（计数进 snapshot），
  *    不反噬发布方、不影响其他订阅者（同 gateway/events.ts §2.2 纪律）；
- *  - 每频道有界重放环 BUS_RING_CAPACITY=512（新→旧）；内存上界 = 7×512 条事件，
+ *  - 每频道有界重放环 BUS_RING_CAPACITY=512（新→旧）；内存上界 = 8×512 条事件，
  *    慢消费者补放（since）量同样有界：单次 subscribe 补放 ≤ BUS_RING_CAPACITY 条
  *    （取最近的，时间升序补放）；
  *  - 订阅 pattern 三态：'channel:type' 精确 / 'channel/＊' 频道全收 / '＊/＊' 全部
@@ -66,7 +66,7 @@ export interface BusChannelSnapshot {
 
 /** 总线观测快照（snapshot()）。 */
 export interface BusSnapshot {
-  /** 七频道逐个观测（键序 = BUS_CHANNELS）。 */
+  /** 八频道逐个观测（键序 = BUS_CHANNELS）。 */
   channels: Record<BusChannel, BusChannelSnapshot>;
   /** 当前订阅者总数。 */
   subscribers: number;

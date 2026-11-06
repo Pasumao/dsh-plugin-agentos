@@ -52,7 +52,7 @@ function tokensTotalOf(t: unknown): number | null {
 
 /**
  * v0.16.0 Bug B：台账 tokens 四列 → output 列（**生成**口径）。input+output 合计
- * 把 prompt 摄入（≈9× 于 output）算进速率差分，面板 tok/s 恒虚高一个量级
+ * 把 prompt 输入（≈9× 于 output）算进速率差分，面板 tok/s 恒虚高一个量级
  * （实测 1657 vs 真实生成 167）；output 列拆出后客户端 headline 只吃生成累计。
  * output 缺列/非法 → null（调用方不给该身份拆分，客户端回退合计口径）。
  */

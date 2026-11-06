@@ -2,7 +2,7 @@
  * scheduler.ts — 信号量 + 三队列 + DRR 调度核心（TS 移植版）
  *
  * 设计条款：DESIGN.md §5.2（信号量+三队列+DRR+starve/aging+自适应deadline+
- * T1 硬顶 watchdog）、§5.3（identityOf 三档）、§5.5（AIMD 简版/429 吸收）、
+ * T1 硬顶 watchdog）、§5.3（identityOf 四档+会话盐）、§5.5（AIMD 简版/429 吸收）、
  * §5.12（指纹回声窗口：只提级、不豁免尝试计数）、§12.4（fail-open）、A2（shadow 档）。
  * 行为参照：plugins/dsh-plugin-agentos/lib/gateway/scheduler.js（逐语义对照）。
  *
@@ -121,7 +121,8 @@ function getHeader(headers: Record<string, string | string[] | undefined>, name:
 }
 
 /**
- * identityOf 三档自动择优（§5.3）：
+ * identityOf 四档+会话盐自动择优（§5.3；identity.mode = 'auto'|'explicit'|'header'|
+ * 'prefix' 四档，前缀类档另派生会话盐子键 pfx:<hash>:sess:<sid>）：
  *   1. explicit：x-agentos-identity 显式逃生门头（哈希摘要后入键，ext:*）
  *   2. header：x-deepseek-harness-session-id 会话头（hdr:*）
  *   3. prefix：messages 前缀哈希（调用方取前缀传入；pfx:*）；前缀为空串时
@@ -315,7 +316,11 @@ export class Unit {
     });
     this.bucket = p2.rpm === null
       ? null
-      : new TokenBucket(p2.rpmBurst ?? concurrency, p2.rpm / 60, {
+      // v0.20.1 BUG-1 修复：桶量纲是 tokensPerMs（tokenbucket.ts 头注「每秒请求数 ÷
+      // 1000 即 tokensPerMs」），RPM→每秒→每毫秒需两步换算 rpm/60/1000。此前只除 60
+      // 把「每秒请求数」当 tokensPerMs 喂入，等效 RPM×1000，令牌桶形同虚设
+      // （2026-11-01 核验 BUG-1，补丁级实证 /60/1000 后节流恢复）。
+      : new TokenBucket(p2.rpmBurst ?? concurrency, p2.rpm / 60 / 1000, {
           onAvailable: () => hooks.onBucketAvailable(this),
           now: hooks.now, // 注入时钟贯通到桶（补币/窗口校准随调度核时钟；缺省 Date.now 不变）
         });
@@ -1368,7 +1373,11 @@ export class LlmScheduler {
       const d = u.aimd.describe();
       const view: SchedulerStats['upstreams'][string] = {
         busy: u.busy,
-        sem: u.sem.current,
+        // v0.20.1 A-D6：sem 显示随 semCap 钳制（§29.4-15「unit.sem=max(active keys)」
+        // 显示口径对齐）——调度闸门本就用 effectiveSemLimit（min(aimd, cap)），显示
+        // 同源钳制后「禁 1 key 剩 1」的部署面板不再显示未封顶的 AIMD current。
+        // shadow 态无 cap（接线仅 enforce），Infinity 语义不变。
+        sem: this.effectiveSemLimit(u) < u.sem.current ? this.effectiveSemLimit(u) : u.sem.current,
         queues: {
           high: totalOf(u.queues.high),
           normal: totalOf(u.queues.normal),
@@ -1488,7 +1497,8 @@ export class LlmScheduler {
   }
 
   /** 热切开关现值（selfcheck / 面板核对用；只读视图，不承载控制）。
-   *  v0.14.0 加 rpm 现值：首个「有桶且未被 per-upstream 覆盖」的 unit 桶速率×60
+   *  v0.14.0 加 rpm 现值：首个「有桶且未被 per-upstream 覆盖」的 unit 桶速率×60000
+   *  （v0.20.1 BUG-1：tokensPerMs→RPM 逆换算）
    *  （rpm 热调写的就是这批桶，§14 覆盖过的 upstream 不被全局值冲）；全被覆盖/
    *  无桶 → null（面板显示「—」，热调仍可发，只是无现值可显）。 */
   adminConfigSnapshot(): { queueDeadlineMode: 'fixed' | 'adaptive'; reserveSlotForHigh: boolean; queueFullRatio: number; rpm: number | null; concurrency: number | null; aimdMin: number | null; aimdMax: number | null } {
@@ -1507,8 +1517,9 @@ export class LlmScheduler {
       if (unit.bucket === undefined || unit.bucket === null) continue;
       // v0.17.0：rpm 语义恒为整数（config 侧 Math.floor、热切 applier Math.floor）——
       // rate*60 逆换算的浮点尾数（500 → 500.00000000000006）在源头取整，面板现值
-      // 不再显示尾数。
-      rpm = Math.round(unit.bucket.snapshot().rate * 60);
+      // 不再显示尾数。v0.20.1 BUG-1 修复：桶 rate 是 tokensPerMs，逆换算到 RPM 需
+      // ×60000（此前 ×60 与构造期同错，rpm=60 时面板显示 rate:60 而真值 0.06→60）。
+      rpm = Math.round(unit.bucket.snapshot().rate * 60000);
       break;
     }
     return { queueDeadlineMode: this.deadlineMode, reserveSlotForHigh: this.reserveHigh, queueFullRatio: this.queueFullRatio, rpm, concurrency: this.hotConcurrency, aimdMin, aimdMax };
@@ -1518,7 +1529,8 @@ export class LlmScheduler {
    * §29.4-16 / §30-P2 恢复 + §19（v0.9.0）：注册 admin 配置热切 applier
    * （/scheduler/admin/config 的键白名单 → 本注册表；gateway 构造后调用一次）。
    * 五个键：
-   *   rpm                → 全局 RPM 热调：直达各桶 setRate（与构造期同式 rate=rpm/60）。
+   *   rpm                → 全局 RPM 热调：直达各桶 setRate（与构造期同式
+   *                        rate=rpm/60/1000——v0.20.1 BUG-1 修复，补齐 tokensPerMs 量纲）。
    *                        per-upstream 显式覆盖（§14）过的 upstream 不被全局值冲掉
    *                        （重启前维持覆盖语义）；桶停用（rpm:null 起步）的 upstream
    *                        不凭空建桶——热更不改变启用面，重启生效。
@@ -1542,7 +1554,7 @@ export class LlmScheduler {
       const rpm = Math.floor(v);
       for (const unit of this.units.values()) {
         if (this.rpmOverridden.has(unit.id)) continue; // §14 per-upstream 覆盖优先于全局热调
-        unit.bucket?.setRate(rpm / 60);
+        unit.bucket?.setRate(rpm / 60 / 1000); // v0.20.1 BUG-1：RPM→每秒→tokensPerMs 两步换算
       }
     });
     map.set('queueDeadlineMode', (v) => {

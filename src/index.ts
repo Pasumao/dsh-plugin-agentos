@@ -26,7 +26,7 @@
  *      gcSession 整空间清扫（「归档即释放」实现点）；
  *   7. 任务管理器（§10）——TaskPublisher 六源聚合 + 1s tick（无订阅者 5s 降频）
  *      + /agentos/tasks{,/stream,/action} 三路由（Bearer=cfg.adminToken）；
- *      动作面：kill-subagent 借 agents 句柄 cancel（best-effort）；中断/暂停准入
+ *      动作面：kill-subagent 借 agents 句柄 cancel（best-effort）；中断/暂停受理
  *      的 §6 pendingSignal 语义随 E13 真机核验接线（现为明确 reason 的 ok:false）；
  *   8. C7 哨兵（§29.3）——五项核对（防抖/去重/恢复），告警走 stderr + 总线
  *      'sentinel' 频道（dsh-notify 通道随 P3 接管之日接线）；instance-count
@@ -64,6 +64,13 @@ import { TASKS_PATH, TASKS_STREAM_PATH, TASKS_ACTION_PATH } from './taskmgr/type
 import type { TaskActionRequest, TaskActionResult, TaskSources, TaskSessionSeed, TaskConsoleSeed } from './taskmgr/types.js'
 import { Sentinel, checkInstanceCount } from './sentinel.js'
 import { buildDisciplineSection } from './discipline.js'
+import { applyPatchTo, loadUpstreamOverride, mergeUpstreamOverride, overridePath, sanitizePatch, saveUpstreamOverride, upstreamDetails, validateEntry } from './upstream-admin.js'
+import type { UpstreamPatch } from './upstream-admin.js'
+import { loadMixState, mixOverridePath, mergeMixImport, saveMixState, sanitizeModels, MIX_DEFAULT_CONCURRENCY, MIX_MAX_CONCURRENCY, MIX_PROVIDER_ID } from './mix/store.js'
+import { MixScheduler } from './mix/scheduler.js'
+import { createMixAdapter } from './mix/adapter.js'
+import type { DshLlmRuntime, LlmRuntimeFace } from './mix/adapter.js'
+import type { MixStatusView } from './mix/types.js'
 import { createMemTools } from './tools/mem-tools.js'
 import { createConsoleTools } from './tools/console-tools.js'
 import { steerCompletion, createArchiveWiring } from './tools/lifecycle.js'
@@ -181,7 +188,7 @@ interface ToolsService {
 interface SystemPromptService {
   section(s: { name: string; order: number; text: string }): unknown
 }
-/** dsh agents 注册表消费面（steer 回投/结束子代理；方法级防御）。 */
+/** dsh agents 注册表消费面（steer 回投/结束子会话；方法级防御）。 */
 interface AgentsService {
   get(id: string): { steer(message: unknown): unknown; cancel?(cause?: unknown, opts?: unknown): unknown } | undefined
   list?(): Array<Record<string, unknown>>
@@ -353,7 +360,7 @@ export function createShadowBudgetCheck(deps: ShadowBudgetCheckDeps): (identityK
  * 语义：正有限 number → Math.floor 后 setLimits（热切值是运行时语义不回写配置
  * 文件，seam 注释）；其余一律 throw（网关侧该键 207 rejected、原值不变）。
  * weights 刻意不进热切：日中改记账口径毁当日台账单位、对账（§29.4-4）失真
- * ——weights 只重启生效（架构师拍板）。「超预算降 batch」不做：暂停准入单路。
+ * ——weights 只重启生效（架构师拍板）。「超预算降 batch」不做：暂停受理单路。
  */
 export const budgetAdminIo = {
   /** 注册两键（网关 primary 就绪后一次；与 budgetEnforce 无关恒注册——影子态也要能热调限额）。 */
@@ -433,6 +440,180 @@ export function apply(ctx: HostContext, config: unknown): void {
     stderr(`budget config invalid, ignored — unlimited: ${budgetLimits.invalid.join(', ')}`)
   }
 
+  // ============ 0-) 上游覆盖合并（v0.19.0：面板「上游」页栏的持久化） ============
+  // <logDir>/agentos-upstreams.json（与 agentos-modules.json 同款运行目录状态文件
+  // 先例）：启动时读覆盖 patch 合并进 cfg.upstreams（**原对象字段赋值**——startGateway
+  // 不克隆 cfg，数据面逐请求现读这些对象，启动后面板热改同对象即对新请求生效）。
+  // 缺 logDir = 纯内存；文件损坏/未知 alias → 响亮告警不拒启（§12.4 fail-open）。
+  const overrideFile = overridePath(cfg.logDir)
+  const upstreamOverrideLoaded = loadUpstreamOverride(overrideFile)
+  const upstreamOverridePatch: Record<string, UpstreamPatch> = upstreamOverrideLoaded.upstreams
+  for (const line of upstreamOverrideLoaded.invalid) stderr(`upstream override ignored: ${line}`)
+  for (const line of mergeUpstreamOverride(cfg, upstreamOverridePatch)) stderr(line)
+
+  // dsh provider 目录带出（面板「上游」页栏预填源；v0.19.0）：best-effort 读
+  // LlmRuntime.listConfigurableProviders()（cordis 服务名 'llm'；缺席/未挂/形状
+  // 漂移 → 空表，面板回退手填）。只取面板要用的字段（provider/displayName/
+  // defaultBaseURL/nativeAuth.env），不透传其余目录元数据；每次 status 现读
+  //（llm 服务可能晚于本壳挂载）。
+  const providersView = (): Array<{ provider: string; displayName: string; defaultBaseURL: string | null; keyEnvs: string[] }> => {
+    try {
+      const llm = ctx.get('llm') as { listConfigurableProviders?: () => unknown } | null | undefined
+      const list = llm !== null && typeof llm === 'object' && typeof llm.listConfigurableProviders === 'function'
+        ? llm.listConfigurableProviders()
+        : null
+      if (!Array.isArray(list)) return []
+      const out: Array<{ provider: string; displayName: string; defaultBaseURL: string | null; keyEnvs: string[] }> = []
+      for (const raw of list) {
+        if (raw === null || typeof raw !== 'object') continue
+        const e = raw as Record<string, unknown>
+        if (typeof e.provider !== 'string' || e.provider === '') continue
+        const native = (e.nativeAuth ?? null) as Record<string, unknown> | null
+        out.push({
+          provider: e.provider,
+          displayName: typeof e.displayName === 'string' ? e.displayName : e.provider,
+          defaultBaseURL: typeof e.defaultBaseURL === 'string' ? e.defaultBaseURL : null,
+          keyEnvs: native !== null && Array.isArray(native.env)
+            ? native.env.filter((x): x is string => typeof x === 'string')
+            : [],
+        })
+      }
+      return out
+    } catch {
+      return []
+    }
+  }
+
+  // ============ 0-+ 混合通道（v0.20.0）：dsh 模型配置导入 + 虚拟 provider ============
+  // 「上游」= 用户在 dsh 已配置的模型 provider（qwen/glm/…，llm-pi-ai.providers）。
+  // 面板「导入」= 现读 ctx.llm.listProviders() 快照进 <logDir>/agentos-mix.json
+  // （启用/并发/autoModel 是用户决策，随刷新保留）；执行 = 虚拟 provider
+  // `agentos-mix`（会话右下角「AgentOS 混合通道」分组）进程内委托 ctx.llm.stream，
+  // key 留在 dsh credentials、协议转换复用 pi-ai——本插件零协议零 key。
+  const mixOverride = mixOverridePath(cfg.logDir)
+  const mixLoaded = loadMixState(mixOverride)
+  for (const line of mixLoaded.invalid) stderr(`mix state ignored: ${line}`)
+  const mixUpstreams = mixLoaded.upstreams
+  const mixScheduler = new MixScheduler()
+  for (const [p, u] of mixUpstreams) mixScheduler.setLimit(p, u.concurrency)
+  const mixFace: { registered: boolean; note: string; replace: (() => void) | null } = {
+    registered: false,
+    note: 'llm-absent',
+    replace: null,
+  }
+  /** dsh provider 目录现读（listProviders 浅拷贝：id/name/baseUrl/models|getModels）。 */
+  const mixProvidersOf = (): Array<{ provider: string; displayName: string; baseUrl: string | null; models: number }> => {
+    try {
+      const llm = ctx.get('llm') as { listProviders?: () => unknown } | null | undefined
+      const list = llm !== null && typeof llm === 'object' && typeof llm.listProviders === 'function'
+        ? llm.listProviders()
+        : null
+      if (!Array.isArray(list)) return []
+      const out: Array<{ provider: string; displayName: string; baseUrl: string | null; models: number }> = []
+      for (const raw of list) {
+        if (raw === null || typeof raw !== 'object') continue
+        const e = raw as Record<string, unknown>
+        if (typeof e['id'] !== 'string' || e['id'] === '' || e['id'] === MIX_PROVIDER_ID) continue
+        const modelsRaw = Array.isArray(e['models'])
+          ? e['models']
+          : typeof e['getModels'] === 'function' ? (e['getModels'] as () => unknown)() : []
+        out.push({
+          provider: e['id'],
+          displayName: typeof e['name'] === 'string' && e['name'] !== '' ? e['name'] : e['id'],
+          baseUrl: typeof e['baseUrl'] === 'string' ? e['baseUrl'] : null,
+          models: sanitizeModels(modelsRaw).length,
+        })
+      }
+      return out
+    } catch {
+      return [] // 目录现读失败 = 空表（fail-open，面板可重试导入）
+    }
+  }
+  /** 导入/刷新：现读 dsh provider 目录合并进混合上游（用户决策字段保留；消失者清退）。
+   *  v0.20.1 D1(B)/C-4：合并按 provider 粒度逐字段 diff——**目录缺席字段保留旧值**。
+   *  此前 baseUrl/models 由执行宿主的目录快照整表覆写：目录视图缺该 provider 的
+   *  模型/baseUrl 时（headless 视角 / 内建占位 provider），手填上游被静默抹成
+   *  models:[]/baseUrl:null，autoModel 残留指向空表 → 下一 turn MIX_NO_MODEL
+   *  连锁故障。现口径：目录**有值**才刷新（displayName 非空 / baseUrl 非空串 /
+   *  models 消毒后非空），目录空值一律保留本地现值——「目录刷新」不再能破坏
+   *  手工增量。合并逻辑抽为纯函数 mergeMixImport（mix/store.ts，单测锁定）。 */
+  const mixImport = async (): Promise<{ ok: boolean; imported?: number; reason?: string }> => {
+    try {
+      const llm = ctx.get('llm') as { listProviders?: () => unknown } | null | undefined
+      if (llm === null || typeof llm !== 'object' || typeof llm.listProviders !== 'function') {
+        return { ok: false, reason: 'llm service absent (dsh llm 未挂载)' }
+      }
+      const list = llm.listProviders()
+      if (!Array.isArray(list)) return { ok: false, reason: 'listProviders returned non-array' }
+      const { imported, entries, retired } = mergeMixImport(list, mixUpstreams)
+      mixUpstreams.clear()
+      for (const [p, u] of entries) {
+        mixUpstreams.set(p, u)
+        mixScheduler.setLimit(p, u.concurrency)
+      }
+      for (const p of retired) mixScheduler.dropProvider(p)
+      let persisted = true
+      try {
+        await saveMixState(mixOverride, mixUpstreams)
+      } catch (e: unknown) {
+        persisted = false
+        stderr(`mix state persist failed (${String((e as Error)?.message ?? e)}) — in-memory only`)
+      }
+      stderr(`mix-import: ${imported} provider(s) from dsh llm directory${retired.length > 0 ? `, ${retired.length} retired` : ''}${persisted ? '' : ' (persist FAILED)'}`)
+      return { ok: true, imported }
+    } catch (e: unknown) {
+      return { ok: false, reason: String((e as Error)?.message ?? e) }
+    }
+  }
+  /** 虚拟 provider 注册（llm 服务在/晚挂均可；动态 import dsh-llm，包缺席 fail-open 禁用）。 */
+  const tryRegisterMixAdapter = async (): Promise<void> => {
+    if (mixFace.registered) return
+    try {
+      const llm = ctx.get('llm') as Partial<LlmRuntimeFace> | null | undefined
+      if (llm === null || typeof llm !== 'object' || typeof llm.registerAdapter !== 'function' || typeof llm.stream !== 'function') {
+        return // 还没挂：等 ctx.inject 急挂或下次探测
+      }
+      const rt: DshLlmRuntime | null = await import('@deepseek-ai/dsh-llm').catch(() => null)
+      if (rt === null) {
+        mixFace.note = 'dsh-llm-unresolvable (@deepseek-ai/dsh-llm 未安装?)'
+        stderr(`mix channel disabled: ${mixFace.note}`)
+        return
+      }
+      const llmStream = (llm.stream as (o: Record<string, unknown>) => AsyncIterable<unknown>).bind(llm)
+      const adapter = createMixAdapter(
+        { upstreams: () => mixUpstreams, scheduler: mixScheduler, llmStream, stderr },
+        rt,
+      )
+      const handle = (llm as LlmRuntimeFace).registerAdapter([MIX_PROVIDER_ID], adapter)
+      mixFace.registered = true
+      mixFace.note = 'registered'
+      mixFace.replace = () => {
+        try { handle.replace([MIX_PROVIDER_ID]) } catch { /* 注册表竞争：模型目录本就动态现读，忽略 */ }
+      }
+      stderr('mix adapter registered: provider "agentos-mix"（会话右下角出现「AgentOS 混合通道」）')
+    } catch (e: unknown) {
+      mixFace.note = `register-failed: ${String((e as Error)?.message ?? e)}`
+      stderr(`mix adapter register failed: ${mixFace.note}`)
+    }
+  }
+  void tryRegisterMixAdapter()
+  try {
+    ctx.inject?.(['llm'], () => { void tryRegisterMixAdapter() })
+  } catch { /* 注入失败 = 维持首次探测结果（fail-open） */ }
+  /** status 载荷的混合通道段（面板「上游」页读面）。 */
+  const mixStatusView = (): MixStatusView => ({
+    registered: mixFace.registered,
+    note: mixFace.note,
+    sources: mixProvidersOf(),
+    upstreams: [...mixUpstreams.values()].map((u) => ({
+      ...u,
+      stats: mixScheduler.snapshot()[u.provider] ?? {
+        busy: 0, requests: 0, ok: 0, errors: 0, inputTokens: 0, outputTokens: 0, lastUsedAt: 0,
+      },
+      bound: mixScheduler.boundCount(u.provider),
+    })),
+  })
+
   // ============ 0) 子模块开关板（v0.12.0：面板可视化开关的宿主状态机） ============
   // 状态持久化 <logDir>/agentos-modules.json（logDir 未配置 = 纯内存，重启回全开）。
   // 装载 fail-open：文件缺失/损坏/非法键 → 缺省全起 + 诊断字段（status 路由可见）。
@@ -508,7 +689,9 @@ export function apply(ctx: HostContext, config: unknown): void {
   // 壳层审计通道（AuditLog 同类复用）：落 BUDGET_WARN 等壳层事件行；独立文件
   // agentos-shell.ndjson 防与网关 scheduler.ndjson 双写交叉。logDir 未配置 →
   // 纯内存模式（recent/stats 仍计数，§13.2「无配置不报错」口径）。
-  const shellAudit = new AuditLog(cfg.logDir !== undefined ? join(cfg.logDir, 'agentos-shell.ndjson') : undefined)
+  const shellAudit = new AuditLog(cfg.logDir !== undefined ? join(cfg.logDir, 'agentos-shell.ndjson') : undefined,
+    // v0.20.1 DOC-2：壳层审计同源轮转上限（audit.maxFileBytes 配置面）
+    cfg.audit.maxFileBytes !== undefined ? { maxFileBytes: cfg.audit.maxFileBytes } : {})
 
   // §29.4-2 影子预算闸门（E15 影子期口径：**只告警不拦截**）——网关事件三桥处
   // （admission 已 commit / usage 已 record+deliver）对身份键调 budget.check；
@@ -555,7 +738,7 @@ export function apply(ctx: HostContext, config: unknown): void {
   // ---- §29.4-16 budget 限额 admin 热切注册（v0.10.0）----
   // 与 budgetEnforce **无关恒注册**——影子态也要能热调限额（E15 影子期调参通道）。
   // 热切值是运行时语义不回写配置文件（seam 注释）；weights 只重启生效不进热切
-  // （日中改记账口径毁对账单位，架构师拍板）；「超预算降 batch」不做、暂停准入单路。
+  // （日中改记账口径毁对账单位，架构师拍板）；「超预算降 batch」不做、暂停受理单路。
   // 点号键 budget.dayLimitTokens/taskLimitTokens 与内置四键无路由冲突。client 模式
   // （无 registerAdminApplier 方法）budgetAdminIo 内 `?.` 静默跳过。
   void started.then((g) => {
@@ -803,6 +986,11 @@ export function apply(ctx: HostContext, config: unknown): void {
 
   // ============ 7) 任务管理器（§10：六源 + tick + 三路由） ============
   const taskmgrOffs: Array<() => void> = []
+  // v0.20.1 C-1/D2a：taskmgr 鉴权 token 容器 + 生成态回灌旗标（§11 status 视图
+  // 同读——声明在 try 块外以跨段可见；赋值在 try 块内路由工厂挂载处）。
+  const taskRouteOpts: import('./taskmgr/route.js').TasksRouteOptions =
+    cfg.adminToken !== undefined ? { token: cfg.adminToken } : {}
+  let taskmgrGeneratedToken: string | null = null
   try {
     // ---- 会话标题折叠缓存（v0.12.0 可视化批）：人读标题由 session/title 事件折叠 ----
     // v4 header 无 title 字段（persistence catalog 实核），旧 `header.title` 恒缺失 →
@@ -856,7 +1044,7 @@ export function apply(ctx: HostContext, config: unknown): void {
       }
     }
     // ---- v0.14.2 会话级 token 归因（插件层方案，根因三：identity 键 pfx: 与会话键
-    // sess: 不相交 ⇒ 会话 tokensTotal 恒 null ⇒ 会话卡/核心矩阵 tok/s 恒 0）。
+    // sess: 不相交 ⇒ 会话 tokensTotal 恒 null ⇒ 会话卡/通道矩阵 tok/s 恒 0）。
     // 每帧（aggregate 内 Promise.all 之后）观察一次：pfx 增量分摊给运行中会话
     // （1 个 = 全额，N 个 = 均摊标共享；精确 sess: 台账在聚合层优先）。----
     const tokenAttributor = new TokenAttributor()
@@ -1067,6 +1255,101 @@ export function apply(ctx: HostContext, config: unknown): void {
             return { ok: false, action: req.action, key, reason: String((e as Error)?.message ?? e) }
           }
         }
+        // ---- v0.19.0 上游热改（upstream-set；key = upstream alias）----
+        // 先在候选对象上校验（不污染现值），过验后字段赋值热切（数据面转发路径
+        // 逐请求现读 cfg.upstreams[alias] 活对象，新请求即用新值；在途跑完旧值）
+        // + 覆盖文件落盘（重启保持）。新增/删除上游不在键面（unit 启动构建，
+        // 只能改配置文件 + 重启）。内联 key 只进覆盖文件（0600），绝不进 stderr。
+        if (req.action === 'upstream-set') {
+          const alias = req.key
+          const u = cfg.upstreams[alias]
+          if (u === undefined) return { ok: false, action: req.action, key: alias, reason: 'unknown-upstream' }
+          const g = gw
+          if (g === null || g.mode !== 'primary') {
+            return { ok: false, action: req.action, key: alias, reason: 'gateway-not-primary (client mode or still starting)' }
+          }
+          if (req.value === undefined || req.value === null || typeof req.value !== 'object' || Array.isArray(req.value)) {
+            return { ok: false, action: req.action, key: alias, reason: 'patch must be an object' }
+          }
+          const sanitized = sanitizePatch(req.value)
+          if (sanitized.patch === undefined) return { ok: false, action: req.action, key: alias, reason: sanitized.error ?? 'invalid patch' }
+          const patch = sanitized.patch
+          if (Object.keys(patch).length === 0) return { ok: false, action: req.action, key: alias, reason: 'empty patch' }
+          const candidate = { ...u }
+          applyPatchTo(candidate, patch)
+          const entryError = validateEntry(candidate)
+          if (entryError !== null) return { ok: false, action: req.action, key: alias, reason: entryError }
+          applyPatchTo(u, patch)
+          upstreamOverridePatch[alias] = { ...(upstreamOverridePatch[alias] ?? {}), ...patch }
+          let persisted = true
+          try {
+            await saveUpstreamOverride(overrideFile, upstreamOverridePatch)
+          } catch (e: unknown) {
+            persisted = false
+            stderr(`upstream override persist failed (${String((e as Error)?.message ?? e)}) — hot-applied only`)
+          }
+          stderr(`upstream-set ${alias} fields=${Object.keys(patch).join(',')} (${persisted ? 'hot-applied + persisted' : 'hot-applied, persist FAILED'})`)
+          return { ok: true, action: req.action, key: alias }
+        }
+        // ---- v0.20.0 混合通道（mix-import / mix-upstream-set）----
+        // 导入 = 现读 dsh provider 目录（key 留在 dsh credentials，本插件不经手）；
+        // 上游设置 = 启用/并发/autoModel 白名单三键，热改 + 落盘 + 触发选择器刷新
+        // （handle.replace → llm/adapters-updated）。模型列表随导入刷新，面板不逐键改。
+        if (req.action === 'mix-import') {
+          const r = await mixImport()
+          // 选择器刷新只在导入成功后广播——失败的导入什么都没改，不该触发
+          // adapters-updated（总校验 P3）。
+          if (!r.ok) return { ok: false, action: req.action, key: req.key, reason: r.reason ?? 'import failed' }
+          mixFace.replace?.()
+          return { ok: true, action: req.action, key: req.key }
+        }
+        if (req.action === 'mix-upstream-set') {
+          const provider = req.key
+          const u = mixUpstreams.get(provider)
+          if (u === undefined) return { ok: false, action: req.action, key: provider, reason: 'unknown-mix-upstream (先执行导入)' }
+          if (req.value === undefined || req.value === null || typeof req.value !== 'object' || Array.isArray(req.value)) {
+            return { ok: false, action: req.action, key: provider, reason: 'patch must be an object' }
+          }
+          const v = req.value as Record<string, unknown>
+          // 两遍式：先全键校验、后逐键落内存（与 upstream-set / upstream-admin
+          // 同纪律）。此前边校验边改内存，前面的键已翻转、后面的键校验失败时
+          // 留下「内存已变、盘未落、调用方收到失败」的脏态（总校验 P2）。
+          let enabled: boolean | undefined
+          let concurrency: number | undefined
+          let autoModel: string | null | undefined
+          if (v['enabled'] !== undefined) {
+            if (typeof v['enabled'] !== 'boolean') return { ok: false, action: req.action, key: provider, reason: 'enabled must be boolean' }
+            enabled = v['enabled']
+          }
+          if (v['concurrency'] !== undefined) {
+            if (typeof v['concurrency'] !== 'number' || !Number.isInteger(v['concurrency']) || v['concurrency'] < 1) {
+              return { ok: false, action: req.action, key: provider, reason: 'concurrency must be an integer >= 1' }
+            }
+            concurrency = Math.min(v['concurrency'], MIX_MAX_CONCURRENCY)
+          }
+          if (v['autoModel'] !== undefined) {
+            if (v['autoModel'] !== null && typeof v['autoModel'] !== 'string') {
+              return { ok: false, action: req.action, key: provider, reason: 'autoModel must be a string or null' }
+            }
+            autoModel = v['autoModel'] === null || v['autoModel'] === '' ? null : v['autoModel']
+          }
+          if (enabled !== undefined) u.enabled = enabled
+          if (concurrency !== undefined) {
+            u.concurrency = concurrency
+            mixScheduler.setLimit(provider, concurrency)
+          }
+          if (autoModel !== undefined) u.autoModel = autoModel
+          let persisted = true
+          try {
+            await saveMixState(mixOverride, mixUpstreams)
+          } catch (e: unknown) {
+            persisted = false
+            stderr(`mix state persist failed (${String((e as Error)?.message ?? e)}) — hot-applied only`)
+          }
+          mixFace.replace?.()
+          stderr(`mix-upstream-set ${provider} fields=${Object.keys(v).join(',')} (${persisted ? 'hot-applied + persisted' : 'hot-applied, persist FAILED'})`)
+          return { ok: true, action: req.action, key: provider }
+        }
         if (req.action === 'kill-subagent') {
           const child = typeof req.childSessionId === 'string' && req.childSessionId !== ''
             ? req.childSessionId
@@ -1083,17 +1366,30 @@ export function apply(ctx: HostContext, config: unknown): void {
             return { ok: false, action: req.action, key: req.key, reason: String((e as Error)?.message ?? e) }
           }
         }
-        // 中断/暂停准入：§6 pendingSignal 语义与 nice+10 的接线随 E13 真机核验
+        // 中断/暂停受理：§6 pendingSignal 语义与 nice+10 的接线随 E13 真机核验
         // （丢失批次同口径）；此处显式 ok:false 让面板呈灰而非误报成功。
         return { ok: false, action: req.action, key: req.key, reason: 'pending-E13' }
       },
     }
-    const taskRoutes = createTasksRoutes(
-      publisher,
-      taskActions,
-      // exactOptionalPropertyTypes：token 仅在配置时落键
-      cfg.adminToken !== undefined ? { token: cfg.adminToken } : {},
-    )
+    // v0.20.1 C-1/D2a：token 容器（taskRouteOpts）已在 §7 块外声明——route 层每请求
+    // 惰性重读 opts.token；下方 started.then 回灌生成态 adminToken 后，生成态部署的
+    // taskmgr 三路由即刻受 Bearer 保护（此前 cfg.adminToken undefined ⇒ 不鉴权裸奔）。
+    const taskRoutes = createTasksRoutes(publisher, taskActions, taskRouteOpts)
+    // v0.20.1 C-1/D2a：生成态 admin token 回灌——startGateway 确认 primary 后经
+    // StartedGateway.adminToken 交回壳层，写入 taskRouteOpts（route 层每请求重读）
+    // ⇒ 未配 adminToken 的部署 taskmgr 三路由也即刻受 Bearer 保护。client 模式 /
+    // 启动失败不回灌。面板自举：生成 token 经 /agentos/status 的
+    // subsystems.taskmgr.token 段披露（仅回灌态披露；配置态 adminToken 不经
+    // status 复读），lib/client.js 首次轮询自举后带 Bearer 重连 SSE/动作口。
+    void started.then((g) => {
+      if (g === null || g.mode !== 'primary') return
+      const t = g.adminToken
+      if (typeof t === 'string' && t.length > 0 && taskRouteOpts.token === undefined) {
+        taskRouteOpts.token = t
+        taskmgrGeneratedToken = t
+        stderr('taskmgr routes: generated admin token fed back — Bearer auth enforced (v0.20.1 C-1)')
+      }
+    })
     const wsRegisterRoutes = (svcInstance: unknown): void => {
       const ws = svcInstance as WebServerService
       if (typeof ws.register !== 'function') {
@@ -1327,8 +1623,8 @@ export function apply(ctx: HostContext, config: unknown): void {
         // gatewayEnabled = 网关管理员开关现值；modules = 七模块启停态；
         // modulesPath/persisted = 开关板持久化诊断。
         gatewayEnabled: typeof g.isEnabled === 'function' ? g.isEnabled() : null,
-        // v0.13.0 面板设置页视图（additive）：处理器信息卡——配置并发（=核心数基准）、
-        // AIMD 区间（热身/降容边界）、upstream 数与网关模式；改并发需改 profile 配置
+        // v0.13.0 面板设置页视图（additive）：通道信息卡——配置并发（=通道数基准）、
+        // AIMD 区间（热身/收缩边界）、upstream 数与网关模式；改并发需改 profile 配置
         // 并重启（无热切键），面板只读展示。
         gatewayConfig: {
           concurrency: cfg.gateway.concurrency,
@@ -1337,6 +1633,14 @@ export function apply(ctx: HostContext, config: unknown): void {
           mode: cfg.gateway.mode,
           port: cfg.port,
           upstreams: Object.keys(cfg.upstreams).length,
+          // v0.19.0 面板「上游」页栏读面：单 upstream 明细（§14.2 脱敏——只回
+          // env 名与 hasInlineKey 布尔，内联 key 绝不出门）+ dsh provider 目录
+          // 带出（best-effort：llm 服务缺席/未挂 → 空表，面板回退手填）。
+          upstreamDetails: upstreamDetails(cfg),
+          providers: providersView(),
+          // v0.20.0 面板「上游」页读面：混合通道段（dsh provider 导入源 + 混合上游
+          // 运行视图；registered/note 供面板诊断虚拟 provider 注册态）。
+          mix: mixStatusView(),
         },
         modules: { ...modStore.states } as Record<ModuleName, boolean>,
         modulesState: { path: modStore.path ?? null, loaded: modStore.loaded, invalid: modStore.invalid },
@@ -1371,9 +1675,18 @@ export function apply(ctx: HostContext, config: unknown): void {
           ledger: { mounted: true, ...(cfg.logDir !== undefined ? { path: join(cfg.logDir, 'delivery.ndjson') } : {}), ...ledgerReconcileView() },
           memPools: memPools.size,
           console: { mounted: consoleHost !== null, activeJobs: consoleJobIndex.size },
-          // auth：taskmgr 鉴权是否启用（配置显式 adminToken 才启用；生成态网关
-          // token 不回灌 taskmgr——E14 D2 据此判 SKIP 而非 FAIL，e-gates.md §D2）。
-          taskmgr: { mounted: taskmgrOffs.length > 0, auth: typeof cfg.adminToken === 'string' && cfg.adminToken !== '', reds: redBoard.list().length, refreshPaused: !modEnabled('taskmgr') },
+          // auth：taskmgr 鉴权是否启用（v0.20.1 C-1：生成态网关 token 回灌后也启用
+          // ——读活 token 容器而非 cfg.adminToken）。token 字段仅在「生成态回灌」时
+          // 披露（面板自举通道——同源轮询可读；配置态 adminToken 属部署私密，不经
+          // status 复读，客户端 token 仍走配置注入）。e-gates §D2 的 SKIP 口径随
+          // 本批修复升级为 ENFORCED，见 docs/e-gates.md。
+          taskmgr: {
+            mounted: taskmgrOffs.length > 0,
+            auth: typeof taskRouteOpts.token === 'string' && taskRouteOpts.token !== '',
+            ...(taskmgrGeneratedToken !== null ? { token: taskmgrGeneratedToken } : {}),
+            reds: redBoard.list().length,
+            refreshPaused: !modEnabled('taskmgr'),
+          },
           sentinel: { mounted: sentinel !== null, active: sentinel?.activeItems() ?? [], alerts: sentinelAlerts.length },
           discipline: cfg.gateway.mode,
         },

@@ -4,7 +4,7 @@
  * 背景（2026-10-30 根因三）：pi-ai provider 走 baseURL 直连网关、不带
  * `x-deepseek-harness-session-id` ⇒ 网关身份键只有 `pfx:<sha16>`（API key 前缀哈希），
  * 与任务行会话键 `sess:<uuid>` 键空间不相交 ⇒ 会话行 tokensTotal 恒 null ⇒
- * 会话卡 tok/s / 核心矩阵每核速率恒 0。dsh 核心不动（上游正解是 provider 带会话头），
+ * 会话卡 tok/s / 通道矩阵每通道速率恒 0。dsh 核心不动（上游正解是 provider 带会话头），
  * 本层做**插件层尽可能**的启发式归因：
  *
  *   每帧观察 identityTokens（pfx/route 档累计）→ 与上帧基线差分得增量 →

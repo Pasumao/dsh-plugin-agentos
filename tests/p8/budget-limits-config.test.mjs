@@ -67,6 +67,23 @@ async function until(fn, timeoutMs = 5000, step = 25) {
   }
 }
 
+/**
+ * Windows 句柄延迟清理（v0.20.1）：gateway 关停后 budget-day.json / 审计 ndjson
+ * 的写句柄释放有延迟，rm 立即跑会 ENOTEMPTY/EPERM（2026-11-01 全量复跑在案）。
+ * 带重试的目录清理——重试耗尽不判用例失败（临时目录留给 OS 清扫）。
+ */
+async function rmRetry(dir, attempts = 5) {
+  for (let i = 0; i < attempts; i++) {
+    try {
+      await rm(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 })
+      return
+    } catch {
+      if (i === attempts - 1) return
+      await delay(150)
+    }
+  }
+}
+
 /** 捕获桩审计（ShadowBudgetCheckDeps.audit 同形）。 */
 const captureAudit = () => {
   const rows = []
@@ -276,7 +293,7 @@ test('② config 带 budget.dayLimitTokens/taskLimitTokens → manager limits �
     assert.ok(body.subsystems.budget.persist.loads >= 1)
   } finally {
     await stop()
-    await rm(logDir, { recursive: true, force: true })
+    await rmRetry(logDir)
   }
 })
 
@@ -294,7 +311,7 @@ test('② 不带 budget → limits 恒 null（零变化主断言：无限额=恒
     assert.equal(body.subsystems.budget.state, 'flag')
   } finally {
     await stop()
-    await rm(logDir, { recursive: true, force: true })
+    await rmRetry(logDir)
   }
 })
 
@@ -414,7 +431,7 @@ test('③ 影子端到端：限额+enforce off → 过线请求自身照常完�
   } finally {
     await stop()
     await up.close()
-    await rm(logDir, { recursive: true, force: true })
+    await rmRetry(logDir)
   }
 })
 
@@ -465,7 +482,7 @@ test('④ enforce 端到端（day-limit）：过线请求自身完成（原子�
   } finally {
     await stop()
     await up.close()
-    await rm(logDir, { recursive: true, force: true })
+    await rmRetry(logDir)
   }
 })
 
@@ -510,7 +527,7 @@ test('④b enforce 端到端（task-limit）：reason 对 + pause 全局闩锁�
   } finally {
     await stop()
     await up.close()
-    await rm(logDir, { recursive: true, force: true })
+    await rmRetry(logDir)
   }
 })
 
@@ -547,7 +564,7 @@ test('⑤ 热切生效：POST /scheduler/admin/config {budget.dayLimitTokens} �
     assert.equal(s2.body.subsystems.budget.limits.taskLimitTokens, 90)
   } finally {
     await stop()
-    await rm(logDir, { recursive: true, force: true })
+    await rmRetry(logDir)
   }
 })
 
@@ -575,7 +592,7 @@ test('⑤b 非法热切值 → 207 rejected + 原值不变；无 token → 401',
     assert.equal(s.body.subsystems.budget.limits.dayLimitTokens, 100, '原值不变')
   } finally {
     await stop()
-    await rm(logDir, { recursive: true, force: true })
+    await rmRetry(logDir)
   }
 })
 
@@ -620,7 +637,7 @@ test('⑤c pause 中热切升额不复活：升额后仍拦（唯一恢复路径
   } finally {
     await stop()
     await up.close()
-    await rm(logDir, { recursive: true, force: true })
+    await rmRetry(logDir)
   }
 })
 
@@ -753,6 +770,6 @@ test('⑧ persistPath 行为：logDir 配置 → 请求记账落 budget-day.json
   } finally {
     await stop()
     await up.close()
-    await rm(logDir, { recursive: true, force: true })
+    await rmRetry(logDir)
   }
 })

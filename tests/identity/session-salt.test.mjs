@@ -18,6 +18,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createHash } from 'node:crypto'
 import { normalizeConfig, startGateway } from '../../dist/gateway.js'
+import { waitForAuditRows } from '../helpers/audit-wait.mjs'
 
 process.env.DS_KEY ??= 'test-key'
 
@@ -54,13 +55,18 @@ async function startEnv(identityMode) {
     headers: { 'content-type': 'application/json', ...headers },
     body: JSON.stringify({ messages: MESSAGES }),
   })
-  const identities = async () => {
+  const readOkIdentities = async () => {
     const raw = await readFile(join(logDir, 'scheduler.ndjson'), 'utf8')
     return raw.split('\n').filter((l) => l.trim() !== '')
       .map((l) => JSON.parse(l))
       .filter((l) => l.event === 'REQUEST' && l.outcome === 'ok')
       .map((l) => l.identity)
   }
+  // v0.20.1 TEST-1：审计落盘恒晚于响应 30–50ms（AuditLog flush 是 microtask +
+  // 异步 I/O）——立即读是 20% flake 的根因（exp0-audit-race N=40 miss=40）。
+  // 轮询等待到期望数量的 ok-REQUEST 行再断言（3s 上限，超时返回现状由断言报错）。
+  const identities = async (expectCount = 1) =>
+    waitForAuditRows(readOkIdentities, (ids) => ids.length >= expectCount)
   const stop = async () => {
     await gw.close()
     upstream.closeIdleConnections?.()
@@ -79,7 +85,7 @@ test('session-salt ① x-agentos-session 在场 → 身份键升级 pfx:<hash>:s
   try {
     const res = await env.call({ 'x-agentos-session': 'session-aaa' })
     assert.equal(res.status, 200)
-    assert.deepEqual(await env.identities(), [`${PFX_BASE}:sess:session-aaa`])
+    assert.deepEqual(await env.identities(1), [`${PFX_BASE}:sess:session-aaa`])
   } finally { await env.stop() }
 })
 
@@ -88,7 +94,7 @@ test('session-salt ② 无会话头 → 身份键与现状逐位一致（pfx:<ha
   try {
     const res = await env.call({})
     assert.equal(res.status, 200)
-    assert.deepEqual(await env.identities(), [PFX_BASE])
+    assert.deepEqual(await env.identities(1), [PFX_BASE])
   } finally { await env.stop() }
 })
 
@@ -99,7 +105,7 @@ test('session-salt ③ 两个不同会话头 → 两个独立身份（DRR 按会
     const r2 = await env.call({ 'x-agentos-session': 'session-bbb' })
     assert.equal(r1.status, 200)
     assert.equal(r2.status, 200)
-    assert.deepEqual(await env.identities(), [
+    assert.deepEqual(await env.identities(2), [
       `${PFX_BASE}:sess:session-aaa`,
       `${PFX_BASE}:sess:session-bbb`,
     ])
@@ -111,7 +117,7 @@ test('session-salt ④ 兼容头 x-deepseek-harness-session-id + 强制 prefix �
   try {
     const res = await env.call({ 'x-deepseek-harness-session-id': 'session-ccc' })
     assert.equal(res.status, 200)
-    assert.deepEqual(await env.identities(), [`${PFX_BASE}:sess:session-ccc`])
+    assert.deepEqual(await env.identities(1), [`${PFX_BASE}:sess:session-ccc`])
   } finally { await env.stop() }
 })
 
@@ -120,7 +126,7 @@ test('session-salt ⑤ auto 档 + 仅兼容头 → 既有 hdr: 档行为不变�
   try {
     const res = await env.call({ 'x-deepseek-harness-session-id': 'session-ddd' })
     assert.equal(res.status, 200)
-    const ids = await env.identities()
+    const ids = await env.identities(1)
     assert.equal(ids.length, 1)
     assert.match(ids[0], /^hdr:[0-9a-f]{16}$/) // 每会话独立，不加盐（零变化）
   } finally { await env.stop() }

@@ -67,6 +67,7 @@ export type AimdTraceWhy =
   | 'init'
   | 'filler-init'
   | '429-concurrency'
+  | '429-concurrency-tolerated'
   | 'timeout'
   | 'timeout-tolerated'
   | 'latency-settlement'
@@ -174,8 +175,9 @@ export interface AttributionRecord {
   domain: RateDomain;
   reason: string;
   evidence: Attribution429['evidence'];
-  /** 并发域 = 减 sem；速率域 = 委托令牌桶（bucket 缺失时仍记决策本身）。 */
-  action: 'reduce-sem' | 'delegate-bucket';
+  /** 并发域 = 减 sem（filler 档容忍只记 'tolerated'，v0.20.1 A-D4）；速率域 = 委托
+   *  令牌桶（bucket 缺失时仍记决策本身）。 */
+  action: 'reduce-sem' | 'delegate-bucket' | 'tolerated';
   penalty?: RatePenalty;
   calibration?: RateWindowCalibration;
 }
@@ -202,11 +204,14 @@ export interface AimdOptions {
   shadow?: boolean;
   /**
    * AOSched-3（v0.15.0）策略档：
-   *   - 'guardian'（缺省）：v2 守门人语义逐位不变——timeout/延迟超标+积压增长乘减 sem；
+   *   - 'guardian'（缺省）：v2 守门人语义逐位不变——timeout/延迟超标+积压增长/并发域
+   *     429 乘减 sem；
    *   - 'filler'（AOSched-3）：填泵人语义——临界资源按无限对待，slot 恒填满 maxC；
-   *     timeout/延迟通道只记账容忍（不再乘减，2026-10-30 压测实证其引发 4→1 正反馈
-   *     塌缩，见 agentos-test-20261030-2126/DIAGNOSIS.md）；仅并发域 429 仍乘减，
-   *     但连击阈值缺省收紧为 4（快探测恢复，BBR 式）。初始 sem = maxC（立即填满）。
+   *     timeout/延迟/并发域 429 通道**全部只记账容忍**（不乘减。v0.20.1 A-D4 前
+   *     并发域 429 仍乘减——GLM 账号 429 风暴照样把钉满的 maxC 打塌回 minC，
+   *     2026-10-30 压测塌缩问题的残余面，2026-11-01 核验实证后闭合；速率域 429
+   *     照常委托令牌桶——RPM 是另一维资源，不属「并发临界资源」）。连击阈值
+   *     缺省收紧为 4（快探测恢复，BBR 式）。初始 sem = maxC（立即填满）。
    */
   policy?: 'guardian' | 'filler';
   /** 扩容注入钩子（notify_all 语义，实际唤醒是 scheduler 的事）；shadow 态不调用。 */
@@ -500,10 +505,19 @@ export class AimdController {
 
   // ---- 通道一（错误，立即生效）----
 
-  /** 并发域 429：sem = max(minC, floor(sem × β))，连击清零。 */
+  /** 并发域 429：sem = max(minC, floor(sem × β))，连击清零。
+   *  v0.20.1 A-D4：filler 档只记账容忍不乘减——「临界资源按无限对待」语义闭合
+   *  （此前 timeout/延迟通道容忍、429 通道仍乘减，GLM 账号 429 风暴照样把 filler
+   *  钉满的 maxC 打塌回 minC，v0.15.0 反塌缩目标被残余面绕过——2026-11-01 核验
+   *  A-D4 实证 4→1）。归因/计数留痕不变（可观测性不缩水）。 */
   onConcurrency429(): void {
     this.maybeSettle();
     this.counts.concurrency429++;
+    if (this.policyOpt === 'filler') {
+      this.streak = 0;
+      this.tracePush('429-concurrency-tolerated');
+      return;
+    }
     this.reduce('429-concurrency');
   }
 
@@ -534,7 +548,8 @@ export class AimdController {
 
   /**
    * 429 归因总入口（classify429 + 控制器集成 + 归因留痕）：
-   *   - 并发域 → 通道一乘减（不动令牌桶）；
+   *   - 并发域 → 通道一乘减（不动令牌桶）；filler 档只记账容忍（v0.20.1 A-D4，
+   *     action 记 'tolerated'，sem 不动）；
    *   - 速率域 → 不动 sem，产出罚与恢复校准并委托 bucket（缺 bucket 时只记
    *     决策与遥测，罚策略仍可从 attributions()/describe().rate 读取）。
    * 归因决策无论落哪个域都写入 attributions() 环形缓冲（必留日志）。
@@ -549,9 +564,10 @@ export class AimdController {
         domain: 'concurrency',
         reason: attribution.reason,
         evidence: attribution.evidence,
-        action: 'reduce-sem',
+        action: this.policyOpt === 'filler' ? 'tolerated' : 'reduce-sem',
       });
-      this.reduce('429-concurrency');
+      if (this.policyOpt !== 'filler') this.reduce('429-concurrency');
+      else { this.streak = 0; this.tracePush('429-concurrency-tolerated'); }
       return attribution;
     }
     this.counts.rate429++;

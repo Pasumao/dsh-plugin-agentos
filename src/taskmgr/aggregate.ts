@@ -4,7 +4,7 @@
  * 条款 ↔ 契约对照（DESIGN §10.1/§10.2/F5）：
  *   六源注入面    sessions / schedulerStats / consoleJobs / memStat / recentTokens
  *                 （types.ts TaskSources；壳层从 dsh ctx + 网关 stats 组装，本层零 dsh）。
- *   三档行生成    session 档 = sessions 种子逐行（F5 头档，中断按钮客户端按
+ *   分档行生成    session 档 = sessions 种子逐行（F5 头档，中断按钮客户端按
  *                 identityClass 决定渲染——wire 不吞按钮）；prefix / route 档 =
  *                 schedulerStats.identities 键生成（pfx:/route: 前缀键，status=
  *                 'running'，中断按钮隐藏而非点了报错）。
@@ -89,7 +89,7 @@ export async function aggregateSnapshot(
   // v0.16.0 additive：区间峰值 Σ（宿主秒桶环形近 ≤3s max，消 1Hz 点采样混叠）
   let queuesPeakTotal = 0;
   let pressurePeakTotal = 0;
-  // v0.16.0 additive：usage 两列 Σ（生成/摄入拆分——面板 tok/s 口径修正）与
+  // v0.16.0 additive：usage 两列 Σ（生成/输入拆分——面板 tok/s 口径修正）与
   // 生成速率 EMA 的 busy 加权平均（per-slot 值；busy=0 的 upstream 不加权）
   let outputTokensTotal: number | undefined;
   let inputTokensTotal: number | undefined;
@@ -124,7 +124,7 @@ export async function aggregateSnapshot(
     if (typeof u.estOutputTokSampledAt === 'number' && u.estOutputTokSampledAt > estSampledAt) {
       estSampledAt = u.estOutputTokSampledAt;
     }
-    // v0.13.0 additive：per-upstream 容量视图（客户端核心矩阵按 upstream 分组）
+    // v0.13.0 additive：per-upstream 容量视图（客户端通道矩阵按 upstream 分组）
     upstreamViews.push({ id, busy: u.busy, sem: u.sem?.current ?? 0, queues: q });
   }
   const identities = stats?.identities ?? null;
@@ -203,7 +203,7 @@ export async function aggregateSnapshot(
     });
   }
 
-  // ---- v0.14.2 在途归因（插件层，与 token 归因同构）：核心矩阵变绿的接线面 ----
+  // ---- v0.14.2 在途归因（插件层，与 token 归因同构）：通道矩阵变绿的接线面 ----
   // 根因三（identity 键 sess:/pfx: 不相交）使会话行 inFlight 恒 0 ⇒ 客户端
   // planCores 候选恒空 ⇒ 核心永不变绿（slotUsed 本身是对的）。规则：精确
   // sess: 身份的 inFlight 先占位，剩余 slot busy（Σbusy − 精确占位）按稳定序

@@ -146,9 +146,19 @@ export async function runDoctor({ fetchImpl = globalThis.fetch, base = DEFAULT_B
   }
 
   // ---- D2 /agentos/tasks Bearer 探活 ----
-  // taskmgr 鉴权态以 status 自报为准（subsystems.taskmgr.auth：配置显式
-  // adminToken 才启用；生成态网关 token 不回灌 taskmgr）——未启用时匿名 200
-  // 属设计允许（e-gates.md §D2），该项 SKIP 并注明而非 FAIL。
+  // taskmgr 鉴权态以 status 自报为准（subsystems.taskmgr.auth）。v0.20.1 C-1 起
+  // 生成态网关 token 回灌 taskmgr（三路由一律 Bearer），token 经
+  // subsystems.taskmgr.token 披露——探活无 --token/env 时优先回读 status。
+  const statusToken = statusOk && statusPayload !== null && typeof statusPayload === 'object'
+    ? /** @type {any} */ (statusPayload).subsystems?.taskmgr?.token
+    : undefined;
+  let probeToken = token;
+  let tokenSourceNote = '';
+  if (probeToken === '' && typeof statusToken === 'string' && statusToken !== '') {
+    probeToken = statusToken;
+    tokenSourceNote = '（token= status 回读·生成态）';
+  }
+  const probeAuthHeaders = probeToken !== '' ? { authorization: `Bearer ${probeToken}` } : {};
   const authRaw = statusOk && statusPayload !== null && typeof statusPayload === 'object'
     ? /** @type {any} */ (statusPayload).subsystems?.taskmgr?.auth
     : undefined;
@@ -156,15 +166,15 @@ export async function runDoctor({ fetchImpl = globalThis.fetch, base = DEFAULT_B
   const tasksPath = `${base}/agentos/tasks`;
   const anon = await fetchJson(fetchImpl, tasksPath, {});
   if (taskmgrAuth === false) {
-    rows.push(row('D2', '/agentos/tasks Bearer 探活', 'SKIP', 'taskmgr 鉴权未启用（配置未设 adminToken，匿名 200 属设计允许——e-gates.md §D2）；需鉴权判据时在挂载配置设 adminToken 后复跑'));
-  } else if (token === '') {
+    rows.push(row('D2', '/agentos/tasks Bearer 探活', 'SKIP', 'taskmgr 鉴权未启用（status 自报 auth:false——v0.20.1 起仅网关 degraded 态可见）；可复跑确认网关态'));
+  } else if (probeToken === '') {
     if (!anon.ok) rows.push(row('D2', '/agentos/tasks Bearer 探活', 'SKIP', `不可达：${anon.error}`));
-    else if (anon.status === 200) rows.push(row('D2', '/agentos/tasks 路由探活', 'SKIP', '网关未配置 adminToken → 鉴权未启用（匿名 200）。需鉴权判据时在网关配置 adminToken 后复跑'));
-    else rows.push(row('D2', '/agentos/tasks Bearer 探活', 'FAIL', `无 token 配置时预期 200（鉴权未启用），实际 HTTP ${anon.status}`));
+    else if (anon.status === 200) rows.push(row('D2', '/agentos/tasks 路由探活', 'SKIP', '无 token 来源（--token/env/status 均空）且匿名 200——网关 degraded 或旧版本挂载副本'));
+    else rows.push(row('D2', '/agentos/tasks Bearer 探活', 'FAIL', `无 token 来源时匿名预期 200（鉴权未启用形态），实际 HTTP ${anon.status}`));
   } else {
-    const authed = await fetchJson(fetchImpl, tasksPath, authHeaders);
+    const authed = await fetchJson(fetchImpl, tasksPath, probeAuthHeaders);
     if (anon.status === 401 && authed.ok && authed.status === 200) {
-      rows.push(row('D2', '/agentos/tasks Bearer 探活', 'PASS', '无 token 401 / 有 token 200，鉴权闸门生效'));
+      rows.push(row('D2', '/agentos/tasks Bearer 探活', 'PASS', `无 token 401 / 有 token 200，鉴权闸门生效${tokenSourceNote}`));
     } else {
       const parts = [];
       parts.push(anon.status === 401 ? '匿名 401 ✓' : `匿名预期 401 实际 ${anon.status}${anon.ok ? '' : `（${anon.error}）`}`);
