@@ -285,6 +285,7 @@ GitHub 用户 [Pasumao](https://github.com/Pasumao) 发布的 dsh 插件：
 - [dsh-plugin-table-zoom](https://github.com/Pasumao/dsh-plugin-table-zoom) — 表格浮窗：markdown 表格过长/过宽时弹出可拖拽、缩放、平移的浮窗完整查看，一键复制 Markdown。
 - [dsh-plugin-windows-guard](https://github.com/Pasumao/dsh-plugin-windows-guard) — Windows 防坑：编码/路径/进程防坑 skill + 乱码检测、危险命令拦截、编码诊断修复工具。
 - [dsh-plugin-context-trim](https://github.com/Pasumao/dsh-plugin-context-trim) — 会话注入门控：按会话取消/恢复插件贡献的 skill、tool、系统提示词段落，零依赖零配置。
+- [dsh-plugin-future-session](https://github.com/Pasumao/dsh-plugin-future-session) — 现实/未来会话：工具调用 fork 未来会话代执行，只回蒸馏结论（或原文并入），客户端实时同步转录。
 
 ## AI 生成声明
 
