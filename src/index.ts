@@ -561,7 +561,7 @@ export function apply(ctx: HostContext, config: unknown): void {
   const started: Promise<StartedGateway | null> = startGateway(cfg)
     .then((g) => {
       gw = g
-      stderr(`gateway ${g.mode} on port ${g.port} (mode=${cfg.gateway.mode}, plugin=${name} v${VERSION})`)
+      stderr(`gateway ${g.mode} on port ${g.port} (plugin=${name} v${VERSION})`)
       return g
     })
     .catch((e: unknown) => {
@@ -1242,7 +1242,6 @@ export function apply(ctx: HostContext, config: unknown): void {
   // ============ 9) AGENTS 纪律段（§30-P3：enforce 才注入；v0.12.0 可运行时开关） ============
   try {
     const section = buildDisciplineSection({
-      mode: cfg.gateway.mode,
       upstreamNames: Object.keys(cfg.upstreams),
     })
     // v0.12.0 纪律段运行时开关：保存服务引用与注销器——面板 module-off 即摘段、
@@ -1255,7 +1254,7 @@ export function apply(ctx: HostContext, config: unknown): void {
       if (section === null) return { ok: false, note: 'section-unavailable' }
       const off = systemPromptSvc.section(section)
       disciplineOff = typeof off === 'function' ? (off as () => void) : null
-      stderr(`discipline section injected (mode=${cfg.gateway.mode})`)
+      stderr('discipline section injected')
       return disciplineOff === null ? { ok: true, note: 'disposer-unavailable (removal needs restart)' } : { ok: true }
     }
     const unmountDiscipline = (): { ok: boolean; note?: string } => {
@@ -1457,7 +1456,6 @@ export function apply(ctx: HostContext, config: unknown): void {
           concurrency: cfg.gateway.concurrency,
           minConcurrency: cfg.gateway.minConcurrency,
           maxConcurrency: cfg.gateway.maxConcurrency,
-          mode: cfg.gateway.mode,
           port: cfg.port,
           upstreams: Object.keys(cfg.upstreams).length,
           // v0.19.0 面板「上游」页栏读面：单 upstream 明细（§14.2 脱敏——只回
@@ -1522,7 +1520,7 @@ export function apply(ctx: HostContext, config: unknown): void {
             refreshPaused: !modEnabled('taskmgr'),
           },
           sentinel: { mounted: sentinel !== null, active: sentinel?.activeItems() ?? [], alerts: sentinelAlerts.length },
-          discipline: cfg.gateway.mode,
+          discipline: modEnabled('discipline') ? 'active' : 'off',
           // P3-6（披露面）：mountOnService 一次性挂载取舍的实况（服务重建后不重挂
           // 是注释明示的有意取舍，现网 dsh 不重建这些服务）——三急挂面当前挂载态
           // 在此如实披露，服务重建后「功能消失」可从 status 直接判读而非靠猜。

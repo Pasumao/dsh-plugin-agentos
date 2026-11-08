@@ -59,9 +59,7 @@ export interface GatewayConfig {
   /** §5.5 AIMD 三通道参数（latencyTargetMs null = 延迟通道停用；350 = M9 定版） */
   aimd: { successStreak: number; latencyTargetMs: number | null; settlementMs: number };
   gateway: {
-    /** shadow = sem/queue 全部无穷大，纯代理 + 全遥测（A2） */
-    mode: 'shadow' | 'enforce';
-    /** 并发信号量（每 upstream，enforce 态生效） */
+    /** 并发信号量（每 upstream） */
     concurrency: number;
     /** 自适应 deadline 基项 ms（§5.2：到达→放行的排队等待估计基项；§19 重入不重置）。
      *  高-2 批定版：本键只承载估计基项，不再承载网关侧先杀 race（准入超时裁决
@@ -121,15 +119,6 @@ export interface GatewayConfig {
   cacheTelemetry: { bucketMs: number; bucketCount: number; dropRatio: number; minSamples: number };
   /** §29.4-14 请求指纹去重窗口（首版仅非流式；只合并在途不缓存结果） */
   dedup: { enabled: boolean; windowMs: number };
-  /** §29.4-13 容量探测（默认 off——boot 期外部副作用交运维显式开启） */
-  capacityProbe: {
-    enabled: boolean;
-    requests: number;
-    timeoutMs: number;
-    intervalMs: number;
-    model?: string;
-    chatPath?: string;
-  };
   adminToken?: string;
   logDir?: string;
   /** §14.1 console：托管池参数（P4；映射为 ConsoleHostOptions，F11/F12 同源）。 */
@@ -482,7 +471,6 @@ export declare function identityOf(headers: Record<string, string | string[] | u
 /** 三队列 + DRR + starve/aging + 自适应 deadline + watchdog（§5.2，实现见 scheduler.ts） */
 export declare class LlmScheduler {
   constructor(upstreams: string[], concurrency: number, opts: {
-    mode: 'shadow' | 'enforce';
     admissionTimeoutMs: number;
     /** T1 准入硬顶（从到达起算；§5.2。高-2 批由 deadlineMs 拆分更名） */
     queueHardCapMs: number;

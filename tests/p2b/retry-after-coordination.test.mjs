@@ -214,18 +214,4 @@ test('rt3-e park 排队消化成功路径：429 ×2 吸收 → 第 3 次 429 par
   } finally { await env.stop(); await env.cleanup() }
 })
 
-test('rt3-f shadow 态永不 park（A2 纯代理）：预算耗尽直接透传，两态行为与 v0.9.0 前一致', async () => {
-  const env = await startEnv({ mockOpts: { retryAfter: '1' }, gateway: { mode: 'shadow' } })
-  try {
-    const r = await env.call()
-    assert.equal(r.status, 429, 'shadow 预算耗尽 → 透传（不 park 循环）')
-    assert.ok(r.headers.get('retry-after'), 'Retry-After 在场')
-    assert.equal(env.mock.seen.length, 3, '恰 3 次触达后透传（无 park 重入轮）')
-    const ms = countersOf(await env.stats())
-    assert.deepEqual(
-      { a: ms.absorbed429, p: ms.parked429, t: ms.passthrough429 },
-      { a: 2, p: 0, t: 1 },
-      'shadow：absorb ×2 → passthrough ×1，parked 恒 0',
-    )
-  } finally { await env.stop(); await env.cleanup() }
-})
+

@@ -23,7 +23,6 @@
  *   19  report429 速率域：sem 不动 + 委托桶    §5.5「RPM 型 429 不动 sem」+ F13
  *   20  速率域无头校准：默认窗 / 观察间隔      F13「无头按观察到的 429 间隔估计」
  *   21  rateAimdPolicy 纯函数             F13 罚 { factor, floor } + 三种校准源
- *   22  shadow 态只遥测不 apply             §5.5 shadow（A2/E15）
  *   23  轨迹环形缓冲容量 ≥100              §5.5「容量轨迹全程留痕」
  *   24  applyLimits 热更（§14.3）          夹逼 + 上调 notify + L_target 热改
  *   25  describe() 快照形状               stats 消费面 sanity
@@ -88,7 +87,6 @@ test('默认参数对齐 §5.5/§14：minC=1 maxC=8 初始4 L_target=350 settlem
   assert.equal(d.latencyTargetMs, 350);
   assert.equal(d.settlementMs, 5000);
   assert.equal(d.streakNeed, 20);
-  assert.equal(d.shadow, false);
   assert.equal(d.beta, 0.5);
   assert.equal(ctrl.trace().length, 1);
   assert.equal(ctrl.trace()[0].why, 'init');
@@ -440,18 +438,7 @@ test('rateAimdPolicy 纯函数：罚默认与自定义、三种校准源、观�
   assert.equal(custom.penalty.reason, 'rate-domain-429-symmetric-aimd');
 });
 
-// ---------- shadow 态与轨迹 ----------
-
-test('shadow 态：只遥测不 apply——假想轨迹照常演化，onApply 永不调用', () => {
-  const { ctrl, applies } = harness({ shadow: true, successStreak: 1, latencyTargetMs: null });
-  ctrl.recordSuccess();
-  assert.equal(ctrl.view().current, 5); // 假想扩容照记（E15 影子期观察用）
-  assert.equal(applies.length, 0); // 不 notify
-  ctrl.onConcurrency429();
-  assert.equal(ctrl.view().current, 2); // 假想乘减照记
-  assert.equal(applies.length, 0);
-  assert.equal(ctrl.describe().shadow, true);
-});
+// ---------- 轨迹 ----------
 
 test('轨迹环形缓冲：容量 256 ≥ 100，滚出最老（§5.5 容量轨迹全程留痕）', () => {
   assert.ok(AIMD_TRACE_CAP >= 100);

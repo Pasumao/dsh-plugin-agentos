@@ -104,14 +104,6 @@ function identityModeOf(k: string): 'ext' | 'hdr' | 'pfx' | 'rt' {
   return k.startsWith('ext:') ? 'ext' : k.startsWith('hdr:') ? 'hdr' : k.startsWith('pfx:') ? 'pfx' : 'rt'
 }
 
-/** 中位数（PROBE 审计行用；空数组 null）。 */
-function medianOf(xs: number[]): number | null {
-  if (xs.length === 0) return null
-  const s = [...xs].sort((a, b) => a - b)
-  const mid = Math.floor(s.length / 2)
-  return s.length % 2 === 1 ? (s[mid] ?? 0) : Math.round(((s[mid - 1] ?? 0) + (s[mid] ?? 0)) / 2)
-}
-
 /** 单例探活：识别「应答方是否本方案网关」（§5.9）。 */
 async function probeExisting(port: number): Promise<{ kind: 'ours' | 'foreign'; version?: string } | null> {
   try {
@@ -363,10 +355,7 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
   const keysMod = await import('../upstream/keys.js')
   const ledgerMod = await import('./identity-ledger.js')
   const cacheMod = await import('./cache-telemetry.js')
-  const shadowMod = await import('./shadow-telemetry.js')
-  const shadowReportMod = await import('./shadow-report.js')
   const dedupMod = await import('./dedup.js')
-  const probeMod = await import('./capacity-probe.js')
 
   // §14 per-upstream RPM 覆盖：仅在 upstream 显式给出 rpm/rpmBurst 时逐池解析
   //（未列出的 upstream 回退全局 rpm/rpmBurst，§14）
@@ -402,7 +391,6 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
   // 在途请求不受影响跑完为止；与 drain 的区别 = 不停机不关端口，面板随时可再开）。
   let disabled = false
   const scheduler = new schedulerMod.LlmScheduler(Object.keys(cfg.upstreams), cfg.gateway.concurrency, {
-    mode: cfg.gateway.mode,
     admissionTimeoutMs: cfg.gateway.admissionTimeoutMs,
     queueHardCapMs: cfg.gateway.queueHardCapMs,
     rpm: cfg.rpm,
@@ -463,7 +451,6 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
   audit.write({
     event: 'CONFIG',
     gateway: {
-      mode: cfg.gateway.mode,
       concurrency: cfg.gateway.concurrency,
       minConcurrency: cfg.gateway.minConcurrency,
       maxConcurrency: cfg.gateway.maxConcurrency,
@@ -501,18 +488,6 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
   // ---- 遥测接线（telemetry-notes §2.3 拓扑 + §6.2 直连）----
   identityLedger.attach(scheduler.events)
   cacheTelemetry.attach(scheduler.events)
-  // A2 影子遥测：仅 shadow 态挂载（enforce 恒 null 零开销，§9.2）；loop tax 引用
-  // SelfHealth 的 P95（§29.3-C9 直通，不重造采样）。
-  const shadowTelemetry = cfg.gateway.mode === 'shadow'
-    ? new shadowMod.ShadowTelemetry({ shadow: true, loopLagSource: () => health.snapshot().p95 })
-    : null
-  shadowTelemetry?.attach(scheduler.events)
-  // E15 影子期工具链（§27-E15）：shadow 态周期落盘剖面快照 + 判据结果到
-  // logDir/shadow-profile.json（temp+rename 原子写；失败 fail-open 只 stderr 告警；
-  // logDir 缺省 = no-op。enforce 态恒不挂——shadowTelemetry 为 null 即不构造）。
-  const shadowDumper = shadowTelemetry
-    ? shadowReportMod.startShadowProfileDumping({ telemetry: shadowTelemetry, logDir: cfg.logDir })
-    : null
   // §6.2：审计直连挪到构造期——消除「首个管理面请求前无审计行」窗口。
   audit.followEvents(scheduler.events)
   // §29.4-14 去重窗口（非流式在途合并）；dedup 事件经 scheduler.events 出（指纹合并遥测）。
@@ -520,8 +495,6 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
     ? new dedupMod.DedupWindow({ windowMs: cfg.dedup.windowMs, events: scheduler.events })
     : null
   let dedupMerged = 0
-  /** §29.4-13 容量探测结果（/scheduler/stats 顶层 probes 视图）。 */
-  const probeResults = new Map<string, import('./capacity-probe.js').ProbeResult>()
 
   // ---- §29.4-15 多 key 故障轮转（KeyPool）+ 有效并发 ≤ 可用 key 数（sem 上限，仅多 key）----
   // key 值经 keyEntriesOf 在网关启动时一次性解析（env 变化需重启；§14.2 语义）。
@@ -551,9 +524,9 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
     })
     keyPools.set(alias, kp)
     // §29.4-15（v0.15.1 修正）：sem 封顶只适用多 key 档。单 key 的 activeCount() 恒 1，
-    // 旧无条件写法把 enforce 网关有效并发钳到 1（详见上方块注）；单 key 不封顶，
+    // 旧无条件写法把网关有效并发钳到 1（详见上方块注）；单 key 不封顶，
     // 放行闸门回落 unit.semLimit()（concurrency/AIMD）。
-    if (keys.length > 1 && cfg.gateway.mode === 'enforce') scheduler.setSemCap(alias, () => kp.activeCount())
+    if (keys.length > 1) scheduler.setSemCap(alias, () => kp.activeCount())
   }
   /** /scheduler/stats 的 keys 视图（§29.4-15）：仅多 key upstream 暴露（不含 value）。 */
   const keysView = (): Record<string, import('../upstream/keys.js').KeySnapshot[]> => {
@@ -697,8 +670,6 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
     closed = true
     clearInterval(healthTimer)
     try { health.dispose() } catch { /* autoStart=false 时无内部定时器，防御性 */ }
-    try { shadowTelemetry?.dispose() } catch { /* 忽略 */ }
-    try { shadowDumper?.stop() } catch { /* 忽略 */ }
     await drain()
     await audit.dispose().catch(() => { /* 尽力而为 */ })
     await poolMgr.dispose().catch(() => { /* 绑定表 flush 尽力而为 */ })
@@ -733,7 +704,6 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
         ok: true,
         plugin: PLUGIN_ID,
         version: VERSION,
-        mode: cfg.gateway.mode,
         enabled: !disabled, // v0.12.0 管理员开关视图（additive 字段）
         scheduler: scheduler.statsSnapshot(),
         self: health.snapshot(),
@@ -759,7 +729,6 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
         cache: snap.cache,
         // §5.2（v0.11 中批⑦）：排队耗时分位段顶层直读（与 snap.scheduler 内同源）
         queue: snap.queue,
-        probes: Object.fromEntries(probeResults),
         // AG-26：交付对账段（网关侧补账实例的本进程视图；break 事实经此可查，
         // 壳层主实例的跨进程账仍在 /agentos/status 的 ledger 段）。取数 fail-open。
         deliveryLedger: (() => {
@@ -1572,7 +1541,7 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
 
   const address = server.address()
   const actualPort = typeof address === 'object' && address !== null ? address.port : cfg.port
-  audit.write({ event: 'listening', port: actualPort, mode: cfg.gateway.mode })
+  audit.write({ event: 'listening', port: actualPort })
 
   // ---- admin token 自曝 + 落盘（v0.20.1 D2b：已确认 primary 才执行）----
   // AG-13：① POSIX mode 0600 在 Windows 被 libuv 忽略（文件保护实际依赖目录
@@ -1586,35 +1555,6 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
         await writeFile(join(cfg.logDir, 'gateway-token.txt'), adminToken + '\n', { encoding: 'utf8', mode: 0o600 })
       } catch { /* 运行目录不可写时仅 stderr */ }
     }
-  }
-
-  // ---- §29.4-13 容量探测（默认 off；boot 期外部副作用交运维显式开启）----
-  // fire-and-forget：绝不阻塞就绪、绝不 throw（探测失败回退经验初值，§29.4-13）。
-  // 本批只落 probes 视图 + PROBE 审计行，不回写 AIMD 初始 sem（应用策略随 E15 校准）。
-  if (cfg.capacityProbe.enabled) {
-    void (async () => {
-      for (const [alias, u] of Object.entries(cfg.upstreams)) {
-        const key = apiKeyOf(u) ?? ''
-        const result = await probeMod.probeCapacity({
-          baseUrl: u.baseUrl,
-          requests: cfg.capacityProbe.requests,
-          timeoutMs: cfg.capacityProbe.timeoutMs,
-          intervalMs: cfg.capacityProbe.intervalMs,
-          ...(key !== '' ? { apiKey: key } : {}),
-          ...(cfg.capacityProbe.model !== undefined ? { model: cfg.capacityProbe.model } : {}),
-          ...(cfg.capacityProbe.chatPath !== undefined ? { chatPath: cfg.capacityProbe.chatPath } : {}),
-        })
-        probeResults.set(alias, result)
-        audit.write({
-          event: 'PROBE', upstream: alias, ok: result.ok,
-          rttP50Ms: medianOf(result.rttMs),
-          ttftP50Ms: result.ttftMs !== null ? medianOf(result.ttftMs) : null,
-          suggestedSem: result.suggestedSem,
-          error: result.error ?? null,
-        })
-        if (cfg.capacityProbe.intervalMs > 0) await sleep(cfg.capacityProbe.intervalMs)
-      }
-    })().catch(() => { /* 探测绝不反噬启动 */ })
   }
 
   return {

@@ -203,14 +203,8 @@ test('C7 自定义 debounceN=1 与 now 注入（告警时间戳可控）', async
 
 // ================= §30-P3 纪律段 =================
 
-test('§30-P3 shadow 恒返回 null（默认与带 upstreamNames 双口径——影子期零干扰）', () => {
-  assert.equal(buildDisciplineSection({ mode: 'shadow' }), null);
-  assert.equal(buildDisciplineSection({ mode: 'shadow', upstreamNames: ['deepseek', 'glm'] }), null);
-  assert.equal(buildDisciplineSection({ mode: 'shadow', name: 'x', order: 1 }), null);
-});
-
 test('§30-P3 enforce 非空段落：缺省 name/order、≤12 行、三主题关键句齐备', () => {
-  const section = buildDisciplineSection({ mode: 'enforce' });
+  const section = buildDisciplineSection({ });
   assert.ok(section);
   assert.equal(section.name, 'agentos-discipline');
   assert.equal(section.order, 900);
@@ -232,16 +226,16 @@ test('§30-P3 enforce 非空段落：缺省 name/order、≤12 行、三主题�
 });
 
 test('§30-P3 upstreamNames 点名各池（①句内顿号连接）；空/脏清单不点名', () => {
-  const named = buildDisciplineSection({ mode: 'enforce', upstreamNames: ['deepseek', 'glm-4池'] });
+  const named = buildDisciplineSection({ upstreamNames: ['deepseek', 'glm-4池'] });
   assert.match(named.text, /上游池：deepseek、glm-4池/);
-  const unnamed = buildDisciplineSection({ mode: 'enforce' });
+  const unnamed = buildDisciplineSection({ });
   assert.doesNotMatch(unnamed.text, /上游池/);
-  const dirty = buildDisciplineSection({ mode: 'enforce', upstreamNames: ['', '  ', 42] });
+  const dirty = buildDisciplineSection({ upstreamNames: ['', '  ', 42] });
   assert.doesNotMatch(dirty.text, /上游池/); // 全脏 → 与缺省同形
 });
 
 test('§30-P3 自定义 name/order 透传（context-trim 定位与排序用）', () => {
-  const section = buildDisciplineSection({ mode: 'enforce', name: 'agentos-discipline-test', order: 42 });
+  const section = buildDisciplineSection({ name: 'agentos-discipline-test', order: 42 });
   assert.equal(section.name, 'agentos-discipline-test');
   assert.equal(section.order, 42);
 });

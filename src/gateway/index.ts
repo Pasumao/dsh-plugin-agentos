@@ -56,7 +56,8 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
 
   const cfg = normalizeConfig(overrides)
   const gw = await startGateway(cfg)
-  process.stderr.write(`[agentos] gateway ${gw.mode} on port ${gw.port} (mode=${cfg.gateway.mode}, plugin=${PLUGIN_ID} v${VERSION}, pid=${process.pid})\n`)
+  process.stderr.write(`[agentos] gateway ${gw.mode} on port ${gw.port} (plugin=${PLUGIN_ID} v${VERSION}, pid=${process.pid})
+`)
 
   let shuttingDown = false
   const shutdown = async (): Promise<void> => {

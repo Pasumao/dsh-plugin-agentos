@@ -3,7 +3,7 @@
  *
  * 设计条款：DESIGN.md §5.2（信号量+三队列+DRR+starve/aging+自适应deadline+
  * T1 硬顶 watchdog）、§5.3（identityOf 四档+会话盐）、§5.5（AIMD 简版/429 吸收）、
- * §5.12（指纹回声窗口：只提级、不豁免尝试计数）、§12.4（fail-open）、A2（shadow 档）。
+ * §5.12（指纹回声窗口：只提级、不豁免尝试计数）、§12.4（fail-open）。
  * 行为参照：plugins/dsh-plugin-agentos/lib/gateway/scheduler.js（逐语义对照）。
  *
  * P1 参数决策（设计说明.md P1 参数决策表，原样保留）：
@@ -43,7 +43,7 @@
  *     max(上游头, 熔断开闸剩余冷却 circuitRemainingMs)）。
  *   三态都跑 aimd.report429（429 就是 429——处置与归因正交，§5.5）；absorbed429
  *   计数只在 absorb、parked429 只在 park、passthrough429 只在 passthrough，三态
- *   计数快照进 statsSnapshot().upstreams.<id>.stats。shadow 态（A2 纯代理）永不
+ *   计数快照进 statsSnapshot().upstreams.<id>.stats。
  *   park：队列无界、park 的「排队消化」前提不成立，预算耗尽直接透传（两态行为
  *   与 v0.9.0 前逐位一致）——按公式影子队水位恒 ≈0 反而会恒判 park，故此档为
  *   显式拍板而非公式推论（docs/rt3-notes.md §2）。
@@ -223,9 +223,8 @@ interface QItem {
  */
 export class Unit {
   readonly id: string;
-  /** shadow 态 sem=∞（纯代理 + 全遥测，A2）；enforce 态有效并发以 aimd.sem 为准。 */
+  /** 有效并发以 aimd.sem 为准（v0.21.0 起无 shadow 档）。 */
   sem: { current: number };
-  readonly shadow: boolean;
   readonly minC: number;
   readonly maxC: number;
   busy = 0;
@@ -234,7 +233,7 @@ export class Unit {
   readonly circuit: CircuitBreaker;
   /** §5.6 令牌桶（rpm 未配置 = null 停用）。 */
   readonly bucket: TokenBucket | null;
-  /** §5.5 AIMD 三通道控制器（enforce 态经 onApply 驱动有效并发；shadow 只遥测）。 */
+  /** §5.5 AIMD 三通道控制器（经 onApply 驱动有效并发）。 */
   readonly aimd: AimdController;
   /** 调度策略档（v0.18.0 起留档：Unit.setConcurrency 的 filler 钉核分支判定用）。 */
   readonly policy: 'guardian' | 'filler';
@@ -290,7 +289,6 @@ export class Unit {
 
   constructor(
     id: string,
-    mode: 'shadow' | 'enforce',
     concurrency: number,
     minC: number,
     maxC: number,
@@ -303,8 +301,7 @@ export class Unit {
     hooks: { onBucketAvailable: (unit: Unit) => void; now: () => number },
   ) {
     this.id = id;
-    this.shadow = mode === 'shadow';
-    this.sem = { current: this.shadow ? Infinity : concurrency };
+    this.sem = { current: concurrency };
     this.nowFn = hooks.now;
     this.minC = minC;
     this.maxC = maxC;
@@ -335,9 +332,7 @@ export class Unit {
       latencyTargetMs: p2.aimd.latencyTargetMs,
       settlementMs: p2.aimd.settlementMs,
       policy: p2.aimd.policy,
-      shadow: this.shadow,
       onApply: (sem, why) => {
-        if (this.shadow) return; // 防御：shadow 只遥测（控制器侧已不调，双保险）
         this.sem.current = sem;
         this.aimdTrack.push({ t: this.nowFn(), sem, why });
       },
@@ -345,7 +340,7 @@ export class Unit {
     // AOSched-3（v0.15.0）：filler 档控制器初始即 maxC——构造后同步进 unit.sem，
     // 消除「stats sem 与 aimd.current 口径分裂」（2026-10-30 诊断：面板核数与
     // 有效闸门不一致掩盖塌缩）。guardian 档 initialC=concurrency，同步为幂等。
-    if (!this.shadow) this.sem.current = this.aimd.sem;
+    this.sem.current = this.aimd.sem;
     this.rateControl = this.bucket
       ? {
           applyPenalty: (penalty: RatePenalty) => {
@@ -361,9 +356,9 @@ export class Unit {
     this.aimdTrack.push({ t: this.nowFn(), sem: this.sem.current, why: 'init' });
   }
 
-  /** enforce 态有效并发 = aimd.sem（惰性结算）；shadow = ∞。 */
+  /** 有效并发 = aimd.sem（惰性结算）。 */
   semLimit(): number {
-    return this.shadow ? Infinity : this.aimd.sem;
+    return this.aimd.sem;
   }
 
   /**
@@ -521,7 +516,6 @@ export class Unit {
 }
 
 export interface SchedulerOptions {
-  mode: 'shadow' | 'enforce';
   admissionTimeoutMs: number;
   /**
    * T1 准入硬顶 ms（从到达起算；§5.2）。高-2 批由 deadlineMs 拆分更名
@@ -604,8 +598,7 @@ export class LlmScheduler {
   private readonly circuitPrev = new Map<string, string>();
   /**
    * 每 upstream 外部 sem 上限（§29.4-15 多 key：有效并发 ≤ 可用 key 数）。
-   * provider 返回 null/非有限数 = 该 upstream 无上限；仅 enforce 态由调用方
-   * 设置（shadow 态纯代理，不设 cap——semLimit 本就 ∞，避免误封顶）。
+   * provider 返回 null/非有限数 = 该 upstream 无上限；由调用方设置。
    */
   private readonly semCaps = new Map<string, () => number | null>();
   /**
@@ -715,7 +708,7 @@ export class LlmScheduler {
       const c0 = opts.perUpstreamConcurrency?.[id] ?? concurrency;
       const maxC = Math.max(opts.maxConcurrency ?? Math.max(2, c0 * 2), c0);
       const uP2 = ov ? { ...p2, rpm: ov.rpm, rpmBurst: ov.rpmBurst } : p2;
-      this.units.set(id, new Unit(id, opts.mode, c0, minC, maxC, uP2, hooks));
+      this.units.set(id, new Unit(id, c0, minC, maxC, uP2, hooks));
     }
     this.tickTimer = setInterval(() => this.onTick(), 250);
     this.tickTimer.unref?.();
@@ -957,10 +950,6 @@ export class LlmScheduler {
    *        不带响应头——与透传既有形态一致）。
    *   ③ 计数：absorbed429 只在 absorb、parked429 只在 park、passthrough429 只在
    *      passthrough（后者此前为死字段，快照化激活）；三态计数进 statsSnapshot。
-   *   ④ shadow（A2 纯代理）永不 park：队列无界、park 的「排队消化」前提不成立，
-   *      预算耗尽直接透传——两态行为与 v0.9.0 前逐位一致。（按公式影子队水位恒
-   *      ≈0 反而会恒判 park，故此档是显式拍板而非公式推论，rt3-notes §2。）
-   *
    * 未注册 upstream：静默忽略（沿用旧契约），决策回 absorb（调用方网关侧另有
    * 预算守卫兜底，见 gateway 429 分支）。
    */
@@ -985,7 +974,7 @@ export class LlmScheduler {
     // 预算耗尽：水位判定（口径 = (queueLen+1)/queueMax，把本请求重入队算进去——
     // 队首保留语义下它通常回队首；queueMax 与 BACKPRESSURE 同一个 this.queueMax）。
     const waterLevel = (unit.queueLen() + 1) / this.queueMax;
-    if (!unit.shadow && waterLevel < this.queueFullRatio) {
+    if (waterLevel < this.queueFullRatio) {
       const parkMs = Math.min(Math.max(retryAfterMs ?? this.parkFloorMs, this.parkFloorMs), this.parkCeilMs);
       unit.parked429++;
       return { action: 'park', parkMs, surfacedRetryAfterMs: parkMs, domain: attribution.domain };
@@ -1034,7 +1023,7 @@ export class LlmScheduler {
    * 门到期的唤醒由 onTick 兜底（250ms 拍内检测「门已到期但无人驱动 pump」的
    * 静默队列——无 release/acquire/补币事件时不至于悬挂到下一个外部事件）。
    *
-   * §18 reserveSlotForHigh（§30-P2 恢复，缺省 false，shadow 不生效）：严格优先级
+   * §18 reserveSlotForHigh（§30-P2 恢复，缺省 false）：严格优先级
    * 下「high 在等」时 normal/batch 本就选不上，唯一能越过 high 的非 high 候选是
    * starveN 强推的 batch——只剩最后一档空位（busy ≥ sem−1）且 high 队列非空时
    * 拦下它：退回队首、改放 high 队首（ignoreStarve 防同一 batch 被反复选中）。
@@ -1051,23 +1040,21 @@ export class LlmScheduler {
       const starveArmed = unit.dispatchesSinceBatch >= this.starveN && unit.queues.batch.size > 0;
       let item = this.pickNext(unit);
       if (!item) return;
-      if (this.reserveHigh && !unit.shadow && starveArmed && item.prio === 'batch'
+      if (this.reserveHigh && starveArmed && item.prio === 'batch'
         && unit.busy >= this.effectiveSemLimit(unit) - 1
         && unit.queues.high.size > 0) {
         unit.pushItem(item, true); // batch 退回队首（保留全部预算），强推顺延到下一 pump
         item = this.pickNext(unit, { ignoreStarve: true }); // 改放 high 队首（high.size>0 必非 null）
         if (!item) return; // 防御兜底：无 high 可放 → 等下一次 pump（batch 已在队首）
       }
-      if (!unit.shadow) {
-        if (!unit.circuit.tryAcquireProbe()) {
-          unit.pushItem(item, true);
-          return;
-        }
-        if (unit.bucket !== null && !unit.bucket.tryTake()) {
-          unit.circuit.releaseAcquire();
-          unit.pushItem(item, true);
-          return;
-        }
+      if (!unit.circuit.tryAcquireProbe()) {
+        unit.pushItem(item, true);
+        return;
+      }
+      if (unit.bucket !== null && !unit.bucket.tryTake()) {
+        unit.circuit.releaseAcquire();
+        unit.pushItem(item, true);
+        return;
       }
       unit.removeItem(item);
       unit.busy++;
@@ -1398,8 +1385,6 @@ export class LlmScheduler {
 
   /**
    * schema 对齐 JS 版 statsSnapshot()：upstreams.<id>.busy/sem/queues/stats.admitted。
-   * shadow 态 sem = Infinity（A2）。注意：Infinity JSON 序列化为 null——
-   * routes 层如需字符串形态可仿 JS 版改写为 'unbounded(shadow)'（本层保持 number 契约）。
    */
   statsSnapshot(): SchedulerStats {
     const upstreams: SchedulerStats['upstreams'] = {};
@@ -1413,7 +1398,6 @@ export class LlmScheduler {
         // v0.20.1 A-D6：sem 显示随 semCap 钳制（§29.4-15「unit.sem=max(active keys)」
         // 显示口径对齐）——调度闸门本就用 effectiveSemLimit（min(aimd, cap)），显示
         // 同源钳制后「禁 1 key 剩 1」的部署面板不再显示未封顶的 AIMD current。
-        // shadow 态无 cap（接线仅 enforce），Infinity 语义不变。
         sem: this.effectiveSemLimit(u) < u.sem.current ? this.effectiveSemLimit(u) : u.sem.current,
         queues: {
           high: totalOf(u.queues.high),

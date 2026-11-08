@@ -12,7 +12,7 @@
  *   8  fixed 态：非队首不豁免（同 subqueue 第二件直接杀）      §5.2 豁免条件
  *   9  Unit.computeDeadline：空队 est=0                       §5.2 自适应 deadline
  *   10 Unit.computeDeadline：(ahead/sem)×E 折算               §5.2
- *   11 Unit.meanServiceMs 冷启动 30s / 窗口均值；shadow est=0  §5.5 采样口径 / A2
+ *   11 Unit.meanServiceMs 冷启动 30s / 窗口均值                     §5.5 采样口径
  *   12 computeDeadline 不做 T1 封顶（T1=deadlineMs 在 watchdog）§5.2 准入硬顶注
  *   13 waiveExtensionMs 纯函数：waves 折算/在途剩余项/1000 下限 §5.2+p2b §4（legacy _waiveExtensionMs）
  *   14 adaptive 精细豁免：E 注入后 (waves−1)E+(E−elapsed)、恰一次  §5.2+p2b §4
@@ -27,7 +27,6 @@
  *   23 reserveSlotForHigh：high 队列空不扣留（batch 强推直达）                 §18 字面语义
  *   24 reserveSlotForHigh：空位充足（busy<sem−1）不拦截                        §18（只扣最后一档）
  *   25 reserveSlotForHigh 缺省 false：batch 强推直达（行为不变）               §18 显式配置项
- *   26 reserveSlotForHigh：shadow 态不生效                                     §18/A2
  *   27 identityDispatchSnapshot：键 `prio|mode|identityKey` + queued/dispatched  §30-P2/E5
  *   28 identityDispatchSnapshot：1024 键上限（1100 键 → 1024+truncated 76）    §30-P2
  *   29 identityDispatchSnapshot：B 档 pfx 类粒度聚合                           §5.3/§30-P2
@@ -41,7 +40,7 @@
  *   33 notBefore 门：pump 跳过门内件、其它身份不被队首悬挂、门开按原序恢复      §19/§5.2
  *   34 notBefore 门：parked 不吃 starve 强推、计数不被门内件扰动                §19/§5.2
  *   35 notBefore 门：deadline/T1 照常兜底（门内件到点照杀 ADMISSION_TIMEOUT）   §19/§5.2
- *   36 absorb429 三态判定：预算/水位/shadow 直通/park clamp/surfaced 熔断窗     §19/p2b §3
+ *   36 absorb429 三态判定：预算/水位/park clamp/surfaced 熔断窗     §19/p2b §3
  *
  * 跑法：npm run build && node --test tests/sched/（或 npm run test:node 全量）。
  * 时钟全注入（opts.now）、队列全内存、零网络零真进程；250ms 真实 interval 与手动
@@ -69,7 +68,6 @@ const QUIET_AIMD = { successStreak: 1_000_000, latencyTargetMs: null, settlement
 
 function makeSched(ck, opts = {}) {
   return new LlmScheduler(opts.upstreams ?? ['u1'], opts.concurrency ?? 1, {
-    mode: opts.mode ?? 'enforce',
     admissionTimeoutMs: opts.admissionTimeoutMs ?? 10_000,
     queueHardCapMs: opts.queueHardCapMs ?? opts.deadlineMs ?? 600_000,
     rpm: opts.rpm ?? null,
@@ -310,8 +308,8 @@ test('fixed 态：非队首不豁免——同 subqueue 第二件在 deadline 即
 
 // ---------- 9-12 Unit.computeDeadline / meanServiceMs 边界（§5.2） ----------
 
-function mkUnit(mode = 'enforce', concurrency = 2) {
-  return new Unit('u1', mode, concurrency, 1, Math.max(2, concurrency * 2), {
+function mkUnit(concurrency = 2) {
+  return new Unit('u1', concurrency, 1, Math.max(2, concurrency * 2), {
     rpm: null, rpmBurst: null,
     circuit: { windowMs: 60_000, failRatio: 0.5, openMs: 30_000 },
     aimd: QUIET_AIMD,
@@ -325,7 +323,7 @@ test('Unit.computeDeadline：空队 est=0 → deadline = arrivedAt + admissionTi
 });
 
 test('Unit.computeDeadline：est = (queueLen/sem)×E——4 排队 / sem 2 / E 100 → +200', () => {
-  const u = mkUnit('enforce', 2);
+  const u = mkUnit(2);
   for (let i = 0; i < 4; i++) {
     u.pushItem({ identity: `hdr:k${i}`, prio: 'normal', arrivedAt: 0, deadline: 0, deadlineWaived: false, agingDone: false, result: undefined, resolveGate: () => {}, rejectGate: () => {} });
   }
@@ -334,18 +332,15 @@ test('Unit.computeDeadline：est = (queueLen/sem)×E——4 排队 / sem 2 / E 1
   assert.equal(u.computeDeadline({ arrivedAt: 1000 }, 10_000, 30_000), 11_200);
 });
 
-test('Unit.meanServiceMs：空窗 → 冷启动 30s（P1 决策）；有样本 → 窗口均值；shadow 态 semLimit=∞ → est=0', () => {
+test('Unit.meanServiceMs：空窗 → 冷启动 30s（P1 决策）；有样本 → 窗口均值', () => {
   const u = mkUnit();
   assert.equal(u.meanServiceMs(30_000), 30_000);
   u.serviceMs.push(100, 200);
   assert.equal(u.meanServiceMs(30_000), 150);
-  const sh = mkUnit('shadow');
-  assert.equal(sh.semLimit(), Infinity);
-  assert.equal(sh.computeDeadline({ arrivedAt: 0 }, 10_000, 30_000), 10_000, 'shadow est=0（纯代理）');
 });
 
 test('Unit.computeDeadline 不做 T1 封顶：深队可越过 admissionTimeoutMs（T1 硬顶 = deadlineMs，watchdog 兜底）', () => {
-  const u = mkUnit('enforce', 1);
+  const u = mkUnit(1);
   for (let i = 0; i < 2; i++) {
     u.pushItem({ identity: `hdr:k${i}`, prio: 'normal', arrivedAt: 0, deadline: 0, deadlineWaived: false, agingDone: false, result: undefined, resolveGate: () => {}, rejectGate: () => {} });
   }
@@ -725,19 +720,6 @@ test('reserveSlotForHigh 缺省 false：同场景 batch 强推直达（缺省行
   } finally { s.dispose(); }
 });
 
-test('reserveSlotForHigh：shadow 态不生效（纯代理直通，§18/A2）', async () => {
-  const ck = makeClock();
-  const s = makeSched(ck, { concurrency: 1, mode: 'shadow', reserveSlotForHigh: true });
-  try {
-    await armStarve(s, ck);
-    // shadow：sem=∞，全部空载直通——预留位即使开着也不改变直通语义
-    await s.acquire('u1', { identity: 'hdr:bt', priority: 'batch', enqueueTs: ck.now() });
-    await s.acquire('u1', { identity: 'hdr:hh', priority: 'high', enqueueTs: ck.now() });
-    const snap = s.statsSnapshot();
-    assert.equal(snap.upstreams.u1.stats.admitted, 10, '8 预置 + 2 直通全部放行，无扣留');
-  } finally { s.dispose(); }
-});
-
 // ---------- 27-29 identityDispatchSnapshot（§30-P2/E5） ----------
 
 test('identityDispatchSnapshot：键 = prio|mode|identityKey，queued 瞬时 + dispatched 累计', async () => {
@@ -993,7 +975,7 @@ test('absorb429 三态①absorb：预算内（attemptsUsed<absorbMax）即吸收
   } finally { s.dispose(); }
 });
 
-test('absorb429 三态②park：预算耗尽且水位 (queueLen+1)/queueMax<queueFullRatio → park，clamp [500,30000]；shadow 永不 park；水位门热切改判', () => {
+test('absorb429 三态②park：预算耗尽且水位 (queueLen+1)/queueMax<queueFullRatio → park，clamp [500,30000]；水位门热切改判', () => {
   const ck = makeClock();
   const s = makeSched(ck, { concurrency: 1, queueMax: 10 }); // 空队水位 = (0+1)/10 = 0.1
   try {
@@ -1018,13 +1000,6 @@ test('absorb429 三态②park：预算耗尽且水位 (queueLen+1)/queueMax<queu
     assert.equal(s.adminConfigSnapshot().queueFullRatio, 0.05);
   } finally { s.dispose(); }
 
-  // shadow（A2 纯代理）：预算耗尽直接透传、永不 park（两态行为与 v0.9.0 前一致）
-  const ck2 = makeClock();
-  const sh = makeSched(ck2, { concurrency: 1, mode: 'shadow' });
-  try {
-    const d = sh.absorb429('u1', 60_000, { attemptsUsed: 2, absorbMax: 2 });
-    assert.equal(d.action, 'passthrough', 'shadow 队列无界、排队消化前提不成立 → 不 park（显式拍板，rt3-notes §2）');
-  } finally { sh.dispose(); }
 });
 
 test('absorb429 三态③passthrough：surfaced = max(上游头, 熔断开闸剩余冷却)；两者皆缺 → null；三态计数快照在场', async () => {

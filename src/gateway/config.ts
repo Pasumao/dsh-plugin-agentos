@@ -17,7 +17,7 @@ export const isObj = (v: unknown): v is Record<string, unknown> =>
  * normalizeConfig 响亮忽略通道（v0.11 中批④；P3-11 措辞对齐实况）：**仅 §14.1
  * 「响亮忽略型」清单内**的非法值逐键 stderr 告警后忽略（回退全局缺省，绝不静默
  * 钳制、也绝不拒启）——budget.* 限额组逐键 + budgetEnforce + upstreams.<id> 的
- * baseConcurrency/killAfterMs/drainMs 形状域与越界交叉校验。**其余键（mode/
+ * baseConcurrency/killAfterMs/drainMs 形状域与越界交叉校验。**其余键（
  * queueDeadlineMode/rpm 等 15+ 键）非法值走 intOr/strOr 宽解析静默回缺省、无告警**
  * （DESIGN §14.1 有意收窄：stderr 告警面只保留预算/上游行为键，防误配刷屏）；
  * 拒启仅保留给跨键不变量机检（§14.1 机检清单五条）。
@@ -170,7 +170,6 @@ export function normalizeConfig(partial: unknown): GatewayConfig {
       settlementMs: intOr(ai['settlementMs'], 5_000),
     },
     gateway: {
-      mode: g['mode'] === 'shadow' ? 'shadow' : 'enforce',
       concurrency: intOr(g['concurrency'], 4),
       admissionTimeoutMs: intOr(g['admissionTimeoutMs'], 120_000),
       // ---- 高-2 专项批：T1/T2 双义键拆分（§5.2/§5.12）----
@@ -246,19 +245,6 @@ export function normalizeConfig(partial: unknown): GatewayConfig {
         enabled: d['enabled'] !== false,
         windowMs: typeof wm === 'number' && Number.isFinite(wm) && wm >= 0 ? Math.floor(wm) : 2_000,
       }
-    })(),
-    // ---- §29.4-13 容量探测（默认 off——boot 期外部副作用交运维显式开启）----
-    capacityProbe: (() => {
-      const c = isObj(raw['capacityProbe']) ? raw['capacityProbe'] : {}
-      const out: GatewayConfig['capacityProbe'] = {
-        enabled: c['enabled'] === true,
-        requests: intOr(c['requests'], 2),
-        timeoutMs: intOr(c['timeoutMs'], 5_000),
-        intervalMs: intOr(c['intervalMs'], 200, 0),
-      }
-      if (typeof c['model'] === 'string' && c['model'] !== '') out.model = c['model']
-      if (typeof c['chatPath'] === 'string' && c['chatPath'] !== '') out.chatPath = c['chatPath']
-      return out
     })(),
     // ---- §14.1 console：托管池（P4 ConsoleHost 选项源；F11/F12 默认同源）----
     console: (() => {

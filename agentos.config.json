@@ -15,7 +15,6 @@
     }
   },
   "gateway": {
-    "mode": "enforce",
     "concurrency": 4,
     "policy": "guardian",
     "admissionTimeoutMs": 30000,

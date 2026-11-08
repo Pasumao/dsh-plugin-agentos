@@ -45,9 +45,8 @@
  *   rate ← max(rate × 0.5, floor)，恢复一步一窗 ×2 封顶初始速率——执行侧语义）。
  *
  * sem 应用：控制器持 current 整数视图 + onApply 钩子（扩容时调用，语义 =
- * notify_all 唤醒等待者；实际唤醒是 scheduler 的事）；shadow 态只遥测不 apply
+ * notify_all 唤醒等待者；实际唤醒是 scheduler 的事）。
  * （onApply 不调用；current 照常演化为「假想轨迹」，供 E15 影子期观察收敛行为，
- * 集成方不得把 shadow 轨迹同步进实际准入闸门——shadow 态有效并发恒为 ∞）。
  *
  * 容量轨迹留痕：sem 变更历史环形缓冲（AIMD_TRACE_CAP=256）+ 归因决策日志
  * （AIMD_ATTRIBUTION_CAP=128），describe() 汇总供 stats 模块消费。
@@ -200,8 +199,6 @@ export interface AimdOptions {
   settlementMs?: number;
   /** F13 速率地板 tokens/s，默认 1/60（= 1 RPM）。 */
   rateFloor?: number;
-  /** shadow 态：只遥测不 apply（onApply 不调用），默认 false。 */
-  shadow?: boolean;
   /**
    * AOSched-3（v0.15.0）策略档：
    *   - 'guardian'（缺省）：v2 守门人语义逐位不变——timeout/延迟超标+积压增长/并发域
@@ -214,7 +211,7 @@ export interface AimdOptions {
    *     缺省收紧为 4（快探测恢复，BBR 式）。初始 sem = maxC（立即填满）。
    */
   policy?: 'guardian' | 'filler';
-  /** 扩容注入钩子（notify_all 语义，实际唤醒是 scheduler 的事）；shadow 态不调用。 */
+  /** 扩容注入钩子（notify_all 语义，实际唤醒是 scheduler 的事）。 */
   onApply?: (sem: number, why: string) => void;
   /** 事件钩子（容忍/扩容被拦/结算/速率域委托）。 */
   onEvent?: (event: AimdEvent) => void;
@@ -242,7 +239,6 @@ export interface AimdView {
 /** describe()：stats 模块消费的完整快照。 */
 export interface AimdDescribe extends AimdView {
   beta: number;
-  shadow: boolean;
   /** AOSched-3 策略档（v0.15.0；stats 透出便于面板/诊断判别当前语义）。 */
   policy: 'guardian' | 'filler';
   streak: number;
@@ -414,7 +410,7 @@ export function rateAimdPolicy(
  *
  * 控制器持准入闸门整数视图（get sem / view()），算出的整数并发由集成方直接
  * 同步进有效信号量（杜绝「建议值没人消费」的断线状态）；扩容时 onApply 钩子
- * notify（唤醒等待者是 scheduler 的事）。shadow 态只遥测不 apply。
+ * notify（唤醒等待者是 scheduler 的事）。
  * 无后台定时器：结算窗经 maybeSettle() 在任何公开调用前惰性判定；集成方可选
  * 定时调 settle()（有流量即有结算，两种驱动等价）。
  */
@@ -425,7 +421,6 @@ export class AimdController {
   private readonly initialC: number;
   private readonly beta: number;
   private readonly rateFloorOpt: number;
-  private readonly shadowMode: boolean;
   /** AOSched-3 策略档（v0.15.0；见 AimdOptions.policy）。 */
   private readonly policyOpt: 'guardian' | 'filler';
   private readonly onApplyFn: ((sem: number, why: string) => void) | null;
@@ -485,7 +480,6 @@ export class AimdController {
       typeof opts.rateFloor === 'number' && Number.isFinite(opts.rateFloor) && opts.rateFloor > 0
         ? opts.rateFloor
         : 1 / 60;
-    this.shadowMode = opts.shadow === true;
     // AOSched-3（v0.15.0）：策略档。filler = 填泵人——初始即填满 maxC、连击阈值
     // 缺省收紧为 4（快探测恢复）、timeout/延迟通道只容忍不乘减（见 AimdOptions.policy 注）。
     this.policyOpt = opts.policy === 'filler' ? 'filler' : 'guardian';
@@ -665,14 +659,14 @@ export class AimdController {
       this.streak = 0;
       this.counts.expansions++;
       this.tracePush('success-streak');
-      if (!this.shadowMode) this.onApplyFn?.(this.current, 'success-streak');
+      this.onApplyFn?.(this.current, 'success-streak');
     }
     // 已在 maxC：连击保持不重置（P1 行为），扩容诉求留待 maxC 上调（热更）。
   }
 
   // ---- 配置与观测 ----
 
-  /** 热更（§14.3 aimd.*）；min/max 越界立即夹逼，上调触发 onApply（shadow 不调）。 */
+  /** 热更（§14.3 aimd.*）；min/max 越界立即夹逼，上调触发 onApply。 */
   applyLimits(update: AimdLimitUpdate): void {
     this.maybeSettle();
     if (update.minC !== undefined) this.minCOpt = posInt(update.minC, this.minCOpt, 1);
@@ -695,7 +689,7 @@ export class AimdController {
       const raised = clamped > this.current;
       this.current = clamped;
       this.tracePush('limits-clamp', { prev, minC: this.minCOpt, maxC: this.maxCOpt });
-      if (raised && !this.shadowMode) this.onApplyFn?.(this.current, 'limits-clamp');
+      if (raised) this.onApplyFn?.(this.current, 'limits-clamp');
     }
   }
 
@@ -712,7 +706,7 @@ export class AimdController {
     const prev = this.current;
     this.current = v;
     this.tracePush(why, { prev, current: v });
-    if (!this.shadowMode) this.onApplyFn?.(this.current, why);
+    this.onApplyFn?.(this.current, why);
   }
 
   /** sem 视图（不触发结算的轻量读取；等价 { current, min, max, initial }）。 */
@@ -741,7 +735,6 @@ export class AimdController {
       min: this.minCOpt,
       max: this.maxCOpt,
       beta: this.beta,
-      shadow: this.shadowMode,
       policy: this.policyOpt,
       streak: this.streak,
       streakNeed: this.streakNeedOpt,

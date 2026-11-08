@@ -53,7 +53,6 @@ section('normalizeConfig 默认值（§14）')
 {
   const cfg = normalizeConfig({})
   assert.equal(cfg.port, 8391)
-  assert.equal(cfg.gateway.mode, 'enforce')
   assert.equal(cfg.gateway.concurrency, 4)
   assert.equal(cfg.gateway.admissionTimeoutMs, 120000)
   // 高-2 专项批：T1/T2 双义键拆分（§5.2/§5.12）——deadlineMs 拆为两键，缺省均 600000。
@@ -107,24 +106,26 @@ section('normalizeConfig 不变量机检')
 }
 
 // ---------- 3) 双态与脏输入防御（§14） ----------
-section('shadow/enforce 双态 + 脏输入')
+section('配置归一 + 脏输入防御')
 {
-  const shadow = normalizeConfig({ gateway: { mode: 'shadow' } })
-  assert.equal(shadow.gateway.mode, 'shadow')
-  ok('shadow/enforce 双态可配')
-
   const dirty = normalizeConfig({ port: 'NaN', gateway: null, retry: 'x', extra: true })
   assert.equal(dirty.port, 8391)
-  assert.equal(dirty.gateway.mode, 'enforce')
   // P2 起 §14 配置面扩展：pools/routing/rpm/rpmBurst/circuit/aimd 常驻归一（§14.1）；
-  // 0.6.0 起 cacheTelemetry/dedup/capacityProbe 常驻归一（telemetry-notes §5.4/§29.4-13/14）；
+  // 0.6.0 起 cacheTelemetry/dedup 常驻归一（telemetry-notes §5.4/§29.4-14；
+  //   capacityProbe 同批、v0.21.0 精简批随探测模块移除）；
   // 0.7.0 起 console 常驻归一（§14.1 P4——壳层建 ConsoleHost 的选项源；mem 同批、
   //   v0.21.0 精简批随 mem 模块一并移除）；
   // 0.11.1 起 usageInjection/identity 常驻归一（低⑰⑱ 配置口接线批）；
   // 0.20.1 起 audit 常驻归一（DOC-2 审计轮转配置面）
-  assert.deepEqual(Object.keys(dirty).sort(), ['aimd', 'audit', 'cacheTelemetry', 'capacityProbe', 'circuit', 'console', 'dedup', 'gateway', 'identity', 'pools', 'port', 'retry', 'routing', 'rpm', 'rpmBurst', 'upstreams', 'usageInjection'], '未知字段不透传')
+  assert.deepEqual(Object.keys(dirty).sort(), ['aimd', 'audit', 'cacheTelemetry', 'circuit', 'console', 'dedup', 'gateway', 'identity', 'pools', 'port', 'retry', 'routing', 'rpm', 'rpmBurst', 'upstreams', 'usageInjection'], '未知字段不透传')
   assert.deepEqual(dirty.console, { maxJobs: 6, resultRetentionH: 23, archiveBlockMaxMs: 600000 }, '§14.1 console 默认')
   ok('非数值/异形输入落到默认值，形状不漂移')
+  // v0.21.0 精简批：gateway.mode 键随 shadow 档移除——旧配置传入被 gateway 块
+  // 归一（白名单重建）静默丢弃，不透传不报错。
+  const staleMode = normalizeConfig({ gateway: { mode: 'shadow', concurrency: 2 } })
+  assert.equal('mode' in staleMode.gateway, false, 'gateway.mode 不透传')
+  assert.equal(staleMode.gateway.concurrency, 2)
+  ok('gateway.mode 键已移除：旧配置值被静默丢弃（v0.21.0）')
   const up = normalizeConfig({ upstreams: { main: { baseUrl: 'https://api.example.com', apiKeyEnv: 'K', defaultPriority: 'batch', class: 'big', junk: 1 } } })
   assert.equal(up.upstreams.main.baseUrl, 'https://api.example.com')
   assert.equal(up.upstreams.main.defaultPriority, 'batch')
@@ -164,7 +165,6 @@ section('identityOf 四档+会话盐')
     assert.equal(scfg.gateway.queueDeadlineMode, 'adaptive')
     assert.equal(scfg.gateway.reserveSlotForHigh, true)
     const s = new sched.LlmScheduler(['selfcheck-u'], scfg.gateway.concurrency, {
-      mode: 'enforce',
       admissionTimeoutMs: scfg.gateway.admissionTimeoutMs,
       queueHardCapMs: scfg.gateway.queueHardCapMs,
       rpm: scfg.rpm,
