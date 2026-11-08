@@ -29,7 +29,7 @@
  *
  * 零运行时依赖：仅 node:fs / node:path（node: 内置）。
  */
-import { existsSync as fsExistsSync, readFileSync as fsReadFileSync, appendFileSync as fsAppendFileSync, mkdirSync as fsMkdirSync } from 'node:fs';
+import { existsSync as fsExistsSync, readFileSync as fsReadFileSync, appendFileSync as fsAppendFileSync, mkdirSync as fsMkdirSync, statSync as fsStatSync, renameSync as fsRenameSync, rmSync as fsRmSync } from 'node:fs';
 import { dirname } from 'node:path';
 
 // ---------- 类型 ----------
@@ -97,6 +97,15 @@ export interface DeliveryLedgerSnapshot {
 /** 契约 fs 注入面（Pick<typeof import('node:fs'), ...> 字面）。 */
 export type LedgerFs = Pick<typeof import('node:fs'), 'existsSync' | 'readFileSync' | 'appendFileSync' | 'mkdirSync'>;
 
+/** 内存视图容量上界（P3-6，与 pool.ts SID_TRACK_CAP 同级的有界纪律）。
+ * 满时驱逐**终态条目**（delivered/broken 按插入序最旧）；open/stale 不逐
+ * （在途/崩溃残余是对账语义的本体，逐出即丢候选集）。终态逐尽仍超容 =
+ * 防御性暂超（无终态可逐说明全是活账），等待终态化后回收。 */
+const LEDGER_VIEW_CAP = 8192;
+
+/** ndjson 单代轮转阈值（P3-6，与 stats.ts AuditLog maxFileBytes 缺省同款 16MiB）。 */
+const LEDGER_ROTATE_BYTES = 16 * 1024 * 1024;
+
 /** 构造参数。 */
 export interface DeliveryLedgerOptions {
   /** ndjson 落盘路径；缺省 = 纯内存模式。 */
@@ -105,6 +114,15 @@ export interface DeliveryLedgerOptions {
   fs?: LedgerFs;
   /** 注入时钟（默认 Date.now）。 */
   clock?: () => number;
+  /**
+   * 只落盘这些事实种类（缺省 = 全部落盘，既有行为不变）。AG-26 网关侧
+   * 补账实例（gateway.ts）与壳层主实例共享同一 ndjson：主实例落 commit/deliver、
+   * 网关侧只落 break——事实流水聚合不重复，内存视图各自完整（append-only
+   * 事实 + 幂等 apply，重启 loadExisting 重放可复原全集）。
+   */
+  persistKinds?: readonly LedgerFactKind[];
+  /** ndjson 单代轮转阈值字节；null = 关闭轮转（缺省 16MiB，超限 rename 到 <path>.1）。 */
+  rotateBytes?: number | null;
 }
 
 /** 内存视图条目（status 语义见文件头）。 */
@@ -149,6 +167,8 @@ export class DeliveryLedger {
   private readonly pathOpt: string | null;
   private readonly fsys: LedgerFs;
   private readonly clockFn: () => number;
+  private readonly persistKinds: ReadonlySet<LedgerFactKind> | null;
+  private readonly rotateBytes: number | null;
   private readonly view = new Map<string, LedgerEntry>();
 
   private loadedFactsCount = 0;
@@ -164,6 +184,8 @@ export class DeliveryLedger {
     this.pathOpt = typeof opts.path === 'string' && opts.path !== '' ? opts.path : null;
     this.fsys = opts.fs ?? defaultLedgerFs;
     this.clockFn = typeof opts.clock === 'function' ? opts.clock : Date.now;
+    this.persistKinds = Array.isArray(opts.persistKinds) ? new Set(opts.persistKinds) : null;
+    this.rotateBytes = opts.rotateBytes === null ? null : typeof opts.rotateBytes === 'number' && Number.isFinite(opts.rotateBytes) && opts.rotateBytes > 0 ? Math.floor(opts.rotateBytes) : LEDGER_ROTATE_BYTES;
   }
 
   /**
@@ -332,6 +354,7 @@ export class DeliveryLedger {
     if (fact.kind === 'commit') {
       const upstream = typeof fact.upstream === 'string' && fact.upstream !== '' ? fact.upstream : LEDGER_UNKNOWN_UPSTREAM;
       this.view.set(fact.id, { upstream, status: 'open', stale: false });
+      this.evictSettledIfNeeded(); // P3-6：视图有界（只逐终态，open/stale 不动）
     } else {
       const e = this.view.get(fact.id);
       if (e === undefined) {
@@ -353,15 +376,66 @@ export class DeliveryLedger {
   private appendFact(fact: LedgerFact): void {
     const path = this.pathOpt;
     if (path === null) return; // 纯内存模式
+    if (this.persistKinds !== null && !this.persistKinds.has(fact.kind)) return; // AG-26：部分事实落盘（补账实例只落 break）
     try {
       if (!this.dirEnsured) {
         this.fsys.mkdirSync(dirname(path), { recursive: true });
         this.dirEnsured = true;
       }
+      this.rotateIfNeeded(path); // P3-6：追加前单代轮转（与 stats.ts AuditLog 同款形状，同步 fs）
       this.fsys.appendFileSync(path, JSON.stringify(fact) + '\n', 'utf8');
       this.writesCount++;
     } catch {
       this.appendErrorsCount++; // 磁盘病不炸记账热路径
+    }
+  }
+
+  /**
+   * 追加前轮转检查（P3-6 单代轮转，与 stats.ts AuditLog maybeRotate 同款形状，
+   * 同步 fs）：文件超过 rotateBytes 时把现有文件 rename 为 `<path>.1`（旧 .1
+   * 先删后改名 = 覆盖丢弃；Windows rename 不覆盖已存在目标）。
+   * stat/rename/rm 三方法不在 LedgerFs 注入契约面（既有 fake 不携带，不动）：
+   * 缺省 node:fs 走真实现；注入 fake 缺方法时轮转静默跳过（测试确定性优先，
+   * append 照常继续）。
+   */
+  private rotateIfNeeded(path: string): void {
+    if (this.rotateBytes === null) return;
+    try {
+      if (!this.fsys.existsSync(path)) return;
+      const isDefaultFs = this.fsys === defaultLedgerFs;
+      const fsAny = this.fsys as LedgerFs & Partial<Pick<typeof import('node:fs'), 'statSync' | 'renameSync' | 'rmSync'>>;
+      const statSync = isDefaultFs ? fsStatSync : fsAny.statSync;
+      const renameSync = isDefaultFs ? fsRenameSync : fsAny.renameSync;
+      const rmSync = isDefaultFs ? fsRmSync : fsAny.rmSync;
+      if (statSync === undefined || renameSync === undefined) return; // 注入 fake 无轮转面：跳过
+      if (statSync(path).size <= this.rotateBytes) return;
+      const rotated = `${path}.1`;
+      if (rmSync !== undefined) {
+        try { rmSync(rotated); } catch { /* 旧 .1 删除失败随 rename 再失败并入计数 */ }
+      }
+      renameSync(path, rotated);
+      this.writesCount++; // 轮转成功也记一次有效写（观测面可见轮转发生过）
+    } catch {
+      this.appendErrorsCount++; // 轮转病不炸记账热路径
+    }
+  }
+
+  /**
+   * P3-6 视图上界：容量满时按插入序驱逐最旧的**终态**条目（delivered/broken
+   * 已是对账结论，驱逐不丢在途候选集）；open/stale 保留。终态逐尽仍超容 =
+   * 全是活账（防御性暂超），不硬逐。
+   */
+  private evictSettledIfNeeded(): void {
+    while (this.view.size > LEDGER_VIEW_CAP) {
+      let victim: string | null = null;
+      for (const [k, e] of this.view) {
+        if (e.status !== 'open') {
+          victim = k;
+          break; // Map 插入序 = 最旧优先
+        }
+      }
+      if (victim === null) return; // 全是 open/stale：暂超容，不硬逐
+      this.view.delete(victim);
     }
   }
 }

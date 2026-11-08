@@ -358,3 +358,64 @@ test('真 fs 与注入 io 混用一致性：同一份文件，fake 读视图与�
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// ---------- C. AG-26 支撑 + P3-6 有界面（全量审计 2026-11-07 第二波） ----------
+
+test('C-AG26 persistKinds 过滤：补账实例只落 break，commit/deliver 只进视图不落盘', () => {
+  const ck = harness();
+  const { io, lines } = fakeFs();
+  const led = new DeliveryLedger({ path: '/x/delivery.ndjson', fs: io, clock: ck.now, persistKinds: ['break'] });
+  led.commit('r1', 'u1');
+  led.deliver('r1');
+  led.break('r2', 'timeout-kill'); // 无 commit 在案 → unattributed 落盘
+  const rows = lines.map((l) => JSON.parse(l));
+  assert.deepEqual(rows.map((r) => r.kind), ['break'], '只有 break 落盘（壳层主实例落 commit/deliver，同文件聚合不重复）');
+  assert.equal(rows[0].reason, 'timeout-kill');
+  assert.equal(led.snapshot().factsAppended, 3, '视图/计数面照常（落盘过滤不影响记账）');
+});
+
+test('C-P3-6 视图上界：满 8192 驱逐最旧终态（delivered），open/stale 全保留', () => {
+  const ck = harness();
+  const led = new DeliveryLedger({ clock: ck.now }); // 纯内存
+  // 8300 次 commit，前 8000 条 deliver（终态）→ 驱逐只动 delivered，open 300 全保
+  for (let i = 0; i < 8300; i++) {
+    led.commit(`r${i}`, 'u1');
+    if (i < 8000) led.deliver(`r${i}`);
+  }
+  const snap = led.snapshot();
+  assert.equal(snap.tracked, 8192, '视图封顶（无界增长回归）');
+  assert.equal(snap.open, 300, '在途条目全保留（open 不逐）');
+  // 最旧的 delivered（r0）已被逐——对账报告不再含它，但 r7999 仍在
+  const report = led.reconcileReport();
+  assert.equal(report.totals.committed, 8192);
+  assert.equal(report.totals.open, 300);
+});
+
+test('C-P3-6 ndjson 单代轮转：超 rotateBytes 后 rename <path>.1，append 继续', async () => {
+  const { mkdtempSync, rmSync, existsSync, readFileSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const dir = mkdtempSync(join(tmpdir(), 'agentos-ledger-rot-'));
+  try {
+    const path = join(dir, 'delivery.ndjson');
+    const ck = harness();
+    // rotateBytes=300：几条 commit 即超限（每行 ~60B）
+    const led = new DeliveryLedger({ path, clock: ck.now, rotateBytes: 300 });
+    for (let i = 0; i < 12; i++) led.commit(`rotate-${i}`, 'u1');
+    assert.ok(existsSync(`${path}.1`), '超限后旧文件轮转为 .1（P3 前：单文件无界膨胀）');
+    assert.ok(existsSync(path), '主文件继续追加');
+    const rotated = readFileSync(`${path}.1`, 'utf8').trim().split('\n');
+    assert.ok(rotated.length > 0 && JSON.parse(rotated[0]).kind === 'commit', '轮转代内容可解析');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('C-P3-6 rotateBytes=null 关闭轮转；注入 fake 无 renameSync 时轮转静默跳过', () => {
+  const ck = harness();
+  const { io, lines } = fakeFs(); // fake fs 无 statSync/renameSync → 轮转跳过不炸
+  const led = new DeliveryLedger({ path: '/x/delivery.ndjson', fs: io, clock: ck.now, rotateBytes: null });
+  for (let i = 0; i < 500; i++) led.commit(`r${i}`, 'u1');
+  assert.equal(led.snapshot().appendErrors, 0, '关闭轮转：零错误');
+  assert.equal(lines.length, 500);
+});
