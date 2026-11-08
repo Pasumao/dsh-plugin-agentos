@@ -15,7 +15,10 @@
  *                           恒时比较（AG-12：sha256+timingSafeEqual）或 ？token=
  *                           查询参数（EventSource 无头通道）；webServer 挂的路由
  *                           不在 dsh 认证墙内，插件自行鉴权（KB §3.1 + AGENTS
- *                           0.2.0 实测）。无 token 配置 = 不启用鉴权（回环单机部署）。
+ *                           0.2.0 实测）。无 token 配置 = 不启用鉴权（回环单机
+ *                           部署；P3-8 起 GET/SSE 读面另加 Host 回环硬锚——
+ *                           有 Host 头且非 loopback 一律 401，堵 DNS rebinding
+ *                           跨源读；Host 缺席无 rebinding 向量、照旧放行）。
  *                           v0.20.1 C-1：token 每请求惰性重读（壳层可后置回灌
  *                           生成态 adminToken）；POST 动作口另加 Origin/Host
  *                           同源校验（跨源浏览器 POST 403——CSRF 防线，对
@@ -246,6 +249,16 @@ export function createTasksRoutes(
       deny(res);
       return;
     }
+    // P3-8（v0.20.8）：无 token 读面的 Host 回环硬锚——token===null 时非回环 Host
+    // 一律 401（DNS rebinding 页面可跨源读任务快照：GET 是简单请求、无 CORS 预检、
+    // 无 Origin 可锚，浏览器发出的 Host 头即攻击域）。**仅在有 Host 头且非回环时
+    // 拒**：Host 缺席（HTTP/1.0 桩/健康探测）无 rebinding 向量，同 statusAccessView
+    // 「缺席 = 无法核验」口径放行（hostIsLoopback 对缺席返 false，不能直接用）。
+    const hostHeader = req.headers.host;
+    if (token === null && typeof hostHeader === 'string' && hostHeader !== '' && !hostIsLoopback(req)) {
+      deny(res);
+      return;
+    }
     const snapshot = await publisher.snapshot();
     res.statusCode = 200;
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
@@ -258,6 +271,13 @@ export function createTasksRoutes(
     const url = new URL(req.url ?? '/', 'http://127.0.0.1');
     const token = tokenOf();
     if (token && !isAuthorized(req, url, token)) {
+      deny(res);
+      return;
+    }
+    // P3-8（v0.20.8）：同快照口——SSE 持流同样是无 token 读面，缺 Host 回环硬锚
+    //（Host 缺席放行的口径见 handleSnapshot 注）。
+    const hostHeader = req.headers.host;
+    if (token === null && typeof hostHeader === 'string' && hostHeader !== '' && !hostIsLoopback(req)) {
       deny(res);
       return;
     }

@@ -17,6 +17,8 @@
  *   8  KB §3.1   Bearer 鉴权 seam：无 token 配置不鉴权；配置后三路由：无头 401 /
  *                错 token 401 / 对 token 200；`?token=` 查询通道放行
  *                （EventSource 无头通道）；GET 动作路由用非 POST → 405
+ *   9  P3-8      无 token 读面 Host 回环硬锚：非回环 Host（rebinding）401、
+ *                回环 Host 放行、带 token 不受影响（鉴权层与 Host 锚正交）
  *
  * 端口纪律：只用 22900-22999（本文件占 22901-22903）；测试完关服，零残留监听。
  * 运行：npm run build 后 `node --test "tests/p5/＊.test.mjs"`（星号全角防闭合，实跑半角）。
@@ -567,4 +569,94 @@ test('AG-11 tokenPending：GET/SSE 读面照常、动作口 503 token-pending；
   });
   assert.equal(denyRes.status, 401, '回灌后无 Bearer 仍 401');
   await server2.close();
+});
+
+// ================= P3-8：无 token 读面的 Host 回环硬锚（DNS rebinding 防线） =================
+
+test('P3-8 无 token 读面 Host 回环硬锚：非回环 Host 无 token → 401；回环 Host 无 token → 200；带 token 不受影响', async () => {
+  const publisher = new TaskPublisher({ sources: ctx.sources });
+  const routes = createTasksRoutes(publisher, { execute: async () => ({ ok: true, action: 'interrupt', key: '' }) }, {});
+  const server = await startServer(routes, 22913);
+  ctx.cleanup = async () => { routes.dispose(); await server.close(); };
+  const port = new URL(server.base).port;
+
+  // fetch 不允许伪造 Host 头——rebinding 形态用 node:http 直发可控 Host（P1-3 同款）。
+  // hostHeader=undefined → setHost:false 且不带 host 头（真·Host 缺席形态）。
+  const rawGet = (path, hostHeader, headers = {}) => new Promise((resolve, reject) => {
+    const req = http.request({
+      host: HOST, port, path, method: 'GET',
+      setHost: hostHeader !== undefined,
+      headers: hostHeader !== undefined ? { host: hostHeader, ...headers } : { ...headers },
+    }, (res) => {
+      let body = '';
+      res.on('data', (c) => { body += c; });
+      res.on('end', () => resolve({ status: res.statusCode, body }));
+    });
+    req.on('error', reject);
+    req.end();
+  });
+
+  // SSE 持流专用：**只取响应头即 resolve**（调用方随后 destroy 断流）——SSE 路由
+  // 设计上不 end（订阅 + 30s ping 保活），等 `end` 永不兑现 = 整测挂死
+  //（--test-timeout=0 下 node --test 等事件队列排空，即本次失活根因）。
+  const rawGetHead = (path, hostHeader, headers = {}) => new Promise((resolve, reject) => {
+    const req = http.request({
+      host: HOST, port, path, method: 'GET',
+      headers: { host: hostHeader, ...headers },
+    }, (res) => {
+      res.resume(); // 体侧丢弃（订阅继续到 destroy，不留堆积）
+      resolve({ status: res.statusCode, res });
+    });
+    req.on('error', reject);
+    req.end();
+  });
+
+  // 无 token：非回环 Host（DNS rebinding：攻击域 → 127.0.0.1）→ 401 拒读
+  const rebindingSnap = await rawGet(TASKS_PATH, 'attacker.example');
+  assert.equal(rebindingSnap.status, 401, 'rebinding（非回环 Host）无 token 读快照必须 401');
+  assert.equal(JSON.parse(rebindingSnap.body).error, 'unauthorized');
+  const rebindingSse = await rawGet(TASKS_STREAM_PATH, 'attacker.example');
+  assert.equal(rebindingSse.status, 401, 'SSE 持流同锚（读面双路由一致）');
+
+  // 无 token：回环 Host（部署形态 127.0.0.1 / localhost）→ 照常放行
+  assert.equal((await rawGet(TASKS_PATH, `127.0.0.1:${port}`)).status, 200);
+  assert.equal((await rawGet(TASKS_PATH, `localhost:${port}`)).status, 200);
+  const sseOk = await rawGetHead(TASKS_STREAM_PATH, `127.0.0.1:${port}`);
+  assert.equal(sseOk.status, 200, '回环 Host 无 token SSE 放行（响应头即断言，不等持流 end）');
+  sseOk.res.destroy(); // 断流：服务端 res close → cleanup 退订（连接不泄漏）
+  // Host 缺席：node HTTP server 对 HTTP/1.1 无 Host 请求自答 400（到不了 handler），
+  // 语义锚在 handler 直调层面锁（dispose.test AG-8 桩形态）——hostIsLoopback 对缺席
+  // 返 false，闸不能裸用它，否则桩调用/HTTP1.0 形态全被误杀（本次挂死排查实锤）。
+  {
+    const stubRes = {
+      statusCode: 0, setHeader() {}, flushHeaders() {},
+      write() {}, end(body) { this.body = String(body ?? ''); },
+    };
+    await routes.routes.find((r) => r.path === TASKS_PATH).handler({ url: TASKS_PATH, headers: {} }, stubRes);
+    assert.equal(stubRes.statusCode, 200, 'handler 层：Host 头缺席不拒（无 rebinding 向量）');
+  }
+
+  // 带 token：鉴权层自足，不受 Host 锚影响（隧道/反代形态非回环 Host 仍可带 token 读）
+  const withToken = createTasksRoutes(publisher, { execute: async () => ({ ok: true, action: 'interrupt', key: '' }) }, { token: 'tok-anchor' });
+  const server2 = await startServer(withToken, 22914);
+  const raw2 = (path, hostHeader, headers = {}) => new Promise((resolve, reject) => {
+    const req = http.request({
+      host: HOST, port: new URL(server2.base).port, path, method: 'GET',
+      headers: { host: hostHeader, ...headers },
+    }, (res) => {
+      let body = '';
+      res.on('data', (c) => { body += c; });
+      res.on('end', () => resolve({ status: res.statusCode, body }));
+    });
+    req.on('error', reject);
+    req.end();
+  });
+  try {
+    assert.equal((await raw2(TASKS_PATH, 'attacker.example', { Authorization: 'Bearer tok-anchor' })).status, 200, '带 token 不受 Host 锚影响');
+    assert.equal((await raw2(TASKS_PATH, `127.0.0.1:${new URL(server2.base).port}`, { Authorization: 'Bearer tok-anchor' })).status, 200);
+    assert.equal((await raw2(TASKS_PATH, `127.0.0.1:${new URL(server2.base).port}`)).status, 401, '回环但错 token 仍 401（鉴权层不变）');
+  } finally {
+    withToken.dispose();
+    await server2.close();
+  }
 });
