@@ -580,6 +580,15 @@ function parseRetryAfterMs(headers: Record<string, string>): number | null {
  * 内联 `apiKey` 优先（单 key 便捷形态），否则 `apiKeyEnvs ?? [apiKeyEnv]`
  * 逐个读环境变量（缺值/空值跳过）。返回空数组 = 无可用 key（调用方按 §14.2
  * 拒绝启用该 upstream）。value 只在内存流转，绝不进审计/日志/错误响应。
+ *
+ * AG-14 口径诚实化（cordis.patch.yml「经 ctx.credentials 按请求解析」承诺的
+ * 实况边界）：本解析读的是**进程环境（process.env）**，不是 dsh credentials
+ * provider 存储——apiKeyEnv 若指向存进凭据库的 ref（同名进程环境变量不存在）
+ * 将永远解析不到（该 upstream 503 UPSTREAM_FAILED 响亮失败，不静默）。key 清单
+ * 在网关启动时一次性解析进 KeyPool（env 变化需重启，见 keyPools 构建处）；
+ * ctx.credentials 接线需要壳层把服务实例注入 GatewayConfig（types.ts 契约 +
+ * index.ts 组装面均不在本批边界），当前未接——yml 注释口径的最终对齐由契约
+ * 面批次统一处理。
  */
 function keyEntriesOf(upstream: UpstreamConfig): Array<{ name: string; value: string }> {
   if (typeof upstream.apiKey === 'string' && upstream.apiKey !== '') {
@@ -1859,11 +1868,17 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
   audit.write({ event: 'listening', port: actualPort, mode: cfg.gateway.mode })
 
   // ---- admin token 自曝 + 落盘（v0.20.1 D2b：已确认 primary 才执行）----
+  // AG-13：① POSIX mode 0600 在 Windows 被 libuv 忽略（文件保护实际依赖目录
+  // ACL——logDir 惯例位于用户/配置目录，继承用户级 ACL）；② logDir 缺省时不再
+  // 回退 process.cwd()（网关可能被任意 cwd 启动，token 文件会污染业务目录）——
+  // 缺省只走 stderr 自曝（§14.2 的机器可读通道不受影响）。
   if (cfg.adminToken === undefined && process.env.AGENTOS_ADMIN_TOKEN === undefined) {
     process.stderr.write(`[agentos] admin token (auto-generated): ${adminToken}\n`)
-    try {
-      await writeFile(join(cfg.logDir ?? process.cwd(), 'gateway-token.txt'), adminToken + '\n', { encoding: 'utf8', mode: 0o600 })
-    } catch { /* 运行目录不可写时仅 stderr */ }
+    if (cfg.logDir !== undefined) {
+      try {
+        await writeFile(join(cfg.logDir, 'gateway-token.txt'), adminToken + '\n', { encoding: 'utf8', mode: 0o600 })
+      } catch { /* 运行目录不可写时仅 stderr */ }
+    }
   }
 
   // ---- §29.4-13 容量探测（默认 off；boot 期外部副作用交运维显式开启）----

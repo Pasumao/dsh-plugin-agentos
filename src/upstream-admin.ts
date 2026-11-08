@@ -12,8 +12,9 @@
  *      （gateway.ts `new URL(upstream.baseUrl)` / `apiKeyOf(upstream)` /
  *      `upstreamPathOf`），字段赋值即对**新请求**生效；在途请求继续用旧值跑完。
  *      baseConcurrency 只进覆盖文件（unit 启动构建，重启生效）。
- *   密文纪律（§14.2）：内联 apiKey 只进覆盖文件（0600）与内存，绝不进
- *   stderr / status 载荷（status 只回 hasInlineKey 布尔）。
+ *   密文纪律（§14.2）：内联 apiKey 只进覆盖文件与内存，绝不进
+ *   stderr / status 载荷（status 只回 hasInlineKey 布尔）。0600 在 Windows
+ *   不生效（AG-13 口径：libuv 忽略 mode 位，保护靠目录 ACL——见 saveUpstreamOverride）。
  */
 import { mkdir, rename, writeFile } from 'node:fs/promises'
 import { readFileSync } from 'node:fs'
@@ -214,7 +215,13 @@ export function mergeUpstreamOverride(
 // <path>.tmp 会互相覆盖中间态——总校验 P3；链上失败不传染，各调用方拿各自成败）。
 let overrideSaveChain: Promise<void> = Promise.resolve()
 
-/** 覆盖文件原子写（tmp + rename，0600——内联 key 只落此处，§14.2）。 */
+/**
+ * 覆盖文件原子写（tmp + rename——内联 key 只落此处，§14.2）。
+ * AG-13 口径诚实化：mode 0600 仅在 POSIX 生效；Windows 上 libuv 忽略 mode 位，
+ * 文件保护实际依赖目录 ACL（覆盖文件落 logDir，惯例位于用户/配置目录，继承
+ * 用户级 ACL）。POSIX/Windows 均不承诺「仅 owner 可读」之外的保证——内联 key
+ * 的根防线仍是「能不落盘就不落盘」（apiKeyEnv 引用形态优先）。
+ */
 export function saveUpstreamOverride(
   path: string | null,
   upstreams: Record<string, UpstreamPatch>,
