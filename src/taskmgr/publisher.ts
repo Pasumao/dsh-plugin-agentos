@@ -48,6 +48,9 @@ export class TaskPublisher {
   #subscribers = new Set<TaskFrameListener>();
   #nextSeq = 1;
   #lastFrame: TaskWireFrame | null = null;
+  /** AG-23：refresh 重入护栏——冷缓存首秒 sources >1s 时每 tick 叠一个新刷新
+   * （listSessions 全语料 + 标题折叠并发风暴）；在刷期间后续 tick 直接跳过。 */
+  #refreshing = false;
 
   constructor(options: TaskPublisherOptions) {
     this.#sources = options.sources;
@@ -61,25 +64,35 @@ export class TaskPublisher {
   }
 
   /**
-   * 拉源 → 聚合 → 差量；有变化才广播。返回本帧；零变化返回 null。
+   * 拉源 → 聚合 → 差量；有变化才广播。返回本帧；零变化或**已在刷中**返回 null。
    * 任一 source 抛错按空值兜底（聚合层 catch——网关/池未起不炸刷新循环）。
+   * AG-23：seq 发帧时现取（await 聚合窗口内 snapshot() 可能消耗号码——旧实现
+   * 「先捕获后回写 seq+1」会造成 seq 重复/回退，SSE 客户端按 (ts,seq) 去重丢帧）。
    */
   async refresh(): Promise<TaskWireFrame | null> {
-    const seq = this.#nextSeq;
-    const reds: RedEntry[] = this.#reds.list(this.#now());
-    const snapshot = await aggregateSnapshot(this.#sources, reds, { seq, now: this.#now });
-    const result = this.#engine.push(snapshot);
-    if (!result.changed) return null;
-    this.#nextSeq = seq + 1;
-    this.#lastFrame = result.frame;
-    for (const fn of [...this.#subscribers]) {
-      try {
-        fn(result.frame);
-      } catch {
-        // 订阅者异常不反噬发布面（慢/坏消费者自生自灭，route 侧 res 关闭退订）
+    if (this.#refreshing) return null;
+    this.#refreshing = true;
+    try {
+      const reds: RedEntry[] = this.#reds.list(this.#now());
+      const snapshot = await aggregateSnapshot(this.#sources, reds, { seq: this.#nextSeq, now: this.#now });
+      snapshot.seq = this.#nextSeq++; // 发帧时现取（重戳 await 窗口内的漂移）
+      const result = this.#engine.push(snapshot);
+      if (!result.changed) {
+        this.#nextSeq--; // 未发帧不消耗号（保持「仅发帧消耗」口径；此段无 await 无竞争）
+        return null;
       }
+      this.#lastFrame = result.frame;
+      for (const fn of [...this.#subscribers]) {
+        try {
+          fn(result.frame);
+        } catch {
+          // 订阅者异常不反噬发布面（慢/坏消费者自生自灭，route 侧 res 关闭退订）
+        }
+      }
+      return result.frame;
+    } finally {
+      this.#refreshing = false;
     }
-    return result.frame;
   }
 
   /** 壳层心跳入口（1s 循环调用；语义同 refresh——预留降频判定挂点）。 */

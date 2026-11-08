@@ -20,8 +20,10 @@
  *   - 累计回退（网关重启/身份台账驱逐重建）→ 重置该身份基线，不产生负增量。
  *   - 基线每帧无条件前移到观察值（0 运行丢增量不累积到下一帧——「丢了就是丢了」，
  *     避免陈旧增量污染后续归因）。
- *   - 会话归因累计只在增量到达时前进；会话消失不清零（重开面板仍见历史累计），
- *     但维护 lastAdvance，>5min 未动且不在运行集 → 回收（有界纪律，防 Map 无限涨）。
+ *   - 会话归因累计只在增量到达时前进；会话消失（不运行且 5min 无增量）后与
+ *     lastActive/shared 一并回收（AG-28 有界纪律：#cumulative 此前漏回收，
+ *     长驻 Map 无限涨；代价 = 闲置会话重开面板归因累计清零，wire 上 ghost 行
+ *     本就不显示，实际消费面无损）。
  */
 
 /** 归因观察入参（每帧一次；identityTokens 来自 schedulerStats 归一化种子）。 */
@@ -113,11 +115,17 @@ export class TokenAttributor {
       if (!this.#lastActive.has(sid)) this.#lastActive.set(sid, now);
     }
 
-    // ---- 回收（有界：不运行且 5min 无增量的会话状态出账；累计值保留到会话行消失）----
+    // ---- 回收（有界纪律：不运行且 5min 无增量的会话状态与归因累计一并出账。
+    // AG-28：#cumulative 此前永不回收（与头注「有界纪律」矛盾）——每次归因过的
+    // 会话永久驻留 Map，长驻进程线性涨。回收条件 = 会话不在运行/粘滞集且 5min
+    // 无增量（= 会话行已从 wire 消失的代理判定，v0.14.1 起 ghost 行不进 wire，
+    // 面板不再消费该条目）。副作用：闲置 >5min 的会话重开面板归因累计清零——
+    // 有界化换显示陈旧值，与头注既定设计一致。）----
     for (const [sid, at] of this.#lastActive) {
       if (!candidates.has(sid) && now - at > IDLE_RECYCLE_MS) {
         this.#lastActive.delete(sid);
         this.#shared.delete(sid);
+        this.#cumulative.delete(sid);
       }
     }
 

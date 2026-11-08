@@ -667,3 +667,58 @@ test('v0.16.0 rows：identityTokensOut → 行 tokensOutputTotal（精确行挂�
   assert.equal(estRow.tokensEst, true);
   assert.equal('tokensOutputTotal' in estRow, false, '归因行无 output 拆分');
 });
+
+// ================= AG-23：seq 发帧现取 + refresh 重入护栏 =================
+
+test('AG-23 refresh 重入护栏：慢 source 在刷期间后续 refresh 返回 null（不叠风暴）', async () => {
+  let resolveFirst = null;
+  const gate = new Promise((resolve) => { resolveFirst = resolve; });
+  let calls = 0;
+  const publisher = new TaskPublisher({
+    sources: {
+      sessions: async () => { calls += 1; if (calls === 1) await gate; return [{ sessionId: 's1', name: 'a', status: 'running', parentSessionId: null, children: 0 }]; },
+      schedulerStats: async () => null,
+      attributedTokens: () => null,
+      consoleJobs: () => [],
+      memStat: () => null,
+      recentTokens: () => [],
+    },
+  });
+  const first = publisher.refresh();
+  const second = await publisher.refresh();
+  assert.equal(second, null, '在刷期间的重入直接跳过');
+  resolveFirst();
+  const frame = await first;
+  assert.notEqual(frame, null, '首个 refresh 照常出帧');
+  assert.equal(calls, 1, 'sources 只被拉了一轮（不叠并发风暴）');
+});
+
+test('AG-23 seq 发帧现取：聚合 await 窗口内 snapshot() 消耗号码不造成 seq 重复/回退', async () => {
+  let resolveGate = null;
+  const gate = new Promise((resolve) => { resolveGate = resolve; });
+  let round = 0;
+  const publisher = new TaskPublisher({
+    sources: {
+      sessions: async () => {
+        round += 1;
+        if (round === 1) await gate; // 首轮挂在 await 窗口
+        return [{ sessionId: 's' + round, name: 'r' + round, status: 'running', parentSessionId: null, children: 0 }];
+      },
+      schedulerStats: async () => null,
+      attributedTokens: () => null,
+      consoleJobs: () => [],
+      memStat: () => null,
+      recentTokens: () => [],
+    },
+  });
+  const slowRefresh = publisher.refresh(); // seq 占位 1，await 中
+  const snap = await publisher.snapshot(); // 窗口内 snapshot 独占 1 号（#nextSeq 推进到 2）
+  assert.equal(snap.seq, 1, 'snapshot 独占 1 号');
+  resolveGate();
+  const frame1 = await slowRefresh;
+  // 旧实现：帧带 await 前捕获的 1 号 + 回写 #nextSeq=2 → 与 snapshot 撞号 1。
+  // 修复：发帧时现取重戳。
+  assert.equal(frame1.seq, 2, '发帧时现取（不与 await 窗口内 snapshot 撞号）');
+  const frame2 = await publisher.refresh();
+  assert.equal(frame2.seq, 3, '下一帧单调推进不回退');
+});
