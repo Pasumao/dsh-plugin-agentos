@@ -389,3 +389,74 @@ test('B9 legacy 两形态字节回归：{path} 无 pool 字段、{path, poolId} 
   await m1.dispose();
   await m2.dispose();
 });
+
+// ---------- C. AG-18 绑定表上界（全量审计 2026-11-07 调度内核批） ----------
+
+function singleMemberManager(persist, nowFn) {
+  const m = new PoolManager({
+    pools: [{ id: 'lit', members: ['c1'] }],
+    ...(persist !== undefined ? { persist } : {}),
+    now: nowFn,
+  });
+  m.updateMembers([
+    { id: 'c1', class: 'little', semCurrent: 2, busy: 0, queueLen: 0, breakerOpen: false, inRegistry: true },
+  ]);
+  return m;
+}
+
+test('C-AG18 绑定表上界：运行期写入超 4096 封顶，t 最老被淘汰、最新存活（对照 lastBySid 有界纪律）', () => {
+  let t = NOW;
+  const m = singleMemberManager(undefined, () => t);
+  // 4100 个不同键，t 逐条递增（= 绑定建立时刻序）
+  for (let i = 0; i < 4100; i++) {
+    t = NOW + i;
+    assert.equal(m.setBinding('lit', `pfx:k${i}`, 'c1'), true);
+  }
+  const view = m.affinityView();
+  assert.equal(view.pools.lit.bindings, 4096, '上界封顶（BINDING_MAP_CAP = 4096，与 SID_TRACK_CAP 同级）');
+  // 淘汰按 t 最老：k0..k3（最早的 4 条）出局，其余存活
+  assert.equal(m.dropBinding('lit', 'pfx:k0'), false, '最老键 k0 已被淘汰');
+  assert.equal(m.dropBinding('lit', 'pfx:k3'), false, '最老 4 条全部淘汰');
+  assert.equal(m.dropBinding('lit', 'pfx:k100'), true, '中间键存活');
+  assert.equal(m.dropBinding('lit', 'pfx:k4099'), true, '最新键存活');
+  assert.equal(m.affinityView().pools.lit.bindings, 4094);
+});
+
+test('C-AG18 落盘同步封顶：超界淘汰后的持久化文件行数 ≤ 上界（落盘不膨胀），其余行字段原样', async () => {
+  let t = NOW;
+  const { store, io } = memIo();
+  const m = singleMemberManager({ path: '/x/pool.json', io }, () => t);
+  for (let i = 0; i < 4100; i++) {
+    t = NOW + i;
+    m.setBinding('lit', `pfx:k${i}`, 'c1');
+  }
+  await m.flush();
+  const parsed = JSON.parse(store.get('/x/pool.json'));
+  assert.equal(parsed.version, 1);
+  assert.equal(parsed.bindings.length, 4096, '落盘行数封顶（无界增长 + 落盘膨胀回归）');
+  const ks = new Set(parsed.bindings.map((r) => r.k));
+  assert.equal(ks.has('pfx:k0'), false, '被淘汰键不落盘');
+  assert.equal(ks.has('pfx:k4099'), true, '最新键落盘');
+  const row = parsed.bindings.find((r) => r.k === 'pfx:k4099');
+  assert.deepEqual(Object.keys(row), ['k', 'member', 't'], '行形状不变（持久化语义不破坏）');
+  assert.equal(row.member, 'c1');
+  assert.equal(row.t, NOW + 4099);
+});
+
+test('C-AG18 escalate 随迁写入同走上界入口：随迁绑定落在 to 池且不破既有池语义', () => {
+  let t = NOW;
+  const m = new PoolManager({
+    pools: [{ id: 'lit', members: ['c1'] }, { id: 'big', members: ['g1'] }],
+    now: () => t,
+  });
+  m.updateMembers([
+    { id: 'c1', class: 'little', semCurrent: 2, busy: 0, queueLen: 0, breakerOpen: false, inRegistry: true },
+    { id: 'g1', class: 'big', semCurrent: 2, busy: 0, queueLen: 0, breakerOpen: false, inRegistry: true },
+  ]);
+  m.setBinding('lit', 'pfx:esc1', 'c1');
+  const ev = m.applyEscalation({ key: 'pfx:esc1', fromPool: 'lit', fromMember: 'c1', toPool: 'big', toMember: 'g1' });
+  assert.notEqual(ev, null);
+  assert.equal(m.affinityView().pools.lit.bindings, 0, 'from 池绑定随迁删除');
+  assert.equal(m.affinityView().pools.big.bindings, 1, 'to 池随迁写入（走 setBindingBounded）');
+  assert.equal(m.dropBinding('big', 'pfx:esc1'), true, '随迁绑定可正常操作');
+});

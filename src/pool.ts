@@ -266,6 +266,10 @@ const PERSIST_VERSION = 1;
 const WINDOW_CAP = 64;
 /** sid→成员 漂移追踪上限（FIFO 逐出，防长会话进程内存无界）。 */
 const SID_TRACK_CAP = 4096;
+/** 每池绑定表容量上界（AG-18，与 SID_TRACK_CAP 同级的有界纪律）：pfx/sess 键
+ * 空间随请求（一次性会话）无界增长，连带落盘文件同步膨胀。超界按 t（绑定
+ * 建立/改派时刻）淘汰最老条目——θ 改派随迁会刷新活跃绑定的 t，天然靠后。 */
+const BINDING_MAP_CAP = 4096;
 /** 最近迁移环形缓冲（C10 CACHE_CHURN 消费用，§29.4-10 ≤32）。 */
 const MIGRATION_RING_CAP = 32;
 
@@ -419,6 +423,28 @@ export class PoolManager {
   }
 
   // ---------- 绑定键（§5.8.3 绑定键 / 会话盐子键） ----------
+
+  /**
+   * 绑定写入统一入口（AG-18 有界纪律）：所有运行期绑定写入（首次绑定 / failover
+   * 重绑 / θ 改派随迁 / escalate 随迁 / 人工改绑）都走这里；超 BINDING_MAP_CAP
+   * 时按 t 淘汰最老条目（O(n) 一次扫描只在满表越界时发生）。boot 加载路径不走
+   * 此方法（历史文件如实装载，增长面由运行期写入收口）。
+   */
+  private setBindingBounded(pool: PoolState, key: string, member: string): void {
+    pool.bindings.set(key, { member, t: this.now() });
+    if (pool.bindings.size <= BINDING_MAP_CAP) return;
+    // 淘汰 t 最老的一条（排除刚写入的本条——假时钟回拨时本条可能 t 最小，
+    // 删自己等于白写；宁可删次老也不让本次绑定即写即丢）。
+    let victim: string | null = null;
+    let victimT = Number.POSITIVE_INFINITY;
+    for (const [k, b] of pool.bindings) {
+      if (k !== key && b.t < victimT) {
+        victimT = b.t;
+        victim = k;
+      }
+    }
+    if (victim !== null) pool.bindings.delete(victim);
+  }
 
   /**
    * 计算绑定键与所属类：
@@ -634,7 +660,7 @@ export class PoolManager {
         }
         if (emptiest !== member) {
           events.push(this.emitMigrate(target.id, k ?? '', member, emptiest, 'theta-drift'));
-          target.bindings.set(k ?? '', { member: emptiest, t: this.now() });
+          this.setBindingBounded(target, k ?? '', emptiest); // AG-18：随迁写入走上界
           this.schedulePersist();
           member = emptiest;
         }
@@ -645,7 +671,7 @@ export class PoolManager {
       if (member !== null) {
         if (k !== null) {
           // 首次绑定 / failover 重绑：写表但**不计数**（§5.8.3 计数定版）
-          target.bindings.set(k, { member, t: this.now() });
+          this.setBindingBounded(target, k, member); // AG-18：绑定写入走有界上界
           this.schedulePersist();
         }
         if (failedFrom !== null) {
@@ -785,7 +811,7 @@ export class PoolManager {
     if (k !== null) {
       const from = this.pools.get(args.fromPool.toLowerCase());
       from?.bindings.delete(k);
-      to.bindings.set(k, { member: args.toMember.toLowerCase(), t: this.now() });
+      this.setBindingBounded(to, k, args.toMember.toLowerCase()); // AG-18：随迁写入走上界
       this.schedulePersist();
     }
     return this.emitMigrate(to.id, k ?? '', args.fromMember, args.toMember, 'escalate');
@@ -903,7 +929,7 @@ export class PoolManager {
     const pool = this.pools.get(poolId.toLowerCase());
     const m = memberId.toLowerCase();
     if (pool === undefined || !pool.members.includes(m)) return false;
-    pool.bindings.set(key, { member: m, t: this.now() });
+    this.setBindingBounded(pool, key, m); // AG-18：人工改绑同走上界
     this.schedulePersist();
     return true;
   }
