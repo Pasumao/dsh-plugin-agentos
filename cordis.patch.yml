@@ -13,9 +13,10 @@
 #  - **单 upstream = 单账号一个插槽**（§5.8）：并发是 per-upstream 信号量，同账号
 #    开两个 alias 会各自 N 并发、合计翻倍顶爆账号上限。批次优先级在同一 unit 内的
 #    high/normal/batch 三级子队列照常生效（§5.4），无需第二个 alias。
-#  - API key 读凭据引用（apiKeyEnv 指向 ctx.credentials 的 ref 或同名环境变量；
-#    经 ctx.credentials 按请求解析，本插件不经手 key 明文）。ref 缺失时该 upstream
-#    按 §14.2 拒绝启用（503 UPSTREAM_FAILED，不炸宿主）。
+#  - API key 读环境变量（apiKeyEnv = 进程环境变量名；内核批 AG-14 口径诚实化：
+#    实况为**启动期一次性 process.env 解析**，不走 ctx.credentials——把 ref 存进
+#    dsh 凭据库永远解析不到，轮换须重启。本插件仍不经手 key 明文；env 缺失时该
+#    upstream 按 §14.2 拒绝启用（503 UPSTREAM_FAILED 响亮失败，不炸宿主）。
 #  - 端点二选一（rewrite 把 /v1 前缀改写到对应版本路径，GLM 例）：
 #      编码计划 key → rewrite to: /api/coding/paas/v4
 #      普通API key  → rewrite to: /api/paas/v4
@@ -49,7 +50,7 @@
       name: dsh-plugin-agentos
       config:
         port: 8391
-        # usageInjection: auto —— ⚠️ 顶层键（与 port 同级，gateway.ts parseConfig 读
+        # usageInjection: auto —— ⚠️ 顶层键（与 port 同级，gateway.ts normalizeConfig 读
         # raw['usageInjection']；放 gateway: 块内会被静默忽略）。缺省 'off' 时流式请求
         # 不注入 stream_options.include_usage，部分上游不回 usage chunk ⇒ 身份台账
         # tokens 恒 0 ⇒ 面板 tok/s / 累计 token 全零。上游确认支持 include_usage 再开。

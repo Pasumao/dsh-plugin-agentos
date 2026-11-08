@@ -1,5 +1,85 @@
 # Changelog
 
+## 0.20.6（全量审计第二波：余项批 P2×14 + P3 面批 + 内核批收尾）
+
+> 2026-11-08。全量审计（reports/全量审计-2026-11-07.md）第二波收口：余项批
+> P2×14（AG-11/15/19/20/21/22/23/24/25/27/28/29/30/31）+ P3 面批（壳层观测/
+> 客户端/工程/文档 21 条，含内核批移交项）+ 内核批四连（AG-13/14/26 + P3 内核项，
+> commit 6440a44/59c8c92/4810c60/6ce5ac6）。测试 896/0 全绿（第二波基线 888 +
+> 新增回归 8）、build/selfcheck（15 项）通过。按主题归组：
+
+- **console 托管（AG-19/20/21/22/27 + P3）**：handshake `!wrote` 路径 TDZ
+  ReferenceError（done 闭包引后声明的 guard——壳秒亡形态 sync job 永挂 + 池位
+  泄漏）→ guard 提前声明；`void this.execJob` 无兜底 catch → 落 failed 终态
+  （不再 unhandledRejection）；子进程 stdin 补 error 监听（EPIPE 异步冒出 =
+  uncaughtException 窗口免疫）；F12 归档互锁上报对齐 workspace 契约
+  `{id, label}`（此前 `{jobId, elapsedMs}` 渲染不出条目）；consoleJobIndex
+  幽灵条目三路收口（status throw 先除名 + 1s tick 对账扫——归档降级/无人轮询
+  的 plain async 不再虚高「在途」列）；job 输出双通道有界化（尾部环形缓冲
+  ≤500 行 + tailLines 钳上界 + 攒批冲刷——全量驻内存与逐行同步写收口，
+  logBytes/status 增量语义逐位保留）；mem_alloc bytes 非法值结构化报错
+  （MEM_BAD_ARG，不再静默归 0）。
+- **taskmgr/归因（AG-23/28 + P3-17 定位）**：publisher seq 发帧时现取（await
+  聚合窗口内 snapshot() 消耗号码不再造成 seq 重复/回退——SSE 按 (ts,seq) 去重
+  丢帧收口）+ refresh 重入护栏（慢 source 首秒不叠并发风暴）；TokenAttributor
+  #cumulative 回收（5min 闲置 + 不在运行集——头注「有界纪律」补齐）。P3-17
+  unattributed 跨 boot 重复计数定位在 reconcile.ts（禁区文件）——已诊断未修，
+  见报告。
+- **mem（AG-24/25 + P3-18）**：persist 池内判定 Windows 大小写不敏感比较 +
+  拒 \\?\\ 扩展路径（大小写变体直写 pool.json 毁台账的旁路封死）；
+  reclaimOrphans 启动接线（池首建即清扫崩溃残留；alive 集 = 当前 agents 活会话
+  探测，探测失败宁漏勿删）；memStat 行级分母改所属池自身 limit（Σ 各池 limit
+  稀释多池行级占用率）。
+- **mix 通道（AG-29/30/31 + P3-15/16/19/26/27）**：注册态绑定 llm 实例身份
+  （服务重建后重挂，replace 静默吃 REGISTRATION_DISPOSED 不再翻假 registered）+
+  探测/inject 同 tick 双入口护栏（输家 note 残留收口）；注册 effect 挂 llm 服务
+  ctx 不随插件卸载（dsh-llm registerAdapter = this.ctx.effect 实证）→ 清理面
+  显式 release handle（旧闭包跨重载接单 + DUPLICATE_ADAPTER 恒吞收口）；清退
+  交叉核对 listConfigurableProviders（瞬时缺席 ≠ 目录删除，用户决策字段
+  concurrency/autoModel 保住；旧宿主形态 + 空表保守跳过）；boundCount 过滤
+  TTL 过期绑定；dropProvider 等位 flush 翻契约码 MIX_NO_UPSTREAM（此前普通
+  Error 归一 UNKNOWN）；统计补 cacheRead/cacheWrite 计账（计费输入三字段口径）
+  + aborted 独立桶（不再静默计入 ok）；mix-upstream-set 的 autoModel 补「须在
+  models 内」校验 + 执行期回退首模型改响亮 stderr（不再静默）；
+  MixUpstreamPatch 类型补 autoModel（与白名单漂移收口）。
+- **鉴权链补口（AG-11/15 + P3-29）**：taskmgr 动作口 token-pending 闸——生成态
+  回灌前（及 degraded / client 模式永不回灌形态）动作口 503（GET/SSE 读面照常
+  与 status readonly 档同口径；C-1 面板自举不受影响——自举后动作口带 Bearer）；
+  配置态 adminToken 部署的面板第三条 token 来源（设置页手动粘贴 + localStorage
+  持久 + 采纳即重连 + 401 指引文案；AG-15 实证：配置态不经 status 披露 = 面板
+  两条既有来源全接不到 → SSE 401 死循环无指引）；status readonly 档拓扑脱敏
+  （upstreamDetails/providers/mix 明细仅 full 档披露，AG-4 残余风险①收口）。
+- **客户端（P3-22/23/24/25）**：applyDelta 红灯清除按条目结构匹配（复合键首管
+  切分在 key 含 "|" 时静默落空——审计条目实况定位在 lib/client.js）；动作回执
+  链卸载守卫 + UpstreamCard 草稿随外部刷新回填；SSE 断线/401 自管指数退避
+  （1s→30s 封顶，替代原生固定 ~3s 重连的匀速打点）；降级占位文案拆分（环境
+  不支持 ≠ 网关未启用）。
+- **壳层观测（P3-21/19 等）**：sessionCwd/titleCache/gone 三容器有界化
+  （LRU/FIFO/TTL 收缩）；mem_alloc 结构化报错（见 console 组）。
+- **内核批四连（609 行归 6440a44/59c8c92/4810c60/6ce5ac6，此处归档）**：
+  AG-13 0600 Windows 失效口径诚实化（+icacls ACL 收敛）；AG-14 apiKeyEnv 实况
+  边界（启动期一次性 process.env 解析，不走 ctx.credentials——注释与
+  cordis.patch.yml 同步诚实化）；AG-26 break 事实接线（gateway 补账实例
+  persistKinds=['break']，DESIGN.md §29.4-4 口径同步修正）+ 台账有界化/轮转；
+  P3 内核项：审计 dropped 按行计数/哨兵睡眠唤醒恢复/identityLedger 驱逐纪律/
+  Unit 时钟贯通/selfcheck 口径等。
+- **工程与文档（P3-28/30/31/32/33/34）**：?token= 查询参数折衷理由备案（SSE
+  无头通道行业标准 + 回环单机 + 每启动轮换缓解）；engines.node 升 >=21
+  （node --test glob 需 Node≥21，与 >=18 口径矛盾收口；桌面捆绑 Node 满足）；
+  注释漂移批（cordis.patch.yml parseConfig→normalizeConfig、console Ctrl+C
+  等价措辞诚实化、jobs/<id>.log 轮转措辞、P3-32 凭据口径同步）；DESIGN.md
+  §29.4-4 break 接线史实修正；**dev-kb 反向修复**（sidebar-right guide 契约
+  单对象→数组，中英两版，dev-kb 仓 commit 83d63a5——上游 refresh-kb 同步可能
+  覆盖）。
+- **决策备案（AG-6 后续 + dsh-llm 不迁 peer）**：桌面实况三方核验——宿主捆绑
+  dsh-llm 0.2.2-rc.1（app.asar 解包，LlmRuntime.listModels 完整实现）、desktop
+  profile 挂载副本 0.2.1-rc.5（含 listModels）、插件 dev 依赖 0.2.1-rc.5。AG-6
+  修复在桌面为**全功能路径**（host 服务方法在场），无降级。不迁 peer+dev：peer
+  运行时解析落宿主实例（0.2.2-rc.1），插件 dist 按 rc.5 类型编译/测试——基类
+  身份与行为随宿主升级漂移无锁步保障；现有 exact-pin 副本仅承担
+  LlmAdapter/LlmError 类来源（按 code 比较，类身份分裂实害有限），服务面 API
+  （ctx.get('llm')）恒由宿主提供与本依赖无关。
+
 ## 0.20.5（全量审计修复批：调度内核 P0×2 + P1×5 + 宿主壳层/鉴权/生命周期/工程 P1×7 + P2×3）
 
 > 2026-11-08。全量代码审计（`reports/全量审计-2026-11-07.md`）两批修复收口：
