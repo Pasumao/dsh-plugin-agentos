@@ -448,14 +448,20 @@ export class PoolManager {
 
   /**
    * 计算绑定键与所属类：
-   * - session-chain 档且有会话头 → `sess:<头原文>`（类 = 键本身，singleton 类不参与塌缩）；
+   * - session-chain 档且有会话头 → `sess:<sha16(sid)>`（类 = 键本身，singleton 类不参与塌缩）；
    * - 否则前缀档：messages 非数组 / JSON.stringify 抛错（循环引用等）→ null（不绑定，
    *   每请求现选）；合法 → `pfx:<sha256(前 prefixBytes 字节) 前 16 hex>`，带会话头时
-   *   恒加盐子键 `pfx:<hash>:sess:<sid>`（每会话独立绑定；盐子键存在性不随热类翻转）。
+   *   恒加盐子键 `pfx:<hash>:sess:<sha16(sid)>`（每会话独立绑定；盐子键存在性不随
+   *   热类翻转）。
+   * P3（安全卫生）：sid 一律 sha16 哈希——绑定表会随 pool.json 落盘/进 stats
+   * 视图，原文 sid 是外部会话标识（不该外泄）；哈希稳定（同 sid 同键），
+   * 绑定/随迁/对账语义不变。与 gateway.ts 身份键盐子键同域同宽（同一 sid 在
+   * 两处派生同哈希）。
    */
   private computeKey(pool: PoolState, messages: unknown, sid: string): { key: string; classId: string } | null {
-    if (pool.affinity === 'session-chain' && sid !== '') {
-      const key = `sess:${sid}`;
+    const sidHash = sid !== '' ? createHash('sha256').update(sid, 'utf8').digest('hex').slice(0, 16) : '';
+    if (pool.affinity === 'session-chain' && sidHash !== '') {
+      const key = `sess:${sidHash}`;
       return { key, classId: key };
     }
     if (!Array.isArray(messages)) return null;
@@ -468,7 +474,7 @@ export class PoolManager {
     const bytes = Buffer.from(json, 'utf8').subarray(0, pool.prefixBytes);
     const hash = createHash('sha256').update(bytes).digest('hex').slice(0, 16);
     const base = `pfx:${hash}`;
-    if (sid !== '') return { key: `${base}:sess:${sid}`, classId: base };
+    if (sidHash !== '') return { key: `${base}:sess:${sidHash}`, classId: base };
     return { key: base, classId: base };
   }
 

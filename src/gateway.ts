@@ -58,7 +58,11 @@ const PRIORITIES: readonly string[] = ['high', 'normal', 'batch']
 const AUDIT_TIMER_MS = 250
 
 /** 契约错误码 → HTTP 状态（§5.12 错误语义映射，v1 精简表）。 */
-const FRAME_STATUS: Record<ErrorCode, number> = {
+// REQUEST_OVERSIZE（P3）：请求体超 MAX_BODY_BYTES 的专用码——此前挂 ADMISSION_TIMEOUT
+// （503 + Retry-After 的准入超时契约行）污染准入超时对账口径（E11 格 2）。该码不在
+// types.ts ErrorCode 11 码契约面（禁区面），故 FRAME_STATUS 键类型放宽为 string 直挂
+// 413；ERROR_CONTRACT（errors.ts）不收录——它只经 frameOf 出帧，无 Retry-After 语义。
+const FRAME_STATUS: Record<string, number> = {
   QUEUE_TIMEOUT: 503,
   ADMISSION_TIMEOUT: 503,
   BACKPRESSURE: 429,
@@ -70,6 +74,7 @@ const FRAME_STATUS: Record<ErrorCode, number> = {
   KILLED_OVERSIZE: 502,
   WATCHDOG: 504,
   GATEWAY_DISABLED: 503,
+  REQUEST_OVERSIZE: 413,
 }
 
 const isObj = (v: unknown): v is Record<string, unknown> =>
@@ -522,7 +527,7 @@ function frameOf(e: unknown): ErrorFrame | null {
     const detail = (e as { detail?: unknown }).detail
     const retryAfterMs = (e as { retryAfterMs?: unknown }).retryAfterMs
     const frame: ErrorFrame = {
-      status: FRAME_STATUS[c],
+      status: FRAME_STATUS[c] ?? 500,
       code: c,
       detail: typeof detail === 'string' ? detail : String((e as Error)?.message ?? c),
     }
@@ -556,8 +561,11 @@ function readRawBody(req: IncomingMessage): Promise<Buffer> {
       total += c.length
       if (total > MAX_BODY_BYTES) {
         const err: Error & { code?: string } = new Error('request body exceeds 16MB')
-        err.code = 'ADMISSION_TIMEOUT' // v1 无独立 OVERSIZE 码：按准入拒绝语义处理
-        req.destroy()
+        err.code = 'REQUEST_OVERSIZE' // P3：专用码 413——不再冒用 ADMISSION_TIMEOUT 污染准入超时对账
+        // pause 而非 destroy：destroy 会让 413 帧永远发不出去（客户端只见连接
+        // 重置）；背压暂停消费 → 上层出 413 帧后 res.end，由 http server 收尾
+        // 连接（请求未读完时响应结束 = 非 keep-alive 关闭）。
+        req.pause()
         reject(err)
         return
       }
@@ -784,6 +792,31 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
   // v0.20.1 DOC-2：轮转上限配置面接通（audit.maxFileBytes；undefined = AuditLog
   // 内建 16MiB 缺省，null = 关闭轮转）。
   const audit = new statsMod.AuditLog(cfg.logDir, cfg.audit.maxFileBytes !== undefined ? { maxFileBytes: cfg.audit.maxFileBytes } : {})
+  // ---- AG-26：DeliveryLedger break 事实接线（三事实对账缺一补齐）----
+  // 此前全 src 无 ledger.break( 调用：壳层主实例（index.ts）桥接 commit/deliver
+  // 后，非 ok 请求在台账恒 open（重启后 stale），「上游已计费但 dsh 没收到结果」
+  // 候选集被无交付请求淹没——对账信号失真。壳层实例在本批边界外不可动，网关侧
+  // 建补账实例：persistKinds=['break'] 只把 break 落进**同一个** delivery.ndjson
+  // （壳层落 commit/deliver，事实流水聚合不重复；append-only + 幂等 apply，重启
+  // loadExisting 重放可复原全集），内存视图由下方事件桥自建（本进程账，经
+  // /scheduler/stats 的 deliveryLedger 段可查）。break 时机 = 无交付离场：
+  //   timeout-kill（watchdog 击杀 §6.3）/ gate2-broken（PRIMITIVE_BROKEN /
+  //   KILLED_OVERSIZE，§6.4 原语异常终止——reconcile 头注钦点的 break 上游来源）
+  //   / GATE1_EXHAUSTED（传输层耗尽，连接未成）；upstream-5xx 与 429 透传有终态
+  //   响应交付，不 break（留 open→stale 候选，由 usage join 判定是否真计费）。
+  const reconcileMod = await import('./reconcile.js')
+  const ledgerBreak = new reconcileMod.DeliveryLedger({
+    ...(cfg.logDir !== undefined ? { path: join(cfg.logDir, 'delivery.ndjson') } : {}),
+    persistKinds: ['break'] as const,
+  })
+  scheduler.events.on('admission', (p) => {
+    if (p.action === 'admitted') {
+      try { ledgerBreak.commit(p.id, p.upstream) } catch { /* 对账面失败不阻断转发 */ }
+    }
+  })
+  scheduler.events.on('usage', (p) => {
+    try { ledgerBreak.deliver(p.id) } catch { /* 同上 */ }
+  })
   // P1 修复（v0.14.3）：启动即落盘运行时有效配置（normalizeConfig 后的最终值）。
   // 此前 NDJSON 无处可查有效配置（含热切换前基线），「deadline≥120s 却大量超时」
   // 这类问题只能存疑。不含 key/baseUrl 等敏感字段（§14.2 脱敏纪律）。
@@ -823,6 +856,7 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
   // 恒为负，自健康数据全成噪声（0.2.1 校对发现）。intervalMs 与外部拍频一致。
   const health = new statsMod.SelfHealth({ autoStart: false, intervalMs: AUDIT_TIMER_MS })
   const healthTimer = setInterval(() => { try { health.tick() } catch { /* 忽略 */ } }, AUDIT_TIMER_MS)
+  healthTimer.unref?.() // P3：health 采样拍不阻进程退出（dispose 有 clearInterval，unref 只防泄漏窗内拖住退出）
 
   // ---- 遥测接线（telemetry-notes §2.3 拓扑 + §6.2 直连）----
   identityLedger.attach(scheduler.events)
@@ -1077,6 +1111,13 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
         // §5.2（v0.11 中批⑦）：排队耗时分位段顶层直读（与 snap.scheduler 内同源）
         queue: snap.queue,
         probes: Object.fromEntries(probeResults),
+        // AG-26：交付对账段（网关侧补账实例的本进程视图；break 事实经此可查，
+        // 壳层主实例的跨进程账仍在 /agentos/status 的 ledger 段）。取数 fail-open。
+        deliveryLedger: (() => {
+          try {
+            return { snapshot: ledgerBreak.snapshot(), reconcile: ledgerBreak.reconcileReport().totals }
+          } catch { return undefined }
+        })(),
       })
       return
     }
@@ -1288,14 +1329,17 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
     // messages 前 512 字节全同 ⇒ pfx:<hash> 塌缩为同一身份（实测 163 请求中 153 个
     // 同键），per-identity DRR 公平在最需要它的场景完全失效。会话盐：上述任一
     // 会话头在场且身份档落在 prefix（pfx:*）时，身份键升级为
-    // `pfx:<hash>:sess:<sid>` —— 与 pool.ts computeKey 盐子键同形态（§5.8.3），
-    // scheduler DRR 按完整键串轮询 ⇒ 天然按会话公平；salted 键的 modeOfKey /
-    // identity-ledger 档位推导均按 pfx: 前缀判档，天然兼容。
-    // 头缺席时零变化；ext:/hdr:/rt: 档不受影响（auto 档下兼容头已由 identityOf
-    // 直接落 hdr:<sha16(sid)>，本就每会话独立）。
+    // `pfx:<hash>:sess:<sha16(sid)>` —— 与 pool.ts computeKey 盐子键同形态
+    //（§5.8.3），scheduler DRR 按完整键串轮询 ⇒ 天然按会话公平；salted 键的
+    // modeOfKey / identity-ledger 档位推导均按 pfx: 前缀判档，天然兼容。
+    // P3（安全卫生）：sess 后缀哈希化——此前为头原文，identity 键随审计行/
+    // identityLedger/stats 外泄原始会话 id；sha16 与 identityOf 的 hdr: 档同宽
+    // 同域（同一 sid 在两处派生同哈希），稳定可关联。头缺席时零变化；ext:/hdr:
+    // /rt: 档不受影响（auto 档下兼容头已由 identityOf 直接落 hdr:<sha16(sid)>，
+    // 本就每会话独立）。
     const sessionSalt = sessionSaltOf(req.headers)
     const identity = sessionSalt !== '' && identityBase.startsWith('pfx:')
-      ? `${identityBase}:sess:${sessionSalt}`
+      ? `${identityBase}:sess:${createHash('sha256').update(sessionSalt, 'utf8').digest('hex').slice(0, 16)}`
       : identityBase
 
     const simFault = process.env.SIM_FAULT === 'sched-error:1.0' // E10 注入钩子
@@ -1318,6 +1362,12 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
       returnBorrow() // §5.8.2/§5.8.3：借用离场即还（与槽位释放独立，先还额度再放槽）
       // id/identity 恒携带（left 事件与 admitted 对账平衡的必要条件，§3 inFlight）。
       try { scheduler.release(effectiveAlias, outcome, { id: requestId, identity, ...(extra ?? {}) }) } catch { /* 忽略 */ }
+      // AG-26：无交付离场 → break 事实（timeout-kill §6.3 / gate2-broken §6.4；
+      // GATE1_EXHAUSTED 在其抛出形态 catch 处单补——返回形态的 upstream-5xx 有
+      // 终态响应交付，不 break，留 open→stale 候选交 usage join 判定）。
+      if (outcome === 'timeout-kill' || outcome === 'gate2-broken') {
+        try { ledgerBreak.break(requestId, outcome) } catch { /* 对账面失败不阻断 */ }
+      }
     }
     /** 契约错误码 → §5.7 反馈分类（429 不经此路；PRIMITIVE_BROKEN/KILLED_OVERSIZE
      *  视 Gate2 已提交后中止——客户端已见部分响应，重试语义同断流）。 */
@@ -1595,6 +1645,10 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
           } catch (e) {
             const frame = frameOf(e)
             drop(frame ? outcomeOfCode(frame.code) : 'rate-limited')
+            // AG-26：GATE1_EXHAUSTED = 传输层耗尽（连接未成，无交付）→ break 事实。
+            if (frame?.code === 'GATE1_EXHAUSTED') {
+              try { ledgerBreak.break(requestId, 'GATE1_EXHAUSTED') } catch { /* 对账面失败不阻断 */ }
+            }
             // ---- P2.5 反馈升级：Gate1 重试耗尽（抛出形态）→ 换 big 重发一次 ----
             if (frame?.code === 'GATE1_EXHAUSTED' && tryEscalate()) continue outer
             if (frame) {
@@ -1754,7 +1808,7 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
             oversize: true,
             maxResponseBytes: cfg.gateway.maxResponseBytes,
           })
-          writeFrame(res, { status: FRAME_STATUS[code], code, detail: fwdDetail.error ?? code })
+          writeFrame(res, { status: FRAME_STATUS[code] ?? 502, code, detail: fwdDetail.error ?? code })
           return
         }
         if (clientGone) { audit.write({ event: 'REQUEST', outcome: 'client-gone', upstream: effectiveAlias, priority, queuedMs }); return }

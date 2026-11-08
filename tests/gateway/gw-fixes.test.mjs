@@ -184,3 +184,77 @@ test('AG-17: 直通（§5.10）中途上游错误 → 头已出时就地收尾�
     }
   })
 })
+
+test('P3-12: 请求体超 16MB → 413 REQUEST_OVERSIZE（不再冒用 ADMISSION_TIMEOUT 污染准入超时对账）', async () => {
+  await withTmp(async (logDir) => {
+    const cfg = normalizeConfig({
+      port: 0, adminToken: 'p312-admin', logDir, rpm: null,
+      upstreams: { mock: { baseUrl: 'http://127.0.0.1:1', apiKeyEnv: 'DS_KEY' } },
+      gateway: { mode: 'enforce', concurrency: 2, admissionTimeoutMs: 5000, watchdogMs: 10000, drainMs: 500 },
+    })
+    const gw = await startGateway(cfg)
+    try {
+      // 16MB + 1 字节 body（阈值 MAX_BODY_BYTES = 16*1024*1024）
+      const big = Buffer.alloc(16 * 1024 * 1024 + 1, 0x61)
+      const t0 = Date.now()
+      const res = await fetch(`http://127.0.0.1:${gw.port}/mock/v1/chat/completions`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: big,
+      })
+      assert.equal(res.status, 413, `专用码映射 413（实际 ${res.status}）`)
+      assert.equal(res.headers.get('x-agentos-error'), 'REQUEST_OVERSIZE', '机器可读码头 = REQUEST_OVERSIZE（修复前 ADMISSION_TIMEOUT）')
+      const b = await res.json()
+      assert.equal(b?.error?.code, 'REQUEST_OVERSIZE')
+      assert.ok(Date.now() - t0 < 10000)
+      // 不带 Retry-After（413 无冷却语义；ADMISSION_TIMEOUT 帧会带）
+      assert.equal(res.headers.get('retry-after'), null, '413 不携带 Retry-After（准入超时对账口径不再被污染）')
+    } finally {
+      await gw.close()
+    }
+  })
+})
+
+test('AG-26: watchdog kill（无交付离场）→ break 事实落盘 + /scheduler/stats deliveryLedger 段可查', async () => {
+  // 壳层主实例（index.ts）在本批边界外，gateway 补账实例的 e2e 直接经 startGateway：
+  // commit/deliver 由网关侧事件桥自建视图（纯内存——补账实例 persistKinds 只落
+  // break），break 在 watchdog kill 时落 delivery.ndjson（与壳层主实例同文件，
+  // 事实流水聚合）。修复前：全 src 无 ledger.break( 调用，无交付请求恒 open/stale。
+  const hold = createServer((req, res) => { req.resume() /* 挂起：watchdog 击杀 */ })
+  await new Promise((r) => hold.listen(0, '127.0.0.1', r))
+  try {
+    await withTmp(async (logDir) => {
+      const cfg = normalizeConfig({
+        port: 0, adminToken: 'ag26-admin', logDir, rpm: null,
+        upstreams: { mock: { baseUrl: `http://127.0.0.1:${hold.address().port}`, apiKeyEnv: 'DS_KEY' } },
+        gateway: { mode: 'enforce', concurrency: 1, admissionTimeoutMs: 30000, watchdogMs: 300, drainMs: 500 },
+      })
+      const gw = await startGateway(cfg)
+      try {
+        const r = await fetch(`http://127.0.0.1:${gw.port}/mock/v1/chat/completions`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ messages: [{ role: 'user', content: 'q' }] }),
+        })
+        assert.equal(r.status, 504, 'WATCHDOG 504（竞速前置）')
+        // 网关侧补账视图：commit（admission 桥）→ open；break（drop timeout-kill）→ broken
+        const stats = await (await fetch(`http://127.0.0.1:${gw.port}/scheduler/stats`)).json()
+        assert.ok(stats.deliveryLedger, 'deliveryLedger 段在场')
+        assert.equal(stats.deliveryLedger.reconcile.broken, 1, `break 事实入账（实际 ${JSON.stringify(stats.deliveryLedger.reconcile)}）`)
+        assert.equal(stats.deliveryLedger.snapshot.factsAppended, 2, 'factsAppended = commit(1) + break(1)（视图计数，非落盘行数）')
+        // 落盘面：delivery.ndjson 含 break 行（reason=timeout-kill）
+        const { readFileSync } = await import('node:fs')
+        const { join } = await import('node:path')
+        const rows = readFileSync(join(logDir, 'delivery.ndjson'), 'utf8').trim().split('\n').map((l) => JSON.parse(l))
+        const brk = rows.find((x) => x.kind === 'break')
+        assert.ok(brk, 'break 行落盘（壳层主实例同文件聚合的前提）')
+        assert.equal(brk.reason, 'timeout-kill')
+      } finally {
+        await gw.close()
+      }
+    })
+  } finally {
+    hold.closeAllConnections?.()
+    await new Promise((r) => hold.close(() => r()))
+  }
+})

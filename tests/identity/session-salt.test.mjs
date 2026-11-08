@@ -24,6 +24,9 @@ process.env.DS_KEY ??= 'test-key'
 
 // 与全部用例共用同一 messages（同前缀 ⇒ 同 pfx 基键），凸显盐的作用。
 const MESSAGES = [{ role: 'system', content: 'A'.repeat(600) }, { role: 'user', content: 'q' }]
+/** P3 sess 哈希测试侧镜像（sha256(sid) 前 16 hex——身份盐子键不再携带 sid 原文）。 */
+const sessHash = (sid) => createHash('sha256').update(sid, 'utf8').digest('hex').slice(0, 16);
+
 const PFX_BASE = (() => {
   const json = JSON.stringify(MESSAGES)
   // 网关口径：JSON.stringify(messages).slice(0, 512)（字符切片，gateway.ts parseBodyMessages）
@@ -80,12 +83,14 @@ async function startEnv(identityMode) {
   return { base, call, identities, stop }
 }
 
-test('session-salt ① x-agentos-session 在场 → 身份键升级 pfx:<hash>:sess:<sid>', async () => {
+test('session-salt ① x-agentos-session 在场 → 身份键升级 pfx:<hash>:sess:<sha16>（P3：不携带 sid 原文）', async () => {
   const env = await startEnv()
   try {
     const res = await env.call({ 'x-agentos-session': 'session-aaa' })
     assert.equal(res.status, 200)
-    assert.deepEqual(await env.identities(1), [`${PFX_BASE}:sess:session-aaa`])
+    const ids = await env.identities(1)
+    assert.deepEqual(ids, [`${PFX_BASE}:sess:${sessHash('session-aaa')}`])
+    assert.ok(!ids[0].includes('session-aaa'), '身份键不含会话头原文（审计/台账外泄面收口）')
   } finally { await env.stop() }
 })
 
@@ -106,8 +111,8 @@ test('session-salt ③ 两个不同会话头 → 两个独立身份（DRR 按会
     assert.equal(r1.status, 200)
     assert.equal(r2.status, 200)
     assert.deepEqual(await env.identities(2), [
-      `${PFX_BASE}:sess:session-aaa`,
-      `${PFX_BASE}:sess:session-bbb`,
+      `${PFX_BASE}:sess:${sessHash('session-aaa')}`,
+      `${PFX_BASE}:sess:${sessHash('session-bbb')}`,
     ])
   } finally { await env.stop() }
 })
@@ -117,7 +122,7 @@ test('session-salt ④ 兼容头 x-deepseek-harness-session-id + 强制 prefix �
   try {
     const res = await env.call({ 'x-deepseek-harness-session-id': 'session-ccc' })
     assert.equal(res.status, 200)
-    assert.deepEqual(await env.identities(1), [`${PFX_BASE}:sess:session-ccc`])
+    assert.deepEqual(await env.identities(1), [`${PFX_BASE}:sess:${sessHash('session-ccc')}`])
   } finally { await env.stop() }
 })
 

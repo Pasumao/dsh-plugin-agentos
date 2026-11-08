@@ -84,10 +84,10 @@ export class SseTap {
   vendor: UsageVendor = 'unknown';
   /** mock 旁路头 x-sim-cache（C10 数据源之二；真实上游恒 null）。 */
   simCache: 'HIT' | 'MISS' | null = null;
-  private buf = '';
+  private pendingBytes: Buffer = Buffer.alloc(0);
   private firstByteAt: number | null = null;
   private readonly startAt = Date.now();
-  private pending = '';
+  private pendingLine = '';
 
   /**
    * B4 旁路喂入（telemetry-notes §1.3）：原样存 usage 向后兼容 + MAX 归一存
@@ -106,14 +106,35 @@ export class SseTap {
     if (this.firstByteAt === null) this.firstByteAt = Date.now();
     const b = typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : chunk;
     this.bytes += b.length;
-    this.buf = this.pending + b.toString('utf8');
-    const lines = this.buf.split('\n');
-    this.pending = lines.pop() ?? '';
+    // P3：多字节 UTF-8 跨 chunk 边界防御——此前 pending 存「已解码字符串」，
+    // chunk 尾部切在多字节字符中间时 toString('utf8') 产出 U+FFFD 替换符，
+    // 该帧 JSON.parse 恒败 → 末 chunk 的 usage 帧静默丢失。现在 pending 存
+    // **原始字节**，每次拼接后只解码「完整 UTF-8 前缀」（尾部回扫 ≤3 字节找
+    // lead byte，序列不完整则留待下一 chunk），完整字符永不因分块而损坏。
+    const buf = this.pendingBytes.length === 0 ? b : Buffer.concat([this.pendingBytes, b]);
+    const cut = utf8SafeCut(buf);
+    this.pendingBytes = buf.subarray(cut);
+    const lines = (this.pendingLine + buf.toString('utf8', 0, cut)).split('\n');
+    this.pendingLine = lines.pop() ?? '';
     for (const line of lines) this.line(line.trim());
   }
 
   flush(): void {
-    if (this.pending) this.line(this.pending.trim());
+    if (this.pendingLine) this.line(this.pendingLine.trim());
+    // 收尾兜底：残留的不完整 UTF-8 序列（正常 SSE 流不会出现）按容错解码，
+    // 不让最后半帧 usage 因切分残留而丢。
+    if (this.pendingBytes.length > 0) {
+      const tail = this.pendingBytes.toString('utf8');
+      this.pendingBytes = Buffer.alloc(0);
+      const idx = tail.indexOf('\n');
+      if (idx === -1) this.pendingLine += tail;
+      else {
+        this.line((this.pendingLine + tail.slice(0, idx)).trim());
+        const rest = tail.slice(idx + 1);
+        if (rest !== '') this.line(rest.trim());
+      }
+      if (this.pendingLine) { this.line(this.pendingLine.trim()); this.pendingLine = ''; }
+    }
   }
 
   private line(line: string): void {
@@ -526,7 +547,7 @@ export async function forwardWithRetry(
     const raw = GATE1_BASE_DELAY_MS * 2 ** (attempt - 1);
     const jittered = raw * (0.75 + 0.5 * Math.random());
     const delayMs = Math.max(Math.min(jittered, GATE1_MAX_DELAY_MS), retryAfterMs ?? 0);
-    await sleep(delayMs); // 退避期保持 slot（§5.13：不丢公平位、不与回声窗纠缠）
+    await sleepUnref(delayMs); // 退避期保持 slot（§5.13：不丢公平位、不与回声窗纠缠）；unref 不阻进程退出（P3）
   }
 }
 
@@ -543,4 +564,32 @@ function flattenHeaders(headers: http.IncomingHttpHeaders): Record<string, strin
   return out;
 }
 
-const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+/** unref 退避（P3）：重试退避定时器不阻进程退出（watchdog 竞速落败的后台
+ * forwardWithRetry 在退避窗挂起时，不再把测试/停机拖满一个退避周期）。 */
+function sleepUnref(ms: number): Promise<void> {
+  return new Promise((r) => {
+    const t = setTimeout(r, ms);
+    t.unref?.();
+  });
+}
+
+/**
+ * 最大完整 UTF-8 前缀长度（P3 SseTap 跨 chunk 边界）：从尾部回扫 ≤3 字节找
+ * lead byte，序列不完整（期望长度 > 可用字节）则截到序列头。ASCII 结尾或
+ * 序列完整 → 全长。非法序列（孤立 continuation 等）交由 toString 的容错替换，
+ * 与旧行为一致——本函数只修「合法多字节被分块切断」这一丢 usage 帧的主因。
+ */
+function utf8SafeCut(buf: Buffer): number {
+  const n = buf.length;
+  for (let i = n - 1; i >= Math.max(0, n - 3); i--) {
+    const b = buf[i]!;
+    if ((b & 0x80) === 0) return n; // ASCII：最后一字符单字节完整
+    if ((b & 0xc0) === 0xc0) {
+      // lead byte：0b110→2 字节、0b1110→3 字节、0b11110→4 字节
+      const need = (b & 0xe0) === 0xc0 ? 2 : (b & 0xf0) === 0xe0 ? 3 : (b & 0xf8) === 0xf0 ? 4 : 1;
+      return n - i < need ? i : n;
+    }
+    // continuation byte → 继续回扫
+  }
+  return n; // 末 3 字节全是 continuation（畸形长序列）：交 toString 容错
+}

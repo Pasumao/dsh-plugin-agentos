@@ -70,6 +70,10 @@ function prefixKeyFor(messages, prefixBytes = 512) {
   return 'pfx:' + createHash('sha256').update(bytes).digest('hex').slice(0, 16);
 }
 
+/** P3 sess 哈希测试侧镜像（sha256(sid) 前 16 hex——绑定键不再携带 sid 原文，
+ * 与 gateway.ts 身份盐子键同宽同域，同 sid 派生同哈希）。 */
+const sessHash = (sid) => createHash('sha256').update(sid, 'utf8').digest('hex').slice(0, 16);
+
 /** 类哈希配方的测试侧镜像（sha256(类 id) 首 4 字节大端 uint32 % 候选数）。 */
 function classHashIdx(classId, len) {
   return createHash('sha256').update(classId, 'utf8').digest().readUInt32BE(0) % len;
@@ -100,7 +104,7 @@ const sleep = (ms) => new Promise((res) => setTimeout(res, ms));
 
 // ---------- 1. 绑定键三档与盐子键 ----------
 
-test('绑定键：session-chain 头档用头原文，缺头降前缀档', () => {
+test('绑定键：session-chain 头档用头哈希（P3 安全卫生，不外泄 sid 原文），缺头降前缀档', () => {
   const m = new PoolManager({
     pools: [{ id: 'sim', members: ['a', 'b'], affinity: 'session-chain' }],
     now: nowConst,
@@ -110,10 +114,11 @@ test('绑定键：session-chain 头档用头原文，缺头降前缀档', () => 
   const h = { 'x-deepseek-harness-session-id': 'abc-123' };
   const msgs = [{ role: 'user', content: 'hi' }];
   const r1 = m.resolvePoolForRequest(h, msgs);
-  assert.equal(r1.bindingKey, 'sess:abc-123'); // 头原文，不做摘要（§5.8.3）
+  assert.equal(r1.bindingKey, `sess:${sessHash('abc-123')}`); // 头哈希（P3 前为头原文）；绑定语义不变
+  assert.ok(!r1.bindingKey.includes('abc-123'), '键不含 sid 原文（外泄面收口）');
   assert.equal(r1.poolId, 'sim');
   const r2 = m.resolvePoolForRequest(h, [{ role: 'user', content: 'totally different' }]);
-  assert.equal(r2.bindingKey, 'sess:abc-123'); // 头档与 messages 无关
+  assert.equal(r2.bindingKey, `sess:${sessHash('abc-123')}`); // 头档与 messages 无关
   assert.equal(r2.memberId, r1.memberId); // 头档 sticky（吃热缓存）
   const r3 = m.resolvePoolForRequest({}, msgs); // 缺头 → 降前缀档
   assert.match(r3.bindingKey, /^pfx:[0-9a-f]{16}$/);
@@ -144,24 +149,24 @@ test('绑定键：盐子键恒落 pfx:<hash>:sess:<sid>，存在性不随热类�
   const msgs = [{ role: 'system', content: 'shared workspace system prompt' }];
   const base = prefixKeyFor(msgs);
   // 预置塌缩：base 类 5 键全在 a，他类 1 键在 b → total 6, mean 3, share 5 > 1.25×3 → hot
-  m.setBinding('sim', `${base}:sess:s1`, 'a');
-  m.setBinding('sim', `${base}:sess:s2`, 'a');
+  m.setBinding('sim', `${base}:sess:${sessHash('s1')}`, 'a');
+  m.setBinding('sim', `${base}:sess:${sessHash('s2')}`, 'a');
   m.setBinding('sim', base, 'a');
-  m.setBinding('sim', `${base}:sess:w1`, 'a');
-  m.setBinding('sim', `${base}:sess:w2`, 'a');
+  m.setBinding('sim', `${base}:sess:${sessHash('w1')}`, 'a');
+  m.setBinding('sim', `${base}:sess:${sessHash('w2')}`, 'a');
   m.setBinding('sim', 'pfx:ffffffffffffffff', 'b');
   m.refreshHot('sim');
   assert.deepEqual([...m.affinityView().pools.sim.hotClasses], [base]); // 塌缩类转热
   const r1 = m.resolvePoolForRequest({ 'x-deepseek-harness-session-id': 's1' }, msgs);
   assert.equal(r1.memberId, 'a'); // 既有会话不被热类翻转再路由（防 CACHE_MIGRATE 风暴）
   const r2 = m.resolvePoolForRequest({ 'x-deepseek-harness-session-id': 's2' }, msgs);
-  assert.equal(r2.bindingKey, `${base}:sess:s2`); // 每会话独立绑定
+  assert.equal(r2.bindingKey, `${base}:sess:${sessHash('s2')}`); // 每会话独立绑定
   assert.notEqual(r1.bindingKey, r2.bindingKey);
   assert.equal(r2.bindingKey.slice(0, 20), base); // 同一前缀类（盐子键归并基类）
   const r3 = m.resolvePoolForRequest({}, msgs); // 无头 → 裸键
   assert.equal(r3.bindingKey, base);
   const r4 = m.resolvePoolForRequest({ 'x-deepseek-harness-session-id': 's3' }, msgs);
-  assert.equal(r4.bindingKey, `${base}:sess:s3`); // 热类下盐子键仍存在（不随热类翻转）
+  assert.equal(r4.bindingKey, `${base}:sess:${sessHash('s3')}`); // 热类下盐子键仍存在（不随热类翻转）
   assert.equal(r4.memberId, 'b'); // hot 类新键走 pow2 疏散（种子 0.9 → 候选 b）
   assert.equal(rnd.calls, 2); // pow2 恰耗 2 次随机（类哈希为 0）
   assert.equal(r4.events.length, 0); // 热类疏散新放置不计数（§5.8.3 计数定版）
@@ -242,19 +247,19 @@ test('有界负载：塌缩类转热 → 滞回带保持 → 低于均值解除�
   const msgs = [{ role: 'system', content: 'collapsed workspace prefix' }];
   const cls = prefixKeyFor(msgs);
   // 塌缩：cls 类 5 键全在 a，他类 1 键在 b → total 6, mean 1.5, share 5 > 1.875 → hot
-  for (let i = 0; i < 5; i++) m.setBinding('sim', `${cls}:sess:w${i}`, 'a');
+  for (let i = 0; i < 5; i++) m.setBinding('sim', `${cls}:sess:${sessHash(`w${i}`)}`, 'a');
   m.setBinding('sim', 'pfx:2222222222222222', 'b');
   m.refreshHot('sim');
   assert.deepEqual([...m.affinityView().pools.sim.hotClasses], [cls]);
   // hot 类新键走 pow2 疏散：种子 0.9→i=3(d), 0.3→j=1(b)，全 idle 平局取首选 d
   const r9 = m.resolvePoolForRequest({ 'x-deepseek-harness-session-id': 'w9' }, msgs);
-  assert.equal(r9.bindingKey, `${cls}:sess:w9`);
+  assert.equal(r9.bindingKey, `${cls}:sess:${sessHash('w9')}`);
   assert.equal(r9.memberId, 'd'); // 疏散：不再落塌缩成员 a
   assert.equal(rnd.calls, 2); // pow2 路径（类哈希为 0 次随机）
   assert.equal(r9.events.length, 0); // 疏散放置不计数
   assert.equal(m.affinityView().pools.sim.members.a.bound, 5); // 既有绑定不动
   // 滞回带：删 3 键后 share=2；补 3 他类键 → total 7, mean 1.75，share 2 ∈ (1.75, 2.1875] → 保持 hot
-  for (let i = 0; i < 3; i++) m.dropBinding('sim', `${cls}:sess:w${i}`);
+  for (let i = 0; i < 3; i++) m.dropBinding('sim', `${cls}:sess:${sessHash(`w${i}`)}`);
   m.setBinding('sim', 'pfx:3333333333333333', 'b');
   m.setBinding('sim', 'pfx:4444444444444444', 'c');
   m.setBinding('sim', 'pfx:5555555555555555', 'd');
@@ -310,7 +315,8 @@ test('CACHE_MIGRATE：drift 单独计数；人工改绑（§5.8.1-b）不计数'
   const h = { 'x-deepseek-harness-session-id': 'sD' };
   const r1 = m.resolvePoolForRequest(h, msgs);
   const key = r1.bindingKey;
-  assert.match(key, /:sess:sD$/);
+  assert.match(key, /:sess:[0-9a-f]{16}$/); // P3：sid 哈希形态（键不含原文）
+  assert.ok(!key.includes('sD'), '键不含 sid 原文');
   const other = r1.memberId === 'a' ? 'b' : 'a';
   m.setBinding('sim', key, other); // 人工改绑：本身不产生迁移事件
   assert.equal(m.affinityView().cacheMigrate, 0);
