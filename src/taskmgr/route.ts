@@ -49,6 +49,14 @@ export interface TasksRouteOptions {
    * adminToken 后再写本字段（回灌前到达的请求按无 token 配置处理）。
    */
   token?: string;
+  /**
+   * AG-11：token-pending 闸（动作口专用）。true = 生成态 token 尚未回灌（或
+   * 永不会回灌：degraded / client 模式）——GET/SSE 读面照常放行（与 status
+   * readonly 档同口径），**动作口 503 token-pending**（启动窗/无窗期动作面
+   * 不再裸奔）。token 在场时本闸不参与（正常 Bearer 鉴权）。C-1 面板动作
+   * 自举后带 Bearer，不受影响。
+   */
+  tokenPending?: () => boolean;
   /** SSE :ping 间隔 ms（缺省 30_000；测试可缩短）。 */
   pingMs?: number;
   /** 注入定时器（缺省全局 setTimeout）。 */
@@ -102,7 +110,11 @@ export function eqConstantTime(a: string, b: string): boolean {
   );
 }
 
-/** 鉴权：Bearer 头（大小写不敏感 scheme + 恒时比较 token）或 ？token=（EventSource 无头通道）。 */
+/** 鉴权：Bearer 头（大小写不敏感 scheme + 恒时比较 token）或 ？token=（EventSource 无头通道）。
+ *  P3-28（折衷注记）：？token= 查询参数是 SSE 无头通道的行业标准形态
+ *  （EventSource API 不支持自定义头），token 随 URL 进访问日志/历史记录的弱点
+ *  以「回环单机部署 + token 每次启动轮换」缓解；换 WebSocket/长轮询的复杂度
+ *  不换实质安全（同源浏览器本就持 cookie）。机制保留，理由在此备案。 */
 function isAuthorized(req: IncomingMessage, url: URL, token: string): boolean {
   const header = req.headers.authorization;
   if (typeof header === 'string') {
@@ -324,6 +336,12 @@ export function createTasksRoutes(
     const token = tokenOf();
     if (token && !isAuthorized(req, url, token)) {
       deny(res);
+      return;
+    }
+    // AG-11：token-pending 闸——生成态回灌前（或 degraded/client 永不回灌）
+    // 动作口 503，不给本地无凭据进程 kill-subagent/热改预算的窗口。
+    if (token === null && opts.tokenPending?.() === true) {
+      jsonError(res, 503, { ok: false, action: 'interrupt', key: '', reason: 'token-pending (admin token not yet available; action surface closed)' });
       return;
     }
     // v0.20.1 C-1（CSRF 防线）：动作口是状态变更端点，跨源浏览器 POST 一律 403

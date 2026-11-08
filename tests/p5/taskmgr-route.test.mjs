@@ -525,3 +525,46 @@ test('P1-3 Origin 回环硬锚：rebinding（Host/Origin 同为攻击域互证�
   const noOrigin = await rawPost('attacker.example', undefined);
   assert.equal(noOrigin.status, 200, '无 Origin 不做 Host 校验（Bearer 层管）');
 });
+
+// ================= AG-11：token-pending 闸（动作口启动窗收口） =================
+
+test('AG-11 tokenPending：GET/SSE 读面照常、动作口 503 token-pending；回灌后正常鉴权', async () => {
+  let pending = true;
+  const publisher = new TaskPublisher({ sources: ctx.sources });
+  // 生成态形态：无 token + tokenPending=true
+  let routes = createTasksRoutes(publisher, { execute: async () => ({ ok: true, action: 'interrupt', key: '' }) }, { tokenPending: () => pending });
+  const server = await startServer(routes, 22911);
+  ctx.cleanup = async () => { routes.dispose(); await server.close(); };
+
+  const getRes = await fetch(`${server.base}${TASKS_PATH}`);
+  assert.equal(getRes.status, 200, '读面照常（与 status readonly 档同口径）');
+  await getRes.body?.cancel();
+
+  const actRes = await fetch(`${server.base}${TASKS_ACTION_PATH}`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ action: 'kill-subagent', key: 'sess:a' }),
+  });
+  assert.equal(actRes.status, 503, '启动窗/无窗期动作口 503——不再裸奔');
+  const actBody = await actRes.json();
+  assert.ok(String(actBody.reason).startsWith('token-pending'), 'reason 前缀 token-pending');
+
+  // 回灌后：Bearer 在场 → 正常鉴权与执行（tokenPending 恒被 token 在场短路）
+  routes.dispose();
+  const fed = createTasksRoutes(new TaskPublisher({ sources: ctx.sources }), { execute: async () => ({ ok: true, action: 'interrupt', key: '' }) }, { token: 'fed-token', tokenPending: () => pending });
+  ctx.cleanup = async () => { fed.dispose(); await server.close(); };
+  // 换路由：server 持旧 routes 引用——直接用新端口起第二实例更干净
+  await server.close();
+  const server2 = await startServer(fed, 22912);
+  ctx.cleanup = async () => { fed.dispose(); await server2.close(); };
+  const okRes = await fetch(`${server2.base}${TASKS_ACTION_PATH}`, {
+    method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer fed-token' },
+    body: JSON.stringify({ action: 'interrupt', key: 'sess:a' }),
+  });
+  assert.equal(okRes.status, 200, 'token 回灌后动作口正常');
+  const denyRes = await fetch(`${server2.base}${TASKS_ACTION_PATH}`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ action: 'interrupt', key: 'sess:a' }),
+  });
+  assert.equal(denyRes.status, 401, '回灌后无 Bearer 仍 401');
+  await server2.close();
+});

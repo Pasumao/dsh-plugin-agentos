@@ -723,6 +723,12 @@ export function apply(ctx: HostContext, config: unknown): void {
     //（旧注册挂 llm 服务 ctx 不随本插件卸载，泄漏一条永远接单的闭包）。
     ctx.inject?.(['llm'], () => { if (!disposed) void tryRegisterMixAdapter() })
   } catch { /* 注入失败 = 维持首次探测结果（fail-open） */ }
+  /** P3-29：readonly 档的混合通道摘要（无 sources/upstreams 拓扑，仅注册态）。 */
+  const mixRegisteredView = async (): Promise<{ registered: boolean; note: string; upstreamCount: number }> => ({
+    registered: mixFace.registered,
+    note: mixFace.note,
+    upstreamCount: mixUpstreams.size,
+  })
   /** status 载荷的混合通道段（面板「上游」页读面；AG-6 起 sources 模型数走异步目录现读）。 */
   const mixStatusView = async (): Promise<MixStatusView> => ({
     registered: mixFace.registered,
@@ -1164,6 +1170,10 @@ export function apply(ctx: HostContext, config: unknown): void {
   // 同读——声明在 try 块外以跨段可见；赋值在 try 块内路由工厂挂载处）。
   const taskRouteOpts: import('./taskmgr/route.js').TasksRouteOptions =
     cfg.adminToken !== undefined ? { token: cfg.adminToken } : {}
+  // AG-11：动作口 token-pending 闸——生成态回灌前（及 degraded / client 模式
+  // 永不回灌形态）动作口 503 token-pending（GET/SSE 读面照常，与 status
+  // readonly 档同口径）；token 回灌后本闸恒 false，正常 Bearer 鉴权接管。
+  taskRouteOpts.tokenPending = (): boolean => taskRouteOpts.token === undefined
   let taskmgrGeneratedToken: string | null = null
   try {
     // ---- 会话标题折叠缓存（v0.12.0 可视化批）：人读标题由 session/title 事件折叠 ----
@@ -1917,12 +1927,18 @@ export function apply(ctx: HostContext, config: unknown): void {
           // v0.19.0 面板「上游」页栏读面：单 upstream 明细（§14.2 脱敏——只回
           // env 名与 hasInlineKey 布尔，内联 key 绝不出门）+ dsh provider 目录
           // 带出（best-effort：llm 服务缺席/未挂 → 空表，面板回退手填）。
-          upstreamDetails: upstreamDetails(cfg),
-          providers: providersView(),
+          // P3-29：明细与 provider/mix 目录属部署拓扑——仅 full 档披露（readonly
+          // 档降级为计数，AG-4 残余风险①收口）。
+          ...(view === 'full'
+            ? { upstreamDetails: upstreamDetails(cfg), providers: providersView() }
+            : { upstreamCount: Object.keys(cfg.upstreams).length }),
           // v0.20.0 面板「上游」页读面：混合通道段（dsh provider 导入源 + 混合上游
           // 运行视图；registered/note 供面板诊断虚拟 provider 注册态）。
-          // AG-6：sources 模型数走异步目录现读（llm.listModels）。
-          mix: await mixStatusView(),
+          // AG-6：sources 模型数走异步目录现读（llm.listModels）。P3-29：readonly
+          // 档只给 registered/note + upstreams 计数（拓扑与统计视图不出门）。
+          ...(view === 'full'
+            ? { mix: await mixStatusView() }
+            : { mixSummary: await mixRegisteredView() }),
         },
         modules: { ...modStore.states } as Record<ModuleName, boolean>,
         modulesState: { path: modStore.path ?? null, loaded: modStore.loaded, invalid: modStore.invalid },

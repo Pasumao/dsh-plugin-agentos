@@ -292,6 +292,15 @@ test('§29.4-18 mergeFrame 红灯：reds 并入、redsClear 按行键撤灯', ()
   const afterAdd = internals.mergeFrame(afterClear, addFrame);
   assert.equal(afterAdd.reds.length, 1);
   assert.equal(afterAdd.reds[0].reason, 'queue-timeout');
+  // P3-22：key 本身含 '|' ——复合键首管切分此前取错前缀，撤灯静默落空
+  const pipePrev = {
+    rows: [row('pfx:a|b', 'session')],
+    reds: [{ key: 'pfx:a|b', reason: 'backpressure', t: 1, until: 600_001 }],
+    totals: {},
+  };
+  const pipeClear = { seq: 6, ts: 6, full: false, upsert: [], remove: [], reds: [], redsClear: ['pfx:a|b'], totals: {} };
+  const afterPipe = internals.mergeFrame(pipePrev, pipeClear);
+  assert.deepEqual(afterPipe.reds, [], '含管 key 结构匹配撤灯（不按首管切分）');
 });
 
 // ================= F5 按钮规则与红灯 join =================
@@ -646,15 +655,35 @@ test('§10.2 createStream：URL 带 ?token=；帧解析→onFrame；坏帧静默
     es.onmessage({ data: '{not-json' }); // 坏帧静默丢弃
     assert.equal(frames.length, 1);
     es.onerror();
-    assert.deepEqual(statuses[1], [false, 'reconnecting']); // 原生重连，不关闭
-    assert.equal(es.closed, false);
+    assert.deepEqual(statuses[1], [false, 'reconnecting']);
+    // P3-24：出错即关流 + 自管指数退避重连（原生固定 ~3s → 401 死循环打点）
+    assert.equal(es.closed, true, 'onerror 关掉原生重连通道');
     stream.close();
-    assert.equal(es.closed, true); // 面板关闭 → 关流（零开销）
-    assert.equal(closed.length, 1);
+    assert.equal(closed.length, 1); // close 幂等（重连定时器被清，不再开新连接）
   } finally {
     internals.config.token = '';
     globalThis.fetch = savedFetch;
   }
+});
+
+// ================= AG-15：管理 token 手动口（localStorage 持久 + 采纳优先级） =================
+
+test('AG-15 loadStoredToken/saveStoredToken：往返、清除、坏 storage 静默；adoptToken 配置注入优先', () => {
+  const store = new Map();
+  const fake = { getItem: (k) => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, v), removeItem: (k) => store.delete(k) };
+  internals.saveStoredToken('tok-manual', fake);
+  assert.equal(internals.loadStoredToken(fake), 'tok-manual');
+  internals.saveStoredToken('', fake);
+  assert.equal(internals.loadStoredToken(fake), '', '空串 = 移除存档');
+  assert.equal(internals.saveStoredToken('x', null), false, '无 storage 静默 false');
+  assert.equal(internals.loadStoredToken(null), '', '无 storage 静默空');
+  // 采纳优先级：已有配置注入（config.token 非空）时不覆盖
+  internals.config.token = 'tok-injected';
+  assert.equal(internals.adoptToken('tok-manual'), false);
+  internals.config.token = '';
+  assert.equal(internals.adoptToken('tok-manual'), true);
+  assert.equal(internals.config.token, 'tok-manual');
+  internals.config.token = '';
 });
 
 // ================= v0.16.0 Bug A/B：生成口径速率 + 队列卡区间峰值 =================
