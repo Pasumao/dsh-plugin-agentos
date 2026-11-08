@@ -45,7 +45,8 @@ import { VERSION } from '../version.gen.js'
 export { VERSION }
 // 常量单一事实来源 = routes.ts（避免各模块自持副本漂移——0.2.1 前 routes.ts
 // 的 PLUGIN_ID 曾停留旧插件名 'dsh-plugin-agentos'）。再导出维持 gateway 模块
-// 对外面（shell index.ts / CLI / selfcheck·smoke 从 gateway.js 取）。
+// 对外面（shell index.ts / CLI / selfcheck·smoke 从 gateway/core.js 取——v0.20.7
+// 结构批后不再有单文件 gateway.js）。
 export { HEALTH_PATH, PLUGIN_ID } from '../upstream/routes.js'
 // normalizeConfig/defaultConfig 拆至 ./config.js（v0.20.7 结构批）；再导出维持
 // dist/gateway/core.js API 面（shell / CLI / selfcheck·smoke 从 core.js 取）。
@@ -623,6 +624,19 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
       }
     })
   }
+  /**
+   * P3-16（v0.20.8）：pool 侧成员 id → cfg.upstreams 实键回映射。PoolManager
+   * 恒把成员 id 小写归一（updateMembers/records），混合大小写 upstream 别名时
+   * 小写 id 裸查 cfg.upstreams 会 miss → work-steal / escalate 两特性静默 no-op。
+   * 本工具 = v0.20.1 A-D2 池路由成员采纳的同一口径（先精确后小写、大小写保持），
+   * 三路（池路由 / work-steal / escalate）统一调用；miss 返回 undefined 交调用方
+   * 走既有「目标不可转发」分支。
+   */
+  const upstreamKeyOfMember = (memberId: string | null | undefined): string | undefined => {
+    if (memberId === null || memberId === undefined) return undefined
+    if (cfg.upstreams[memberId] !== undefined) return memberId
+    return Object.keys(cfg.upstreams).find((k) => k.toLowerCase() === memberId.toLowerCase())
+  }
 
   let draining = false
   let inFlight = 0
@@ -883,13 +897,9 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
       // 0.4.2 起内联 key 的池成员此前会被误拒——0.5.0 修复）。
       // v0.20.1 A-D2：pool 侧成员 id 恒小写归一（PoolManager 构造/updateMembers
       // toLowerCase），混合大小写 upstream 别名时 cfg.upstreams[member] 直查会 miss
-      // → 成员采纳失败、调度 acquire 打池 id 炸 UPSTREAM_FAILED。先精确后小写
-      // 解析回 cfg.upstreams 实键（大小写保持）。
-      const memberKey = member !== null
-        ? (cfg.upstreams[member] !== undefined
-          ? member
-          : Object.keys(cfg.upstreams).find((k) => k.toLowerCase() === member.toLowerCase()))
-        : undefined
+      // → 成员采纳失败、调度 acquire 打池 id 炸 UPSTREAM_FAILED。回映射统一走
+      // upstreamKeyOfMember（P3-16 起，与 work-steal / escalate 同一工具）。
+      const memberKey = upstreamKeyOfMember(member)
       const memberUpstream = memberKey !== undefined ? cfg.upstreams[memberKey] : undefined
       if (memberKey !== undefined && memberUpstream !== undefined && apiKeyOf(memberUpstream) !== undefined) {
         effectiveAlias = memberKey
@@ -931,13 +941,16 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
       const verdict = poolMgr.canSteal({ poolId: routedPoolId, priority, qualityTolerant: true })
       const bigPoolId = verdict.bigPoolId
       const targetId = verdict.targetMemberId
-      const targetUpstream = targetId !== null ? cfg.upstreams[targetId] : undefined
+      // P3-16：targetMemberId 是 pool 侧小写 id，混合大小写别名下裸查 miss →
+      // 改派静默 no-op。回映射到 cfg.upstreams 实键后再判可转发与改派。
+      const targetKey = upstreamKeyOfMember(targetId)
+      const targetUpstream = targetKey !== undefined ? cfg.upstreams[targetKey] : undefined
       // 先验目标可转发性、后占额度：acquireBorrow 一旦成功必然改派，杜绝「借而不改」。
-      if (verdict.allowed && bigPoolId !== null && targetId !== null
+      if (verdict.allowed && bigPoolId !== null && targetKey !== undefined
         && targetUpstream !== undefined && apiKeyOf(targetUpstream) !== undefined
         && poolMgr.acquireBorrow(bigPoolId)) {
         const fromAlias = effectiveAlias
-        effectiveAlias = targetId // §5.8.2 改派：per-request 一次性借用，不改绑定
+        effectiveAlias = targetKey // §5.8.2 改派：per-request 一次性借用，不改绑定
         effectiveUpstream = targetUpstream
         // key 不在此处定：转发块每轮按 effectiveAlias 从 KeyPool 现挑（§29.4-15）
         borrowedPool = bigPoolId
@@ -1035,9 +1048,14 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
       })
       if (!decision.escalate) return null
       const target = poolMgr.pickEscalateTarget(routedPoolId)
-      const targetUpstream = target !== null ? cfg.upstreams[target.memberId] : undefined
-      if (target === null || targetUpstream === undefined || apiKeyOf(targetUpstream) === undefined) return null
-      return { memberId: target.memberId, poolId: target.poolId, fromPool: routedPoolId, upstream: targetUpstream, priorityAfter: decision.priorityAfter }
+      // P3-16：同 work-steal——target.memberId 是 pool 侧小写 id，混合大小写
+      // 别名下裸查 miss → 升级静默 no-op（Gate1 穷尽后不升级直接失败）。回映射
+      // 实键后进返回体：commitEscalate 的 effectiveAlias/审计 to 都用实键
+      // （applyEscalation 内部 toLowerCase，池表记账不受实键大小写影响）。
+      const targetKey = target !== null ? upstreamKeyOfMember(target.memberId) : undefined
+      const targetUpstream = targetKey !== undefined ? cfg.upstreams[targetKey] : undefined
+      if (target === null || targetKey === undefined || targetUpstream === undefined || apiKeyOf(targetUpstream) === undefined) return null
+      return { memberId: targetKey, poolId: target.poolId, fromPool: routedPoolId, upstream: targetUpstream, priorityAfter: decision.priorityAfter }
     }
     const commitEscalate = (t: NonNullable<ReturnType<typeof escalateTarget>>): void => {
       const migration = poolMgr.applyEscalation({

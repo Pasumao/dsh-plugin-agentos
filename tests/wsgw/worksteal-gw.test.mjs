@@ -10,6 +10,10 @@
  * 拓扑（每用例自起）：little 池 1 成员（sem=1，由 gateway.concurrency 决定，
  * Unit 初始 sem=concurrency）+ big 池 2 成员（C_big=2 ⇒ 借用上限
  * max(1, floor(0.25×2))=1）。端口全随机（port: 0，严禁 8391/9001）。
+ * P3-16 增补：mixedCase 拓扑（Little-One/Big-One/Big-Two）——pool 侧成员 id 恒
+ * 小写归一，work-steal / escalate 两路对 cfg.upstreams 的裸查在混合大小写别名下
+ * 静默 no-op；回映射（upstreamKeyOfMember）后改派/升级真实生效，审计 from/to
+ * 记实键（大小写保持），applyEscalation 记账照旧（池表内部 toLowerCase）。
  */
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -60,8 +64,14 @@ async function startFakeUpstream(name, { delayMs = 0, plan = {} } = {}) {
 
 /** 每用例自起一套：3 个 mock upstream + 随机端口网关 + 审计/统计读取面。
  * distinctKeys：每 upstream 独立 apiKeyEnv（KEY_<NAME>）——验证「key 发给了
- * 正确的 baseUrl」（AG-3）；little1Plan / gate1MaxAttempts：escalate 用例定制。 */
-async function startEnv({ littleDelayMs = 300, big1DelayMs = 80, big2DelayMs = 0, big1Plan = {}, little1Plan = {}, distinctKeys = false, gate1MaxAttempts = 1 } = {}) {
+ * 正确的 baseUrl」（AG-3）；little1Plan / gate1MaxAttempts：escalate 用例定制。
+ * mixedCase（P3-16）：upstream 别名混合大小写（Little-One/Big-One/Big-Two）——
+ * pool 侧成员 id 恒小写归一，回映射（upstreamKeyOfMember）缺位时 work-steal/
+ * escalate 裸查静默 no-op 的回归拓扑。 */
+async function startEnv({ littleDelayMs = 300, big1DelayMs = 80, big2DelayMs = 0, big1Plan = {}, little1Plan = {}, distinctKeys = false, gate1MaxAttempts = 1, mixedCase = false } = {}) {
+  const idOf = (n) => (mixedCase
+    ? { little1: 'Little-One', big1: 'Big-One', big2: 'Big-Two' }[n]
+    : n)
   const little1 = await startFakeUpstream('little1', { delayMs: littleDelayMs, plan: little1Plan })
   const big1 = await startFakeUpstream('big1', { delayMs: big1DelayMs, plan: big1Plan })
   const big2 = await startFakeUpstream('big2', { delayMs: big2DelayMs })
@@ -76,19 +86,19 @@ async function startEnv({ littleDelayMs = 300, big1DelayMs = 80, big2DelayMs = 0
     logDir,
     rpm: null, // 停用令牌桶：排队语义全部由 sem/queue 驱动，排除桶节奏噪声
     upstreams: {
-      little1: { baseUrl: `http://127.0.0.1:${little1.port}`, apiKeyEnv: envOf('little1') },
-      big1: { baseUrl: `http://127.0.0.1:${big1.port}`, apiKeyEnv: envOf('big1') },
-      big2: { baseUrl: `http://127.0.0.1:${big2.port}`, apiKeyEnv: envOf('big2') },
+      [idOf('little1')]: { baseUrl: `http://127.0.0.1:${little1.port}`, apiKeyEnv: envOf('little1') },
+      [idOf('big1')]: { baseUrl: `http://127.0.0.1:${big1.port}`, apiKeyEnv: envOf('big1') },
+      [idOf('big2')]: { baseUrl: `http://127.0.0.1:${big2.port}`, apiKeyEnv: envOf('big2') },
     },
     pools: {
-      little: { members: ['little1'], class: 'little' },
-      big: { members: ['big1', 'big2'], class: 'big' },
+      little: { members: [idOf('little1')], class: 'little' },
+      big: { members: [idOf('big1'), idOf('big2')], class: 'big' },
     },
     gateway: { mode: 'enforce', concurrency: 1, admissionTimeoutMs: 5000, deadlineMs: 15000, drainMs: 2000 },
     retry: { gate1MaxAttempts, maxTotalAttempts: Math.max(2, gate1MaxAttempts + 1), absorb429Max: 2 },
   }))
   const base = `http://127.0.0.1:${gw.port}`
-  const call = (alias, marker, opts = {}) => fetch(`${base}/${alias}/v1/chat/completions`, {
+  const call = (alias, marker, opts = {}) => fetch(`${base}/${idOf(alias)}/v1/chat/completions`, {
     method: 'POST',
     headers: {
       'content-type': 'application/json',
@@ -430,6 +440,74 @@ test('AG-3 escalate: 5xx 升级后记账落在坑位实际持有的旧 alias、b
     const reqLine = events.filter((e) => e.event === 'REQUEST' && e.outcome === 'ok')
     assert.equal(reqLine.length, 1)
     assert.equal(reqLine[0].upstream, 'big1', '终态 REQUEST 行记升级后的成员')
+  } finally {
+    await env.stop()
+    await env.cleanup()
+  }
+})
+
+// ================= P3-16：混合大小写别名下 work-steal / escalate 不再静默 no-op =================
+
+test('P3-16 work-steal 混合大小写别名：pool 小写成员 id 回映射实键，改派真实生效（修复前 target-unforwardable no-op）', async () => {
+  // 拓扑 = 用例 a 同款（little 拥堵 + batch+quality-tolerant），仅别名换混合大小写。
+  const env = await startEnv({ big1DelayMs: 80, mixedCase: true })
+  try {
+    const r1 = env.call('little1', 'r1')
+    await delay(60)
+    const r2 = env.call('little1', 'r2')
+    await delay(60)
+    const s1 = await env.call('little1', 's1', { pool: true, batch: true, qt: true })
+    assert.equal(s1.status, 200)
+    assert.equal(await contentOf(s1), 'ok:big1:s1', 'mock 自报：改派落在 Big-One（修复前留在 little 静默 no-op）')
+    assert.equal(env.little1.seen.some((s) => s.marker === 's1'), false, 'little 未收到')
+    assert.equal(env.big1.seen.filter((s) => s.marker === 's1').length, 1)
+    assert.equal(env.big2.seen.length, 0, '目标选取仍取首个有空闲者（Big-One）')
+
+    await env.stop()
+    const events = await env.audit()
+    const steals = events.filter((e) => e.event === 'work_steal')
+    assert.equal(steals.length, 1)
+    assert.equal(steals[0].from, 'Little-One', '审计 from 记 cfg.upstreams 实键（大小写保持）')
+    assert.equal(steals[0].to, 'Big-One', '审计 to 记实键——不是 pool 侧小写 id')
+    assert.equal(events.some((e) => e.event === 'work_steal_skip'), false, '修复前 skip why=target-unforwardable')
+    assert.equal(events.some((e) => e.event === 'cache_migrate'), false)
+  } finally {
+    await env.stop()
+    await env.cleanup()
+  }
+})
+
+test('P3-16 escalate 混合大小写别名：Gate1 穷尽后升级到 Big-One（key/baseUrl 错位回归同锁）', async () => {
+  const env = await startEnv({
+    distinctKeys: true,
+    gate1MaxAttempts: 2,
+    little1Plan: { e1: [{ status: 500 }, { status: 500 }] },
+    big1DelayMs: 20,
+    mixedCase: true,
+  })
+  try {
+    const r = await env.call('little1', 'e1', { pool: true })
+    assert.equal(r.status, 200)
+    assert.equal(await contentOf(r), 'ok:big1:e1', '升级后落在 Big-One 成员（修复前 escalate 静默 no-op 直接失败）')
+    const littleHits = env.little1.seen.filter((s) => s.marker === 'e1')
+    assert.equal(littleHits.length, 2, 'Gate1 两发都打 Little-One')
+    for (const h of littleHits) assert.equal(h.auth, 'Bearer key-little1')
+    const bigHits = env.big1.seen.filter((s) => s.marker === 'e1')
+    assert.equal(bigHits.length, 1)
+    assert.equal(bigHits[0].auth, 'Bearer key-big1', '升级后 Big-One 的 key 发给 Big-One 的 baseUrl')
+
+    await env.stop()
+    const events = await env.audit()
+    const esc = events.filter((e) => e.event === 'escalate')
+    assert.equal(esc.length, 1)
+    assert.equal(esc[0].from, 'Little-One', '审计 from/to 记实键（大小写保持）')
+    assert.equal(esc[0].to, 'Big-One')
+    const migrates = events.filter((e) => e.event === 'cache_migrate')
+    assert.equal(migrates.length, 1, '绑定随迁恰一次（applyEscalation 大小写不敏感记账）')
+    assert.equal(migrates[0].why, 'escalate')
+    const reqLine = events.filter((e) => e.event === 'REQUEST' && e.outcome === 'ok')
+    assert.equal(reqLine.length, 1)
+    assert.equal(reqLine[0].upstream, 'Big-One', '终态 REQUEST 行记实键')
   } finally {
     await env.stop()
     await env.cleanup()
