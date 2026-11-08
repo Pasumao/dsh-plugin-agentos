@@ -514,12 +514,24 @@ export function apply(ctx: HostContext, config: unknown): void {
     note: 'llm-absent',
     replace: null,
   }
-  /** dsh provider 目录现读（listProviders 浅拷贝：id/name/baseUrl/models|getModels）。 */
-  const mixProvidersOf = (): Array<{ provider: string; displayName: string; baseUrl: string | null; models: number }> => {
+  /**
+   * dsh provider 目录现读。AG-6：`listProviders()` 实况只回 `{id,name}`
+   * （dsh-llm lib/index.js listProviders = adapters.map(({provider}) => ({...provider}))，
+   * 注册时仅存 id/name——旧注释假设的 id/name/baseUrl/models|getModels 形状在
+   * 任何 dsh-llm 版本都不成立）。模型目录逐 provider 走 **LlmRuntime.listModels(
+   * provider)**（异步既有 API，dsh-llm lib/types/index.d.ts LlmRuntime:367
+   * `listModels(provider: string): Promise<LlmModelInfo[]>` 实证，pi-ai adapter
+   * 实装）——面板 sources.models 从此显示真实目录数（此前恒 0，是导入链断裂的
+   * 唯一征兆）。单 provider 目录失败 = 该家按 0 计，不拖垮整表（fail-open）。
+   */
+  const mixProvidersOf = async (): Promise<Array<{ provider: string; displayName: string; baseUrl: string | null; models: number }>> => {
     try {
-      const llm = ctx.get('llm') as { listProviders?: () => unknown } | null | undefined
+      const llm = ctx.get('llm') as { listProviders?: () => unknown; listModels?: (provider: string) => Promise<unknown> } | null | undefined
       const list = llm !== null && typeof llm === 'object' && typeof llm.listProviders === 'function'
         ? llm.listProviders()
+        : null
+      const listModels = llm !== null && typeof llm === 'object' && typeof llm.listModels === 'function'
+        ? llm.listModels.bind(llm)
         : null
       if (!Array.isArray(list)) return []
       const out: Array<{ provider: string; displayName: string; baseUrl: string | null; models: number }> = []
@@ -527,14 +539,15 @@ export function apply(ctx: HostContext, config: unknown): void {
         if (raw === null || typeof raw !== 'object') continue
         const e = raw as Record<string, unknown>
         if (typeof e['id'] !== 'string' || e['id'] === '' || e['id'] === MIX_PROVIDER_ID) continue
-        const modelsRaw = Array.isArray(e['models'])
-          ? e['models']
-          : typeof e['getModels'] === 'function' ? (e['getModels'] as () => unknown)() : []
+        let models = 0
+        if (listModels !== null) {
+          try { models = sanitizeModels(await listModels(e['id'])).length } catch { models = 0 }
+        }
         out.push({
           provider: e['id'],
           displayName: typeof e['name'] === 'string' && e['name'] !== '' ? e['name'] : e['id'],
           baseUrl: typeof e['baseUrl'] === 'string' ? e['baseUrl'] : null,
-          models: sanitizeModels(modelsRaw).length,
+          models,
         })
       }
       return out
@@ -550,15 +563,32 @@ export function apply(ctx: HostContext, config: unknown): void {
    *  连锁故障。现口径：目录**有值**才刷新（displayName 非空 / baseUrl 非空串 /
    *  models 消毒后非空），目录空值一律保留本地现值——「目录刷新」不再能破坏
    *  手工增量。合并逻辑抽为纯函数 mergeMixImport（mix/store.ts，单测锁定）。 */
-  const mixImport = async (): Promise<{ ok: boolean; imported?: number; reason?: string }> => {
+  const mixImport = async (): Promise<{ ok: boolean; imported?: number; reason?: string; warning?: string }> => {
     try {
-      const llm = ctx.get('llm') as { listProviders?: () => unknown } | null | undefined
+      const llm = ctx.get('llm') as { listProviders?: () => unknown; listModels?: (provider: string) => Promise<unknown> } | null | undefined
       if (llm === null || typeof llm !== 'object' || typeof llm.listProviders !== 'function') {
         return { ok: false, reason: 'llm service absent (dsh llm 未挂载)' }
       }
       const list = llm.listProviders()
       if (!Array.isArray(list)) return { ok: false, reason: 'listProviders returned non-array' }
-      const { imported, entries, retired } = mergeMixImport(list, mixUpstreams)
+      // AG-6：逐 provider 现读模型目录（LlmRuntime.listModels，异步）。旧实现直接
+      // 把 listProviders() 喂给 mergeMixImport 并假设条目自带 models/getModels——
+      // 该字段在任何 dsh-llm 版本都不存在 ⇒ 导入上游 models 恒 [] ⇒ 选择器只剩
+      // auto 且 auto 恒 MIX_NO_MODEL（主链路静默断裂）。listModels 失败 = 该家按
+      // 空表合并（保留旧值口径不变），不拖垮整次导入。
+      const listModels = typeof llm.listModels === 'function' ? llm.listModels.bind(llm) : null
+      const enriched = await Promise.all(list.map(async (raw) => {
+        if (raw === null || typeof raw !== 'object') return raw
+        const e = raw as Record<string, unknown>
+        if (typeof e['id'] !== 'string' || e['id'] === '' || e['id'] === MIX_PROVIDER_ID) return raw
+        if (listModels === null) return raw
+        try {
+          return { ...e, models: await listModels(e['id']) }
+        } catch {
+          return { ...e, models: [] }
+        }
+      }))
+      const { imported, entries, retired } = mergeMixImport(enriched, mixUpstreams)
       mixUpstreams.clear()
       for (const [p, u] of entries) {
         mixUpstreams.set(p, u)
@@ -618,13 +648,15 @@ export function apply(ctx: HostContext, config: unknown): void {
   }
   void tryRegisterMixAdapter()
   try {
-    ctx.inject?.(['llm'], () => { void tryRegisterMixAdapter() })
+    // AG-9：晚到注入回调开头短路——清理后 llm 服务才到场时不再注册适配器
+    //（旧注册挂 llm 服务 ctx 不随本插件卸载，泄漏一条永远接单的闭包）。
+    ctx.inject?.(['llm'], () => { if (!disposed) void tryRegisterMixAdapter() })
   } catch { /* 注入失败 = 维持首次探测结果（fail-open） */ }
-  /** status 载荷的混合通道段（面板「上游」页读面）。 */
-  const mixStatusView = (): MixStatusView => ({
+  /** status 载荷的混合通道段（面板「上游」页读面；AG-6 起 sources 模型数走异步目录现读）。 */
+  const mixStatusView = async (): Promise<MixStatusView> => ({
     registered: mixFace.registered,
     note: mixFace.note,
-    sources: mixProvidersOf(),
+    sources: await mixProvidersOf(),
     upstreams: [...mixUpstreams.values()].map((u) => ({
       ...u,
       stats: mixScheduler.snapshot()[u.provider] ?? {
@@ -1337,7 +1369,8 @@ export function apply(ctx: HostContext, config: unknown): void {
           // adapters-updated（总校验 P3）。
           if (!r.ok) return { ok: false, action: req.action, key: req.key, reason: r.reason ?? 'import failed' }
           mixFace.replace?.()
-          return { ok: true, action: req.action, key: req.key }
+          // AG-6：models 均空时回执带 warning（面板可见的响亮警告，不再静默 ok）。
+          return { ok: true, action: req.action, key: req.key, ...(r.warning !== undefined ? { warning: r.warning } : {}) }
         }
         if (req.action === 'mix-upstream-set') {
           const provider = req.key
@@ -1738,7 +1771,8 @@ export function apply(ctx: HostContext, config: unknown): void {
           providers: providersView(),
           // v0.20.0 面板「上游」页读面：混合通道段（dsh provider 导入源 + 混合上游
           // 运行视图；registered/note 供面板诊断虚拟 provider 注册态）。
-          mix: mixStatusView(),
+          // AG-6：sources 模型数走异步目录现读（llm.listModels）。
+          mix: await mixStatusView(),
         },
         modules: { ...modStore.states } as Record<ModuleName, boolean>,
         modulesState: { path: modStore.path ?? null, loaded: modStore.loaded, invalid: modStore.invalid },

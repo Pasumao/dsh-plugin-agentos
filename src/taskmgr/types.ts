@@ -211,6 +211,11 @@ export interface TaskActionResult {
   key: string;
   /** 失败原因（如 session-not-live / unsupported-identity-class）。 */
   reason?: string;
+  /**
+   * 成功但需面板注意的警告（AG-6：mix-import 后模型目录均空 = auto 将无法选模
+   * ——此前导入静默 ok，sources.models:0 是唯一征兆）。
+   */
+  warning?: string;
 }
 
 /**
