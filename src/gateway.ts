@@ -38,7 +38,11 @@ import type {
   UpstreamConfig,
 } from './types.js'
 
-export const VERSION = '0.20.2'
+// AG-32：VERSION 单一事实源 = package.json——scripts/gen-version.mjs 在 build 前
+// 生成 src/version.gen.ts（gitignore，勿手改），此后发版改 package.json 即可，
+// status/面板/CLI 横幅消费的常量不再可能漂移（此前停在 0.20.2 与 0.20.4 脱节）。
+import { VERSION } from './version.gen.js'
+export { VERSION }
 // 常量单一事实来源 = routes.ts（避免各模块自持副本漂移——0.2.1 前 routes.ts
 // 的 PLUGIN_ID 曾停留旧插件名 'dsh-plugin-agentos'）。再导出维持 gateway 模块
 // 对外面（shell index.ts / CLI / selfcheck·smoke 从 gateway.js 取）。

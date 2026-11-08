@@ -9,7 +9,7 @@
     "agentos-gateway": "dist/gateway/index.js"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.json",
+    "build": "node scripts/gen-version.mjs && tsc -p tsconfig.json",
     "selfcheck": "node scripts/selfcheck.mjs",
     "smoke": "node scripts/smoke-gateway.mjs",
     "shellcheck": "node scripts/shell-check.mjs",
@@ -41,7 +41,8 @@
     }
   },
   "engines": {
-    "node": ">=18"
+    "node": ">=18",
+    "dsh": ">=0.2.1-rc.3 <0.3.0"
   },
   "keywords": [
     "dsh",
