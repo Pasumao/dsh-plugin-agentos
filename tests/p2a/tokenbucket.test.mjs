@@ -248,3 +248,45 @@ test('snapshot 形状：rate/burst/tokens/starved 全字段可见（stats 供数
   assert.equal(snap.tokens, 3);
   assert.equal(snap.starved, false);
 });
+
+// ---------- P2-C（2026-11-08）：calibrateWindow 窗宽钳上限——超长 Retry-After 不再钉死 ----------
+
+test('P2-C retryAfterMs 86400s 钳到 10min：纪元钉在 +600s 而非 +24h，边界起照常补币（进程内恢复路径）', () => {
+  const ck = makeClock();
+  const b = new TokenBucket(2, 0.001, { now: ck.now }); // 1 币/秒
+  b.calibrateWindow({ retryAfterMs: 86_400_000 }); // 每日配额型 Retry-After
+  assert.equal(b.snapshot().tokens, 0);
+  ck.advance(600_000 - 1); // 钳位边界前 1ms：若无钳位，此时距 24h 边界尚远，两者行为相同
+  assert.equal(b.tryTake(), false);
+  ck.advance(1);           // 恰到钳位边界：纪元解封，尚无积累
+  assert.equal(b.tryTake(), false);
+  ck.advance(1000);        // 边界后 1s：1.0 币（若未钳位此处仍被钉到次日，永不可取）
+  assert.equal(b.tryTake(), true);
+  ck.advance(1000);
+  assert.equal(b.tryTake(), true); // 补币持续，桶恢复运转
+});
+
+test('P2-C observedIntervalMs 超长输入同钳（两形态纪元行为一致）', () => {
+  const ck = makeClock();
+  const b = new TokenBucket(2, 0.001, { now: ck.now });
+  b.calibrateWindow({ observedIntervalMs: 86_400_000 });
+  ck.advance(599_999);
+  assert.equal(b.tryTake(), false);
+  ck.advance(1001); // 越钳位边界 1s：1.0 币
+  assert.equal(b.tryTake(), true);
+});
+
+test('P2-C 窗宽 ≤10min 原样钉住（钳位只封顶不缩窗）：5s 窗边界后 1s 恢复、恰 600s 窗不被截短', () => {
+  const ck = makeClock();
+  const b5s = new TokenBucket(1, 0.001, { now: ck.now });
+  b5s.calibrateWindow({ retryAfterMs: 5000 });
+  ck.advance(5000);
+  assert.equal(b5s.tryTake(), false); // 边界即达、零积累
+  ck.advance(1000);
+  assert.equal(b5s.tryTake(), true);  // 5s 语义原样保留
+  const ck2 = makeClock();
+  const bEdge = new TokenBucket(1, 0.001, { now: ck2.now });
+  bEdge.calibrateWindow({ retryAfterMs: 600_000 }); // 恰等于上限：不被再截
+  ck2.advance(600_000 + 1000);
+  assert.equal(bEdge.tryTake(), true, '恰 600s 窗在边界后 1s 可取（顶格值原样接受）');
+});

@@ -283,7 +283,9 @@ export const AIMD_ATTRIBUTION_CAP = 128;
 export const RETRY_AFTER_CONCURRENCY_CEILING_MS = 1500;
 /** 无头无历史时的默认恢复窗 = RPM 分钟窗自然宽度（F13 决策 D5）。 */
 export const DEFAULT_RATE_WINDOW_MS = 60000;
-/** 观察间隔估计窗的钳位（防离群值把恢复窗拉到病态宽窄）。 */
+/** 观察间隔估计窗的钳位（防离群值把恢复窗拉到病态宽窄；MAX 亦为 tokenbucket.ts
+ *  calibrateWindow 的窗宽上限 CALIBRATION_WINDOW_MAX_MS 的对齐值——P2-C 后两处
+ *  各有互指注释，改值须同步）。 */
 const OBSERVED_INTERVAL_MIN_MS = 1000;
 const OBSERVED_INTERVAL_MAX_MS = 600000;
 /** 结算窗样本容量上限（防高频流量下无界增长；丢最老，median 仍稳健）。 */

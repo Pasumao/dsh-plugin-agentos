@@ -61,6 +61,12 @@ export interface TokenBucketSnapshot {
  *     低于响应头，故调用方应先 applyPenalty 削速率再校准边界）。
  *   两形态都表达「本窗口已被打穿，从（声明/估计的）边界起重新记账」；
  *   非有限/非正数输入一律整体忽略（不动桶状态）。
+ *   窗宽上限（P2-C，2026-11-08）：两形态统一钳 [·, CALIBRATION_WINDOW_MAX_MS]
+ *   （=10min，对齐 aimd.ts 观察间隔源上限 OBSERVED_INTERVAL_MAX_MS）——超长
+ *   Retry-After（如每日配额型 86400s）若原样钉纪元，边界前 elapsed 恒负、
+ *   tokens 恒 0，且 setRate/tick/纪元后移均不重置 ⇒ 该 upstream 钉死到重启、
+ *   admin 热调也救不回（无进程内恢复路径）。钳位后超长窗按 10min 顶格校准，
+ *   边界起照常补币；观察间隔源在 aimd 侧已先钳过一次，此处兜第二道。
  */
 export class TokenBucket {
   private burst: number;
@@ -132,11 +138,13 @@ export class TokenBucket {
   /**
    * 窗口边界校准（F13 恢复路径，语义见类注释）。
    * retryAfterMs（响应头）优先于 observedIntervalMs（估计）；两者都缺/非法
-   * 则整体忽略。
+   * 则整体忽略；有限正值统一钳 [·, CALIBRATION_WINDOW_MAX_MS]（P2-C：header
+   * 源此前无上限，86400s 级 Retry-After 会把纪元钉到次日且无进程内恢复路径）。
    */
   calibrateWindow(window: { retryAfterMs?: number; observedIntervalMs?: number }): void {
-    const waitMs = window.retryAfterMs ?? window.observedIntervalMs;
-    if (typeof waitMs !== 'number' || !Number.isFinite(waitMs) || waitMs <= 0) return;
+    const raw = window.retryAfterMs ?? window.observedIntervalMs;
+    if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0) return;
+    const waitMs = Math.min(raw, CALIBRATION_WINDOW_MAX_MS);
     this.tokens = 0;
     // 未来纪元：refill 对负 elapsed 钳 0 ⇒ 边界前桶恒空、纪元钉不被冲掉。
     this.lastRefillTs = this.nowFn() + waitMs;
@@ -193,3 +201,10 @@ function nonNegativeOr(v: number, fallback: number): number {
   if (Number.isFinite(v) && v >= 0) return v;
   return fallback;
 }
+
+/**
+ * calibrateWindow 窗宽上限（P2-C，2026-11-08）：对齐 aimd.ts 观察间隔源钳位
+ * OBSERVED_INTERVAL_MAX_MS=600000。本模块头注纪律「零运行时依赖（不 import）」，
+ * 值就地常量同步维护（aimd 侧改值时须同改，两处各有一行互指注释）。
+ */
+const CALIBRATION_WINDOW_MAX_MS = 600_000;
