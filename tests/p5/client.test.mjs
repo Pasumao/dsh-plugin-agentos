@@ -23,6 +23,9 @@
  *  14  §10.2   createStream：无 EventSource/fetch → onStatus(false) 静默降级 + close 安全
  *  15  §10.2   createStream：URL 带 ?token=（EventSource 无头通道）；onmessage JSON 解析
  *              → onFrame；坏帧静默；onopen/onerror 状态回调；close 调 es.close
+ *  16  P3-9    createStream rebuild 清退避定时器：token 自举落在退避窗内 → 换带
+ *              token 新连接且到期不漏第二条 EventSource（双连接防线）；重建后
+ *              退避通道照常自续
  *
  * 全局 shim：window/document/fetch/EventSource 全 fake；fake require 返回 react 假件
  * （记录 createElement 调用即可）。运行：`node --test "tests/p5/＊.test.mjs"`（星号全角防闭合，实跑半角）。
@@ -666,7 +669,48 @@ test('§10.2 createStream：URL 带 ?token=；帧解析→onFrame；坏帧静默
   }
 });
 
-// ================= AG-15：管理 token 手动口（localStorage 持久 + 采纳优先级） =================
+test('P3-9 createStream rebuild 清退避定时器：token 自举落在退避窗内不漏第二条 EventSource', async (t) => {
+  const savedFetch = globalThis.fetch;
+  globalThis.fetch = async () => ({});
+  const opened = [];
+  class FakeEventSource {
+    constructor(url) { this.url = url; this.closed = false; opened.push(this); }
+    close() { this.closed = true; }
+  }
+  internals.config.token = '';
+  let stream;
+  try {
+    // node:test mock timers：enable 'setTimeout' 即连带 mock clearTimeout（无独立
+    // 'clearTimeout' api 位——多写会 ERR_INVALID_ARG_VALUE）。
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    stream = internals.createStream({ EventSourceImpl: FakeEventSource });
+    assert.equal(opened.length, 1);
+    assert.ok(!opened[0].url.includes('token='), '无 token 首连不带 ?token=');
+    // 连接失败 → 自管退避：reopenTimer 挂起（1s）
+    opened[0].onerror();
+    // token 自举落在退避窗内（fetchSys 采纳路径：adoptToken + notifyTokenAdopted）
+    internals.config.token = '';
+    globalThis.fetch = async () => ({ ok: true, json: async () => ({ subsystems: { taskmgr: { token: 'fed-token' } } }) });
+    await internals.fetchSys();
+    assert.equal(internals.config.token, 'fed-token');
+    assert.equal(opened.length, 2, 'rebuild 立即换带 token 的新连接');
+    assert.ok(opened[1].url.includes('token=fed-token'));
+    // 退避窗到期：rebuild 已清定时器 → 不再补开（修复前此处漏出第三条 = 双连接泄漏）
+    t.mock.timers.tick(30_000);
+    assert.equal(opened.length, 2, '退避定时器已被 rebuild 清除——无双连接');
+    // 重建后的连接再失败：退避通道照常自续——退避只在 onopen 归位（首错已把
+    // backoffMs 翻到 2000，rebuild 换连不归位），重开在 2000ms 定时上。
+    opened[1].onerror();
+    t.mock.timers.tick(2_000);
+    assert.equal(opened.length, 3, '重建后退避重连照常');
+    assert.ok(opened[2].url.includes('token=fed-token'), '重连复用已自举的 token');
+    stream.close();
+  } finally {
+    t.mock.timers.reset();
+    internals.config.token = '';
+    globalThis.fetch = savedFetch;
+  }
+});
 
 test('AG-15 loadStoredToken/saveStoredToken：往返、清除、坏 storage 静默；adoptToken 配置注入优先', () => {
   const store = new Map();
