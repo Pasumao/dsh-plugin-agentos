@@ -1899,7 +1899,7 @@ export function apply(ctx: HostContext, config: unknown): void {
         writeJson(503, { ok: false, plugin: name, version: VERSION, degraded: true, reason: 'gateway failed to start (§12.4 fail-open): provider 可直连上游' })
         return
       }
-      const health = g.mode === 'primary' ? await fetchJson(g.port, HEALTH_PATH) : await fetchJson(g.port, HEALTH_PATH)
+      const health = await fetchJson(g.port, HEALTH_PATH)
       if (!health) {
         writeJson(502, { ok: false, plugin: name, version: VERSION, mode: g.mode, port: g.port, reason: 'gateway health probe failed' })
         return

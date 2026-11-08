@@ -348,8 +348,3 @@ export class SelfHealth {
     }
   }
 }
-
-/** 便捷：审计文件路径（logDir 下，默认 scheduler.ndjson）。 */
-export function auditFilePath(logDir: string, name = 'scheduler.ndjson'): string {
-  return join(logDir, name);
-}

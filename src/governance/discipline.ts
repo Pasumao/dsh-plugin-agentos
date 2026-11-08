@@ -38,10 +38,10 @@ export interface DisciplineOptions {
 }
 
 /** 缺省段落名（§30-P3；dsh 按 name 去重/遮蔽，固定名便于 context-trim 定位）。 */
-export const DISCIPLINE_SECTION_NAME = 'agentos-discipline';
+const DISCIPLINE_SECTION_NAME = 'agentos-discipline';
 
 /** 缺省排序键：官方段（AGENTS.md 提供方等）之后。 */
-export const DISCIPLINE_SECTION_ORDER = 900;
+const DISCIPLINE_SECTION_ORDER = 900;
 
 /**
  * 构造纪律段（PromptSection 的结构化子集——壳层直接喂 ctx.systemPrompt.section；

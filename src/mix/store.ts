@@ -11,7 +11,7 @@ import { readFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 import type { MixFile, MixModelInfo, MixUpstream } from './types.js'
 
-export const MIX_FILE = 'agentos-mix.json'
+const MIX_FILE = 'agentos-mix.json'
 export const MIX_PROVIDER_ID = 'agentos-mix'
 export const MIX_AUTO_MODEL_ID = 'auto'
 

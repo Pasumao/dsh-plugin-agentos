@@ -155,11 +155,6 @@ export function gate1Decide(status: number, attempt: number, maxAttempts: number
   return gate1DecideEx(status, attempt, { maxRetries: maxAttempts });
 }
 
-/** 429 是否走重试通道：否（§5.13）。由调度路径处理（吸收 ≤ absorb429Max 或透传）。 */
-export function is429(status: number): boolean {
-  return status === 429;
-}
-
 /**
  * 契约签名版 Gate2 终态帧加工：已提交后上游中途失败的收尾——**不可重试**，
  * 只产出一个结构化终态 body（proxy 负责写出并关流）。绝不静默 EOF
@@ -183,38 +178,3 @@ export function gate2TerminalFrame(status: number, body: unknown): { status: num
   };
 }
 
-/**
- * Gate2 的 SSE 帧形态（JS 版 gate2TerminalFrame 的原语义）：单帧终态 SSE error +
- * `data: [DONE]` 收尾，供 proxy 直接写串。
- * @param detail 简短原因（不含敏感信息）
- */
-export function gate2TerminalSseFrame(detail: string): string {
-  const payload = JSON.stringify({
-    error: {
-      type: 'agentos_upstream_broken',
-      message: `upstream stream terminated after commit: ${detail}`,
-    },
-  });
-  return `data: ${payload}\n\ndata: [DONE]\n\n`;
-}
-
-/** 429 归域结果（§5.5）。 */
-export type Domain429 = 'concurrency' | 'rate' | 'unknown';
-
-/**
- * 429 域归因（§5.5，P1 简版启发式；真实响应头形态待 M7 实测校准）：
- * x-ratelimit-remaining/reset 可解析 → ≤1 为速率域，否则并发域；
- * 亚秒级 Retry-After 或无头 → 并发域；整窗边界/分钟级 → 速率域（P2 收令牌桶）。
- */
-export function classify429(
-  retryAfterMs: number | null,
-  headers: Record<string, string | undefined> = {},
-): Domain429 {
-  const rl = headers['x-ratelimit-remaining'] ?? headers['x-ratelimit-reset'];
-  if (typeof rl === 'string' && rl !== '') {
-    const n = Number(rl);
-    if (Number.isFinite(n)) return n <= 1 ? 'rate' : 'concurrency';
-  }
-  if (retryAfterMs === null) return 'unknown';
-  return retryAfterMs <= 1500 ? 'concurrency' : 'rate';
-}

@@ -1,7 +1,6 @@
 /**
  * errors.ts — 错误分类学 + HTTP 映射契约（设计书 §5.12，模块 B5 的 TS 移植）。
  *
- * 与 JS 版（lib/gateway/errors.js）的对应关系：
  * - ERROR_CONTRACT：code → { status, retryAfter, retryable, doc }，frozen；
  *   TS 契约（types.ts ErrorCode）收编为 11 个一等错误码，HTTP 映射沿用 §5.12 语义。
  * - GatewayError：机器可读码头 —— 响应头 `X-AgentOS-Error: <code>`（ +
@@ -17,7 +16,7 @@
  *
  * 零依赖：仅 node: 内置模块类型，不 import 任何运行时包。
  */
-import type { ErrorCode, ErrorFrame, IGatewayError } from './types.js';
+import type { ErrorCode, IGatewayError } from './types.js';
 
 /** 单条错误契约：HTTP 状态、Retry-After 语义、是否可重试、人读说明。 */
 export interface ErrorContractEntry {
@@ -204,30 +203,6 @@ export class GatewayError extends Error implements IGatewayError {
   get contract(): Readonly<ErrorContractEntry> {
     return ERROR_CONTRACT[this.code];
   }
-}
-
-/**
- * 把任意抛出物归一为 GatewayError。
- *
- * 语义差异说明（相对 JS 版）：JS 契约含 INTERNAL(500) 兜底码，但 TS 契约的
- * ErrorCode 未收录 INTERNAL（§5.12「不应出现；fail-open 优先」）。归一策略改为：
- * 已是 GatewayError → 原样返回；否则包成 UPSTREAM_FAILED(502) 并在 context 打
- * `internal: true` + 保留原始 message（self-health 据此告警），不再虚构 500 码。
- */
-export function normalizeError(err: unknown): GatewayError {
-  if (err instanceof GatewayError) return err;
-  const raw = err as { message?: unknown } | null | undefined;
-  const detail = typeof raw?.message === 'string' ? raw.message : String(err);
-  const e = new GatewayError('UPSTREAM_FAILED', detail, {
-    context: { internal: true },
-  });
-  (e as { cause?: unknown }).cause = err;
-  return e;
-}
-
-/** 便捷断言：把 ErrorFrame 形状（如 proxy 产出的码头）规整为可直接检查的对象。 */
-export function asErrorFrame(f: ErrorFrame): ErrorFrame {
-  return f;
 }
 
 /**
