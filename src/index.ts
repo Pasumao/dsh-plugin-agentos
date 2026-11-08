@@ -115,8 +115,8 @@ export const STATUS_PATH = '/agentos/status'
 
 const stderr = (line: string): void => { process.stderr.write(`[agentos] ${line}\n`) }
 
-/** 拉网关 JSON 端点（GET，可选 Bearer），失败归一 null。 */
-function fetchJson(port: number, path: string, token?: string, timeoutMs = 1500): Promise<Record<string, unknown> | null> {
+/** 拉网关 JSON 端点（GET，可选 Bearer），失败归一 null。导出供单测注入断连假件（AG-10）。 */
+export function fetchJson(port: number, path: string, token?: string, timeoutMs = 1500): Promise<Record<string, unknown> | null> {
   return new Promise((resolve) => {
     const req = httpRequest(
       {
@@ -134,6 +134,11 @@ function fetchJson(port: number, path: string, token?: string, timeoutMs = 1500)
           try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>) }
           catch { resolve(null) }
         })
+        // AG-10：响应开始后 socket 中断走**响应对象**的 'error'（Node http 语义）
+        // ——无监听即向宿主进程抛未捕获 'error' 事件 = uncaughtException。dispose
+        // 期间 g.close() 与在途健康检查天然构成断连窗口，命中即崩宿主。resolve 幂等
+        //（Promise 首次生效），与 end/timeout 路径竞态无害。
+        res.on('error', () => resolve(null))
       },
     )
     req.on('timeout', () => { req.destroy(); resolve(null) })
@@ -424,6 +429,13 @@ export function createBudgetAdmissionGate(deps: BudgetGateDeps): AdmissionGate {
  * 拆除 → 网关 drain）。
  */
 export function apply(ctx: HostContext, config: unknown): void {
+  // AG-9：清理闸。startGateway 是异步的——「清理先跑、started.then / ctx.inject
+  // 后兑现」的窗口真实存在：telemetry 桥会挂上已 close 的网关、sentinel 起一条
+  // 未 unref 的永久巡检链、预算闸门装上又拆。清理体首行置 true，全部晚到回调
+  // （六个 started.then + 两个 ctx.inject + mix 注册器自身）开头短路。唯一例外：
+  // 给 gw 赋值的第一个 then 不短路——dispose 体要 await started 拿到网关引用
+  // 才能关闭它。
+  let disposed = false
   const cfg: GatewayConfig = normalizeConfig(config)
   // §29.4-2 预算 enforce 开关（缺省 false = 影子只告警不拦截，行为零变化）；
   // on 才向网关注入准入闸门（下文 §29.4-2 小节），off 时 setAdmissionGate 从不被调。
@@ -559,15 +571,22 @@ export function apply(ctx: HostContext, config: unknown): void {
         persisted = false
         stderr(`mix state persist failed (${String((e as Error)?.message ?? e)}) — in-memory only`)
       }
+      // AG-6：回执响亮警告——models 均空 = auto 无模型可选（下一 turn 必
+      // MIX_NO_MODEL）；面板 sources.models 同步可见非零/零。
+      let warning: string | undefined
+      if (imported > 0 && [...entries.values()].every((u) => u.models.length === 0)) {
+        warning = '全部导入上游的模型目录为空（llm.listModels 缺席或返回空）——auto 将无法选模'
+        stderr(`mix-import WARNING: ${warning}`)
+      }
       stderr(`mix-import: ${imported} provider(s) from dsh llm directory${retired.length > 0 ? `, ${retired.length} retired` : ''}${persisted ? '' : ' (persist FAILED)'}`)
-      return { ok: true, imported }
+      return { ok: true, imported, ...(warning !== undefined ? { warning } : {}) }
     } catch (e: unknown) {
       return { ok: false, reason: String((e as Error)?.message ?? e) }
     }
   }
   /** 虚拟 provider 注册（llm 服务在/晚挂均可；动态 import dsh-llm，包缺席 fail-open 禁用）。 */
   const tryRegisterMixAdapter = async (): Promise<void> => {
-    if (mixFace.registered) return
+    if (mixFace.registered || disposed) return
     try {
       const llm = ctx.get('llm') as Partial<LlmRuntimeFace> | null | undefined
       if (llm === null || typeof llm !== 'object' || typeof llm.registerAdapter !== 'function' || typeof llm.stream !== 'function') {
@@ -653,7 +672,7 @@ export function apply(ctx: HostContext, config: unknown): void {
   // v0.12.0：持久化的网关关态在启动后应用（面板关掉的网关跨重启保持关闭；
   // 关 = 拒新调度 503 GATEWAY_DISABLED，面板可随时再开）。
   void started.then((g) => {
-    if (g === null || modEnabled('gateway')) return
+    if (disposed || g === null || modEnabled('gateway')) return
     try {
       g.setEnabled?.(false)
       stderr('gateway starts disabled (persisted admin switch; panel/tasks action can re-enable)')
@@ -725,7 +744,7 @@ export function apply(ctx: HostContext, config: unknown): void {
   // 只落 stderr 不反噬宿主。`?.` 在 admissionGateIo 内防 client 模式（无此方法）。
   if (budgetEnforce) {
     void started.then((g) => {
-      if (g === null) return
+      if (disposed || g === null) return
       try {
         admissionGateIo.install(g, budgetAdmissionGate)
         stderr('budget admission gate installed (budgetEnforce=true, §29.4-2 宁停不超; retry-after=到本地午夜日切)')
@@ -742,7 +761,7 @@ export function apply(ctx: HostContext, config: unknown): void {
   // 点号键 budget.dayLimitTokens/taskLimitTokens 与内置四键无路由冲突。client 模式
   // （无 registerAdminApplier 方法）budgetAdminIo 内 `?.` 静默跳过。
   void started.then((g) => {
-    if (g === null) return
+    if (disposed || g === null) return
     try {
       budgetAdminIo.register(g, budget)
       stderr('budget admin hot-switch registered: budget.dayLimitTokens / budget.taskLimitTokens (POST /scheduler/admin/config; runtime-only, not persisted to config file)')
@@ -795,6 +814,9 @@ export function apply(ctx: HostContext, config: unknown): void {
   const mountOnService = (svcName: string, label: string, mount: (instance: unknown) => void): void => {
     let mounted = false
     const run = (): void => {
+      // AG-9：清理后才到场的服务不再挂载（ctx.inject 晚到回调——路由/工具/纪律段
+      // 挂上已卸载的壳层 = 泄漏，宿主重载插件时会与重挂的注册撞具名路由）。
+      if (disposed) return
       const s = ctx.get(svcName)
       if (s === undefined || s === null || mounted) return
       mounted = true // 一次性：服务重建的再挂接交给宿主重载插件（重复注册会撞具名路由契约）
@@ -986,6 +1008,11 @@ export function apply(ctx: HostContext, config: unknown): void {
 
   // ============ 7) 任务管理器（§10：六源 + tick + 三路由） ============
   const taskmgrOffs: Array<() => void> = []
+  // AG-8：tick 句柄与 taskRoutes 提升到 apply 作用域——dispose 体要 clearInterval
+  //（1s 聚合循环永不自停 = HMR/重挂载一次漏一条常驻循环）并调 taskRoutes.dispose()
+  //（SSE ping 链与 publisher 订阅全靠它清理）。try 块内赋值，块内失败保持 null。
+  let taskmgrTick: ReturnType<typeof setInterval> | null = null
+  let taskRoutesRef: import('./taskmgr/route.js').TasksRoutes | null = null
   // v0.20.1 C-1/D2a：taskmgr 鉴权 token 容器 + 生成态回灌旗标（§11 status 视图
   // 同读——声明在 try 块外以跨段可见；赋值在 try 块内路由工厂挂载处）。
   const taskRouteOpts: import('./taskmgr/route.js').TasksRouteOptions =
@@ -1375,6 +1402,7 @@ export function apply(ctx: HostContext, config: unknown): void {
     // 惰性重读 opts.token；下方 started.then 回灌生成态 adminToken 后，生成态部署的
     // taskmgr 三路由即刻受 Bearer 保护（此前 cfg.adminToken undefined ⇒ 不鉴权裸奔）。
     const taskRoutes = createTasksRoutes(publisher, taskActions, taskRouteOpts)
+    taskRoutesRef = taskRoutes
     // v0.20.1 C-1/D2a：生成态 admin token 回灌——startGateway 确认 primary 后经
     // StartedGateway.adminToken 交回壳层，写入 taskRouteOpts（route 层每请求重读）
     // ⇒ 未配 adminToken 的部署 taskmgr 三路由也即刻受 Bearer 保护。client 模式 /
@@ -1382,7 +1410,7 @@ export function apply(ctx: HostContext, config: unknown): void {
     // subsystems.taskmgr.token 段披露（仅回灌态披露；配置态 adminToken 不经
     // status 复读），lib/client.js 首次轮询自举后带 Bearer 重连 SSE/动作口。
     void started.then((g) => {
-      if (g === null || g.mode !== 'primary') return
+      if (disposed || g === null || g.mode !== 'primary') return
       const t = g.adminToken
       if (typeof t === 'string' && t.length > 0 && taskRouteOpts.token === undefined) {
         taskRouteOpts.token = t
@@ -1406,6 +1434,8 @@ export function apply(ctx: HostContext, config: unknown): void {
     mountOnService('webServer', 'taskmgr route register', wsRegisterRoutes)
     // 1s tick（无订阅者 5s 降频，§10.2）；v0.12.0：taskmgr 模块关 = tick 停（面板
     // 路由仍在——控制面动作还要走它；重开模块后下一 tick 自动恢复刷新）。
+    // AG-8：句柄提升作用域（taskmgrTick）——dispose 体 clearInterval（此前永不
+    // 清理：HMR/重挂载一次漏一条常驻聚合循环，每 1s listSessions 全语料 + fetchJson）。
     let tickCount = 0
     const tick = setInterval(() => {
       tickCount += 1
@@ -1414,6 +1444,7 @@ export function apply(ctx: HostContext, config: unknown): void {
       }
     }, 1_000)
     tick.unref?.()
+    taskmgrTick = tick
   } catch (e: unknown) {
     stderr(`taskmgr subsystem failed: ${String((e as Error)?.message ?? e)} (§12.4 fail-open)`)
   }
@@ -1464,7 +1495,7 @@ export function apply(ctx: HostContext, config: unknown): void {
       },
     })
     void started.then((g) => {
-      if (g === null || sentinel === null) return
+      if (disposed || g === null || sentinel === null) return
       // v0.12.0：sentinel 子模块开关（持久化关态 = 不启动周期巡检；面板可再开）。
       if (!modEnabled('sentinel')) {
         stderr('sentinel not started (module disabled by persisted state)')
@@ -1529,6 +1560,9 @@ export function apply(ctx: HostContext, config: unknown): void {
   let offUsage: (() => void) | null = null
   let offRest: Array<() => void> = []
   void started.then((g) => {
+    // AG-9：清理后兑现不再挂桥——挂上已 close 的网关 = 退订器悬空（offRest 等
+    // 已被清理体快照遗漏）且事件永不再来。
+    if (disposed) return
     const ev = g?.telemetry?.events
     if (!ev) return
     try {
@@ -1698,6 +1732,8 @@ export function apply(ctx: HostContext, config: unknown): void {
   // ============ 12) effect 生命周期（依赖序手工逆排） ============
   ctx.effect(() => {
     return async () => {
+      // AG-9：清理闸置位——晚到的 started.then / ctx.inject 回调全部短路。
+      disposed = true
       for (const off of [offActivity, offStop, offDisposed]) {
         if (typeof off === 'function') { try { off() } catch { /* 已被宿主先行卸载 */ } }
       }
@@ -1705,6 +1741,10 @@ export function apply(ctx: HostContext, config: unknown): void {
       for (const off of offRest) { try { off() } catch { /* 忽略 */ } }
       if (offAdmission) { try { offAdmission() } catch { /* 忽略 */ } }
       if (offUsage) { try { offUsage() } catch { /* 忽略 */ } }
+      // AG-8：1s tick 停摆 + SSE 连接面清理（ping 定时器 + publisher 订阅）——
+      // 此前两者均悬空（apply 头注声称「清理序含 tick」实为空头支票）。
+      if (taskmgrTick !== null) { clearInterval(taskmgrTick); taskmgrTick = null }
+      if (taskRoutesRef !== null) { try { taskRoutesRef.dispose() } catch { /* 尽力而为 */ } }
       for (const off of taskmgrOffs) { try { off() } catch { /* 忽略 */ } }
       if (consoleHost !== null) { try { consoleHost.dispose() } catch { /* 尽力而为 */ } }
       if (statusUnregister) { try { statusUnregister() } catch { /* 已被宿主先行卸载 */ } }
