@@ -16,7 +16,7 @@ export const isObj = (v: unknown): v is Record<string, unknown> =>
 /**
  * normalizeConfig 响亮忽略通道（v0.11 中批④；P3-11 措辞对齐实况）：**仅 §14.1
  * 「响亮忽略型」清单内**的非法值逐键 stderr 告警后忽略（回退全局缺省，绝不静默
- * 钳制、也绝不拒启）——budget.* 限额组逐键 + budgetEnforce + upstreams.<id> 的
+ * 钳制、也绝不拒启）——upstreams.<id> 的
  * baseConcurrency/killAfterMs/drainMs 形状域与越界交叉校验。**其余键（
  * queueDeadlineMode/rpm 等 15+ 键）非法值走 intOr/strOr 宽解析静默回缺省、无告警**
  * （DESIGN §14.1 有意收窄：stderr 告警面只保留预算/上游行为键，防误配刷屏）；

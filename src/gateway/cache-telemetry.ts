@@ -181,7 +181,7 @@ export interface MigrationsSnapshot {
   total: number
   windowMs: number
   threshold: number
-  /** 告警中的池列表（sentinel 快速面）。 */
+  /** 告警中的池列表。 */
   churning: string[]
   pools: Record<string, CachePoolView>
 }
@@ -196,7 +196,7 @@ export interface CacheSnapshot {
   minSamples: number
   upstreams: Record<string, CacheUpstreamView>
   byIdentityClass: Record<IdentityMode, CacheClassView>
-  /** 告警中 upstream 列表（sentinel 轮询标志）。 */
+  /** 告警中 upstream 列表。 */
   alerting: string[]
   migrations: MigrationsSnapshot
 }

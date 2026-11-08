@@ -3,7 +3,7 @@
  *
  * 背景（审计 AG-10）：fetchJson 只监听 req 的 'error'，响应开始后 socket 中断走
  * **响应对象**的 'error'（Node http 客户端语义）——无监听 = 向宿主进程抛未捕获
- * 'error' 事件 = uncaughtException 崩宿主。该函数是高频路径（sentinel 每 60s、
+ * 'error' 事件 = uncaughtException 崩宿主。该函数是高频路径（taskmgr stats 拉取、
  * status、taskmgr 每帧 schedulerStats），dispose 期间 g.close() 与在途健康检查
  * 天然构成断连窗口。修复：补 `res.on('error', () => resolve(null))`（resolve
  * 幂等，与 end/timeout 路径竞态无害）。

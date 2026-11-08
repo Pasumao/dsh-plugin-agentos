@@ -100,7 +100,7 @@ export interface ConsoleRunResult {
   logPath: string;
   /** async/async-notify 模式：job 已受理后台执行，本结果只是受理回执。 */
   accepted?: boolean;
-  /** F11 提示：结果将于何时被回收（ms 时钟口径），需保留走 mem_persist。 */
+  /** F11 提示：结果将于何时被回收（ms 时钟口径），需保留自行落盘。 */
   expiresAt?: number;
 }
 

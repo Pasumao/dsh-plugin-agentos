@@ -261,7 +261,7 @@ const OK_STATUS_BODY = {
   ok: true, plugin: 'dsh-plugin-agentos', version: '0.11.0',
   // v0.11 中批⑪：/agentos/status 恒回显 doctor.toolNames（注册清单）。
   doctor: { toolNames: [...AGENTOS_KNOWN_TOOLS] },
-  subsystems: { sentinel: { mounted: true, active: [], alerts: 0 } },
+  subsystems: {},
 };
 
 test('doctor：全绿形态（status ok / tasks 匿名 401 带 token 200 / stats 有 glm-main）→ pass', async () => {

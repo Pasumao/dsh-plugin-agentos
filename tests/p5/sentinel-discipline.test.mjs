@@ -1,5 +1,5 @@
 /**
- * sentinel-discipline.test.mjs — C7 持续哨兵 + AGENTS 纪律段单测（§29.3-C7 / §11 / §30-P3）
+ * sentinel-discipline.test.mjs — AGENTS 纪律段单测（§11 / §30-P3；C7 哨兵用例随 v0.21.0 移除）
  *
  * 测试 ↔ 设计条款对照（DESIGN.md §29.3-C7 / §11 / §30-P3 / 契约 src/governance/sentinel.ts、src/governance/discipline.ts 头注）：
  *   1  C7      checkOnce 返回五项固定核对（键集与契约一致）
