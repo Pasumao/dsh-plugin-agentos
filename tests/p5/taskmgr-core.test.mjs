@@ -49,13 +49,12 @@ function clock(start = 1_700_000_000_000) {
   return { now: () => t, advance: (ms) => { t += ms; }, time: () => t };
 }
 
-/** 六源 stub（缺省全空；overrides 覆盖）。 */
+/** 五源 stub（缺省全空；overrides 覆盖）。 */
 function stubSources(overrides = {}) {
   return {
     sessions: async () => [],
     schedulerStats: async () => null,
     consoleJobs: () => [],
-    memStat: () => null,
     recentTokens: () => [],
     ...overrides,
   };
@@ -322,27 +321,6 @@ test('§10.1 console job 并入会话行 inFlight（本地资源不占 slot 条�
   assert.equal(snap.rows.length, 2); // console 种子不造行
 });
 
-test('§10.2 mem 回填：session 行 bytes+limitBytes、其他档 0、无池全 0', async () => {
-  const withMem = await aggregateSnapshot(stubSources({
-    sessions: async () => [seed('a', 'alpha')],
-    schedulerStats: async () => ({
-      upstreams: { u: { busy: 0, sem: { current: 2 }, queues: { high: 0, normal: 0, batch: 0 } } },
-      identities: { 'pfx:c': { inFlight: 0, queued: 0 } },
-    }),
-    memStat: () => ({ sessions: { a: { bytes: 1024 } }, poolLimitBytes: 8192 }),
-  }), [], { seq: 1 });
-  const s = withMem.rows.find((r) => r.key === 'sess:a');
-  const p = withMem.rows.find((r) => r.key === 'pfx:c');
-  assert.deepEqual(s.mem, { bytes: 1024, limitBytes: 8192 });
-  assert.deepEqual(p.mem, { bytes: 0, limitBytes: 0 }); // 非 session 档恒 0（wire 契约）
-
-  const noMem = await aggregateSnapshot(stubSources({
-    sessions: async () => [seed('a', 'alpha')],
-    memStat: () => null,
-  }), [], { seq: 1 });
-  assert.deepEqual(noMem.rows[0].mem, { bytes: 0, limitBytes: 0 });
-});
-
 test('§10.2 最近 token：recentTokens 按 identityKey 优先，种子 lastTokens 兜底，无则 null', async () => {
   const snap = await aggregateSnapshot(stubSources({
     sessions: async () => [seed('a', 'alpha', { lastTokens: 111 }), seed('b', 'bravo')],
@@ -415,7 +393,7 @@ test('§10.2 无变化零流量：changed=false（不广播、不烧 seq 的前�
   const engine = new DeltaEngine();
   const mk = (seq) => ({
     seq, ts: seq, full: true,
-    rows: [{ key: 'sess:a', identityClass: 'session', sessionId: 'a', name: 'a', status: 'running', parentSessionId: null, children: 0, inFlight: 1, queued: 0, slot: { used: 1, cap: 4 }, mem: { bytes: 0, limitBytes: 0 }, lastTokens: null, live: true }],
+    rows: [{ key: 'sess:a', identityClass: 'session', sessionId: 'a', name: 'a', status: 'running', parentSessionId: null, children: 0, inFlight: 1, queued: 0, slot: { used: 1, cap: 4 }, lastTokens: null, live: true }],
     reds: [], totals: { inFlight: 1, queued: 0, slotUsed: 1, slotCap: 4 },
   });
   engine.push(mk(1));
@@ -428,7 +406,7 @@ test('§10.2 行变更 upsert 只含变更行；行消失 remove', () => {
   const row = (key, inFlight) => ({
     key, identityClass: 'session', sessionId: key.slice(5), name: key, status: 'running',
     parentSessionId: null, children: 0, inFlight, queued: 0,
-    slot: { used: inFlight, cap: 4 }, mem: { bytes: 0, limitBytes: 0 }, lastTokens: null, live: true,
+    slot: { used: inFlight, cap: 4 }, lastTokens: null, live: true,
   });
   const totals = { inFlight: 2, queued: 0, slotUsed: 2, slotCap: 4 };
   engine.push({ seq: 1, ts: 1, full: true, rows: [row('sess:a', 1), row('sess:b', 1)], reds: [], totals });
@@ -441,7 +419,7 @@ test('§10.2 行变更 upsert 只含变更行；行消失 remove', () => {
 
 test('§29.4-18 差量红灯：新增→reds、到期消失→redsClear（行键粒度）', () => {
   const engine = new DeltaEngine();
-  const row = { key: 'sess:a', identityClass: 'session', sessionId: 'a', name: 'a', status: 'running', parentSessionId: null, children: 0, inFlight: 0, queued: 0, slot: { used: 0, cap: 4 }, mem: { bytes: 0, limitBytes: 0 }, lastTokens: null, live: true };
+  const row = { key: 'sess:a', identityClass: 'session', sessionId: 'a', name: 'a', status: 'running', parentSessionId: null, children: 0, inFlight: 0, queued: 0, slot: { used: 0, cap: 4 }, lastTokens: null, live: true };
   engine.push({ seq: 1, ts: 1, full: true, rows: [row], reds: [], totals: { inFlight: 0, queued: 0, slotUsed: 0, slotCap: 4 } });
   const r2 = engine.push({ seq: 2, ts: 2, full: true, rows: [row], reds: [{ key: 'sess:a', reason: 'backpressure', t: 2, until: 600002 }], totals: { inFlight: 0, queued: 0, slotUsed: 0, slotCap: 4 } });
   assert.deepEqual(r2.frame.reds.map((e) => e.key), ['sess:a']);
@@ -463,7 +441,7 @@ test('§10.2 totals 单独变化也算 changed（upsert/remove 为空，带新 t
 
 test('§10.2 seq 透传：帧 seq 随快照单调，引擎不造号不回退', () => {
   const engine = new DeltaEngine();
-  const mk = (seq, inFlight) => ({ seq, ts: seq, full: true, rows: [{ key: 'sess:a', identityClass: 'session', sessionId: 'a', name: 'a', status: 'running', parentSessionId: null, children: 0, inFlight, queued: 0, slot: { used: inFlight, cap: 4 }, mem: { bytes: 0, limitBytes: 0 }, lastTokens: null, live: true }], reds: [], totals: { inFlight, queued: 0, slotUsed: inFlight, slotCap: 4 } });
+  const mk = (seq, inFlight) => ({ seq, ts: seq, full: true, rows: [{ key: 'sess:a', identityClass: 'session', sessionId: 'a', name: 'a', status: 'running', parentSessionId: null, children: 0, inFlight, queued: 0, slot: { used: inFlight, cap: 4 }, lastTokens: null, live: true }], reds: [], totals: { inFlight, queued: 0, slotUsed: inFlight, slotCap: 4 } });
   const r1 = engine.push(mk(10, 1));
   const r2 = engine.push(mk(11, 2));
   assert.equal(r1.frame.seq, 10);
@@ -680,7 +658,6 @@ test('AG-23 refresh 重入护栏：慢 source 在刷期间后续 refresh 返回 
       schedulerStats: async () => null,
       attributedTokens: () => null,
       consoleJobs: () => [],
-      memStat: () => null,
       recentTokens: () => [],
     },
   });
@@ -707,7 +684,6 @@ test('AG-23 seq 发帧现取：聚合 await 窗口内 snapshot() 消耗号码不
       schedulerStats: async () => null,
       attributedTokens: () => null,
       consoleJobs: () => [],
-      memStat: () => null,
       recentTokens: () => [],
     },
   });

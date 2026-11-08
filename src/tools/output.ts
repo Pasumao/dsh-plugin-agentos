@@ -8,16 +8,15 @@
  *   ② output.schema 校验——raw JSON-Schema 子集（type/oneOf/properties/required/
  *      additionalProperties/items/enum/const + 注释键），`required` 只认 type:"object"
  *      节点上的字符串数组。
- * v0.7.0-pre 起 agentos 十一件工具从未声明 output ⇒ 自 rc.3 宿主起**全部静默未注册**
+ * v0.7.0-pre 起 agentos 工具（曾为 mem+console 十一件，v0.21.0 起 console 两件）从未声明 output ⇒ 自 rc.3 宿主起**全部静默未注册**
  * （桌面 stderr 被丢弃故不可见）。本文件统一补齐：
  *
- *   1. jsonSafeMemData —— Buffer 载荷 → 无损 JSON（有效 UTF-8 → 文本；否则 base64 + 标志）
- *   2. okSchema        —— 全工具共用结果骨架：ok:boolean（required）+ error{code,message}
+ *   1. okSchema        —— 全工具共用结果骨架：ok:boolean（required）+ error{code,message}
  *                         （出现时必为该形状）；载荷字段只对**有类型保证**的键声明类型，
  *                         additionalProperties 一律不设（放开 = 载荷演进不破契约）
- *   3. renderValue     —— 统一 render = 结果全文 JSON 文本块（对模型无损、零口径漂移；
- *                         大载荷已由参数封顶：mem_read maxBytes / console tailLines）
- *   4. TOOL_OUTPUT_SPECS + withToolOutputs —— 按工具名挂 output；mem/console 工厂出口调用
+ *   2. renderValue     —— 统一 render = 结果全文 JSON 文本块（对模型无损、零口径漂移；
+ *                         大载荷已由参数封顶：console tailLines）
+ *   3. TOOL_OUTPUT_SPECS + withToolOutputs —— 按工具名挂 output；console 工厂出口调用
  *
  * 官方 defineTool 的属性内 `required: true` 是作者 DSL 语法糖（编译层展开），raw
  * register 不经过编译器——本文件全部用 raw 风格，不引入 @deepseek-ai/* 依赖（纪律不变）。
@@ -27,25 +26,6 @@ import type { RawToolDef, ToolOutputFace } from './types.js';
 
 /** output 未挂前的中间定义形状（工厂内部构造用；withToolOutputs 补齐后即 RawToolDef）。 */
 export type PendingToolDef = Omit<RawToolDef, 'output'>;
-
-// ---------------------------------------------------------------------------
-// Buffer → 无损 JSON（mem_read 唯一消费点；readShare 无工具面）
-// ---------------------------------------------------------------------------
-
-/**
- * 把池结果里的 Buffer data 归一为无损 JSON：
- * 有效 UTF-8 → 原文本（base64 键不落）；否则 → base64 字符串 + `base64: true`
- * （与 mem_write 的 base64 参数对称，往返无损）。非 Buffer 输入原样返回。
- */
-export function jsonSafeMemData(value: unknown): unknown {
-  if (value === null || typeof value !== 'object') return value;
-  const v = value as Record<string, unknown>;
-  if (!Buffer.isBuffer(v.data)) return value;
-  const buf = v.data as Buffer;
-  const text = buf.toString('utf8');
-  if (Buffer.from(text, 'utf8').equals(buf)) return { ...v, data: text };
-  return { ...v, data: buf.toString('base64'), base64: true };
-}
 
 // ---------------------------------------------------------------------------
 // schema 骨架与 render
@@ -89,31 +69,11 @@ function renderValue(_args: Record<string, unknown>, value: unknown): unknown {
 }
 
 // ---------------------------------------------------------------------------
-// 逐工具 output 规格表（mem 九件 + console 两件）
+// 逐工具 output 规格表（console 两件）
 // ---------------------------------------------------------------------------
 
 /** 按工具名索引的 output 规格（withToolOutputs 消费；新工具必须在此登记）。 */
 export const TOOL_OUTPUT_SPECS: Record<string, ToolOutputFace> = {
-  // ---- mem＿＊ 九件（载荷形状 = src/mem/pool.ts 六结果接口 + stat/gc）----
-  'mem_alloc': { schema: okSchema({ page: S.obj }), render: renderValue },
-  'mem_read': {
-    schema: okSchema({ name: S.str, size: S.num, truncated: S.bool, data: S.str, base64: S.bool, atime: S.num }),
-    render: renderValue,
-  },
-  'mem_write': { schema: okSchema({ name: S.str, bytes: S.num, prevBytes: S.num }), render: renderValue },
-  'mem_free': { schema: okSchema({ name: S.str, refs: S.num, deleted: S.bool }), render: renderValue },
-  'mem_persist': { schema: okSchema({ name: S.str, destPath: S.str, bytes: S.num }), render: renderValue },
-  'mem_share': { schema: okSchema({ shareId: S.str, bytes: S.num }), render: renderValue },
-  'release_share': { schema: okSchema({ shareId: S.str, refs: S.num, reclaimed: S.bool }), render: renderValue },
-  'mem_gc': { schema: okSchema({ scratchExpired: S.num, pagesFreed: S.num, freedBytes: S.num }), render: renderValue },
-  'mem_stat': {
-    schema: okSchema({
-      usedBytes: S.num, poolLimitBytes: S.num, level: S.num,
-      sessions: S.obj, shared: S.obj, evictions: S.obj,
-      pressureSweeps: S.num, pendingDeletes: S.num,
-    }),
-    render: renderValue,
-  },
   // ---- console 两件（载荷形状 = src/console/types.ts ConsoleRunResult/StatusResult）----
   'console_run': {
     schema: okSchema({

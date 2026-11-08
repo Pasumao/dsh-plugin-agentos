@@ -132,8 +132,6 @@ export interface GatewayConfig {
   };
   adminToken?: string;
   logDir?: string;
-  /** §14.1 mem：内存池配额（P6；壳层按会话 cwd 惰性建池时映射为 MemPoolOptions）。 */
-  mem: { poolLimitMB: number; sessionWorkingSetMB: number; scratchTTLh: number };
   /** §14.1 console：托管池参数（P4；映射为 ConsoleHostOptions，F11/F12 同源）。 */
   console: { maxJobs: number; resultRetentionH: number; archiveBlockMaxMs: number };
   /**

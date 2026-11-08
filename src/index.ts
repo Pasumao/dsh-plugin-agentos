@@ -15,24 +15,21 @@
  *      宁停不超 + 每次拦截 BUDGET_BLOCK 审计行；缺省 false 不安装，行为与
  *      影子期逐位一致）；红灯判据（§29.4-18）：
  *      admission timeout/backpressure 且 sess: 身份 → RedLightBoard.mark；
- *   3. mem 池注册表（§9.4）——按会话 cwd 惰性建池（root=<cwd>/.agent-mem），
- *      配额取 §14.1 mem 归一键；scratchJobsDir 供 console jobsDirOf（seam）；
- *   4. 工具注册（§9.2/§8.1 壳后半）——ctx.tools.register 原始 definition 形状，
- *      mem＿＊ 九件即刻注册；console＿＊ 随 console 子系统（feat/p4-console 合并）；
- *   5. steer 回投（§8.3）——console 完成回调 → agents.get(sessionId).steer
+ *   3. 工具注册（§8.1 壳后半）——ctx.tools.register 原始 definition 形状，
+ *      console＿＊ 随 console 子系统（feat/p4-console 合并）；
+ *   4. steer 回投（§8.3）——console 完成回调 → agents.get(sessionId).steer
  *      （v4 source 'plugin:dsh-plugin-agentos'），会话已归档自动降级；
- *   6. workspace 生命周期（§8.2 F12/§9.3-3）——session-activity 上报在途 job
- *      （互锁，返回形状 E13 真机核验）；session-stop → console 收尾 + mem
- *      gcSession 整空间清扫（「归档即释放」实现点）；
- *   7. 任务管理器（§10）——TaskPublisher 六源聚合 + 1s tick（无订阅者 5s 降频）
+ *   5. workspace 生命周期（§8.2 F12）——session-activity 上报在途 job
+ *      （互锁，返回形状 E13 真机核验）；session-stop → console 收尾强杀；
+ *   6. 任务管理器（§10）——TaskPublisher 五源聚合 + 1s tick（无订阅者 5s 降频）
  *      + /agentos/tasks{,/stream,/action} 三路由（Bearer=cfg.adminToken）；
  *      动作面：kill-subagent 借 agents 句柄 cancel（best-effort）；中断/暂停受理
  *      的 §6 pendingSignal 语义随 E13 真机核验接线（现为明确 reason 的 ok:false）；
- *   8. C7 哨兵（§29.3）——五项核对（防抖/去重/恢复），告警走 stderr + 总线
+ *   7. C7 哨兵（§29.3）——五项核对（防抖/去重/恢复），告警走 stderr + 总线
  *      'sentinel' 频道（dsh-notify 通道随 P3 接管之日接线）；instance-count
  *      为真核对（checkInstanceCount 周期探活 §5.9，v0.7.1 收口批去恒真桩）；
- *   9. AGENTS 纪律段（§30-P3）——enforce 才经 ctx.systemPrompt.section 注入；
- *  10. /agentos/status 扩展：subsystems 视图（各子系统存活/水位/订阅数）。
+ *   8. AGENTS 纪律段（§30-P3）——enforce 才经 ctx.systemPrompt.section 注入；
+ *   9. /agentos/status 扩展：subsystems 视图（各子系统存活/水位/订阅数）。
  *
  * 可选依赖纪律（2026-10-11 实炸教训）：cordis 4 ctx 是代理——未进 inject 的
  * 服务属性访问直接抛 without-inject。本壳 inject 保持为空，一切服务经
@@ -50,7 +47,6 @@ import { AgentosBus } from './governance/events.js'
 import { BudgetManager } from './governance/budget.js'
 import { DeliveryLedger } from './governance/reconcile.js'
 import { AuditLog } from './governance/stats.js'
-import { MemPool } from './mem/pool.js'
 import { ConsoleHost } from './console/host.js'
 import { ShellLedger } from './console/ledger.js'
 import { RedLightBoard } from './taskmgr/redlight.js'
@@ -71,7 +67,6 @@ import { MixScheduler } from './mix/scheduler.js'
 import { createMixAdapter } from './mix/adapter.js'
 import type { DshLlmRuntime, LlmRuntimeFace } from './mix/adapter.js'
 import type { MixStatusView } from './mix/types.js'
-import { createMemTools } from './tools/mem-tools.js'
 import { createConsoleTools } from './tools/console-tools.js'
 import { steerCompletion, createArchiveWiring } from './tools/lifecycle.js'
 import type { SteerPayload } from './tools/lifecycle.js'
@@ -675,62 +670,6 @@ export function apply(ctx: HostContext, config: unknown): void {
     }
   })
 
-  // mem 池注册表（§9.4：按 cwd 惰性建池；两内核互不 import，此处桥接）
-  const memPools = new Map<string, MemPool>()
-  const memPoolFor = (cwd: string): MemPool | null => {
-    // v0.12.0：mem 子模块开关（面板关掉 = 不再建新池；既有池的归档 GC 照常）。
-    // 工具侧经 pool===null 自然落到 MEM_DISABLED 降级，console jobsDirOf 落 fallbackRoot。
-    if (!modEnabled('mem')) return null
-    try {
-      const key = cwd
-      const found = memPools.get(key)
-      if (found !== undefined) return found
-      // AG-25：孤儿回收的存活判定 = 本进程当前 agents 活会话（探测失败 = null，
-      // 下面的首扫跳过——宁漏勿删；同 cwd 多会话共享同池，活会话页面得以保留）。
-      let aliveAtBoot: ReadonlySet<string> | null = null
-      try {
-        const list = agentsSvc()?.list?.() ?? null
-        if (Array.isArray(list)) {
-          const ids = new Set<string>()
-          for (const a of list) {
-            const sid = sessionIdLike(a.session ?? a)
-            if (sid !== null) ids.add(sid)
-          }
-          aliveAtBoot = ids
-        }
-      } catch { aliveAtBoot = null }
-      const pool = new MemPool({
-        root: join(cwd, '.agent-mem'),
-        workingSetMB: cfg.mem.sessionWorkingSetMB,
-        poolLimitMB: cfg.mem.poolLimitMB,
-        scratchTtlH: cfg.mem.scratchTTLh,
-        aliveSessions: () => aliveAtBoot ?? new Set<string>(),
-      })
-      memPools.set(key, pool)
-      // AG-25：启动路径接线（§9.3-7 崩溃窗口残留此前永久累积）——池首建即清扫
-      // 一次（台账 ∪ 磁盘 − 活会话；fail-open 不反噬工具路径；AG-9 disposed 闸：
-      // 清理后迟到的建池不再扫）。
-      if (!disposed && aliveAtBoot !== null) {
-        try {
-          const r = pool.reclaimOrphans()
-          if (r.ok && r.reclaimed.length > 0) stderr(`mem reclaimOrphans: ${r.reclaimed.length} session dir(s), ${r.freedBytes}B freed (cwd=${cwd})`)
-        } catch (e: unknown) {
-          stderr(`mem reclaimOrphans failed: ${errText(e)} (fail-open)`)
-        }
-      }
-      return pool
-    } catch (e: unknown) {
-      stderr(`mem pool create failed for cwd: ${errText(e)} (§12.4 fail-open)`)
-      return null
-    }
-  }
-  const memGcSession = (sessionId: string): void => {
-    for (const pool of memPools.values()) {
-      try { pool.gcSession(sessionId) } catch { /* 单池失败不连坐 */ }
-    }
-    bus.publish('mem', 'gc-session', { sessionId })
-  }
-
   // 红灯板（§29.4-18 判据在桥接处；板与 publisher 共享）
   const redBoard = new RedLightBoard()
 
@@ -795,30 +734,11 @@ export function apply(ctx: HostContext, config: unknown): void {
   }
 
   // ============ 4b) console 子系统（§8：P4 内核 + C8 台账 + F12/F9） ============
-  // sessionId→cwd 学习表：console 日志落 mem scratch（§9.4 咬合）需会话 cwd；
-  // 两个工具族的 execute 都会回报（onSessionSeen），首用后 jobsDirOf 即可桥接；
-  // 未学习到的会话回退 fallbackRoot（host 契约：null → fallback）。
-  // P3-21：学习表有界（LRU 512）——此前永不淘汰，长驻进程随会话数线性涨。
-  const sessionCwd = new Map<string, string>()
-  const onSessionSeen = (sessionId: string, cwd: string): void => {
-    if (sessionCwd.has(sessionId)) sessionCwd.delete(sessionId)
-    sessionCwd.set(sessionId, cwd)
-    while (sessionCwd.size > 512) {
-      const oldest = sessionCwd.keys().next()
-      if (oldest.done === true) break
-      sessionCwd.delete(oldest.value)
-    }
-  }
   let consoleHost: ConsoleHost | null = null
   let consoleLedger: ShellLedger | null = null
   try {
     consoleLedger = new ShellLedger(cfg.logDir !== undefined ? { path: join(cfg.logDir, 'shells.json') } : {})
     consoleHost = new ConsoleHost({
-      jobsDirOf: (sessionId) => {
-        const cwd = sessionCwd.get(sessionId)
-        if (cwd === undefined) return null
-        return memPoolFor(cwd)?.scratchJobsDir(sessionId) ?? null
-      },
       fallbackRoot: cfg.logDir !== undefined ? join(cfg.logDir, 'console-jobs') : join(tmpdir(), 'agentos-console-jobs'),
       maxJobs: cfg.console.maxJobs,
       resultRetentionH: cfg.console.resultRetentionH,
@@ -864,14 +784,13 @@ export function apply(ctx: HostContext, config: unknown): void {
     },
   }
 
-  // ============ 5) workspace 生命周期（F12 互锁 + §9.3-3 归档 GC + disposed 级联） ============
+  // ============ 5) workspace 生命周期（F12 互锁 + disposed 级联） ============
   const archiveWiring = createArchiveWiring({
     consoleHost: consoleHost === null ? null : {
       sessionActivityProbe: (sessionId) => consoleHost!.sessionActivityProbe(sessionId),
       beginArchiveDrain: (sessionId) => { consoleHost!.beginArchiveDrain(sessionId) },
       killSession: (sessionId) => { consoleHost!.killSession(sessionId) },
     },
-    memGcSession,
   })
   const sessionOfPayload = (payload: unknown): string | null => {
     if (payload !== null && typeof payload === 'object') {
@@ -920,19 +839,17 @@ export function apply(ctx: HostContext, config: unknown): void {
     stderr(`workspace lifecycle wiring failed: ${errText(e)} (§12.4 fail-open)`)
   }
 
-  // ============ 6) 工具注册（§9.2 mem＿＊ 九件；console＿＊ 随 P4） ============
+  // ============ 6) 工具注册（console＿＊ 随 P4） ============
   // E14 D1b（v0.11 中批⑪）：注册工具名收集——/agentos/status 的 doctor.toolNames
   // 视图数据源，doctor 重名检测从「退化常真断言」升级为真核对。
   const registeredToolNames: string[] = []
   mountOnService('tools', 'tools registration', (svcInstance) => {
     const toolsSvc = svcInstance as ToolsService
     if (typeof toolsSvc.register !== 'function') {
-      stderr('tools service has no register — mem＿＊/console＿＊ tools not mounted')
+      stderr('tools service has no register — console＿＊ tools not mounted')
       return
     }
-    const memTools = createMemTools({ memPoolFor: (cwd) => memPoolFor(cwd), onSessionSeen })
-    // v0.17.0 逐工具 fail-open：一件被宿主拒不再拖垮整批——v0.16.0 及以前 rc.3 宿主
-    // 对 mem_alloc 缺 output 抛 TypeError，整批十件静默未挂（桌面 stderr 被丢弃，
+    // v0.17.0 逐工具 fail-open：一件被宿主拒不再拖垮整批（桌面 stderr 被丢弃，
     // 故障不可见；headless 才暴露）。成功/拒绝都落 stderr 供 headless 复核。
     const registerOne = (def: RawToolDef): void => {
       try {
@@ -942,12 +859,10 @@ export function apply(ctx: HostContext, config: unknown): void {
         stderr(`tool ${def.name} registration rejected by host: ${errText(e)} (§12.4 fail-open per-tool)`)
       }
     }
-    for (const def of memTools) registerOne(def)
     if (trackedConsoleHost !== null) {
       const consoleTools = createConsoleTools({
         consoleHost: trackedConsoleHost,
         onNotify: onConsoleNotify,
-        onSessionSeen,
         // v0.12.0：console 子模块开关（面板关掉 = 工具结构化拒绝，重开即恢复）。
         isEnabled: () => modEnabled('console'),
       })
@@ -1147,24 +1062,6 @@ export function apply(ctx: HostContext, config: unknown): void {
         }
         return rows
       },
-      memStat() {
-        if (memPools.size === 0) return null
-        const sessions: Record<string, { bytes: number; limitBytes?: number }> = {}
-        let poolLimitBytes = 0
-        for (const pool of memPools.values()) {
-          try {
-            const s = pool.stat()
-            for (const [sid, v] of Object.entries(s.sessions)) {
-              const prev = sessions[sid]?.bytes ?? 0
-              // P3-18：行级分母 = 该会话所属池自身的 limit（Σ 各池 limit 会稀释
-              // 多池时的行级占用率；单池时与 Σ 相等，行为不变）。
-              sessions[sid] = { bytes: prev + v.bytes, limitBytes: s.poolLimitBytes }
-            }
-            poolLimitBytes += s.poolLimitBytes
-          } catch { /* 单池失败不连坐 */ }
-        }
-        return { sessions, poolLimitBytes: poolLimitBytes > 0 ? poolLimitBytes : cfg.mem.poolLimitMB * 1_048_576 }
-      },
       recentTokens() { return [] }, // E15 校准后接身份/usage 账本
     }
     const publisher = new TaskPublisher({ sources, reds: redBoard })
@@ -1191,7 +1088,7 @@ export function apply(ctx: HostContext, config: unknown): void {
           else if (!r.ok) return { ok: false, ...(r.note !== undefined ? { reason: r.note } : {}) }
           else if (r.note !== undefined) note = r.note
         }
-        // taskmgr/console/mem/budget：消费点直读 modEnabled（tick/工具/池/闸门），无独立动作。
+        // taskmgr/console/budget：消费点直读 modEnabled（tick/工具/闸门），无独立动作。
       } catch (e: unknown) {
         return { ok: false, reason: errText(e) }
       }
@@ -1610,7 +1507,6 @@ export function apply(ctx: HostContext, config: unknown): void {
           bus: bus.snapshot(),
           budget: { mounted: true, ...budgetStatusView() },
           ledger: { mounted: true, ...(cfg.logDir !== undefined ? { path: join(cfg.logDir, 'delivery.ndjson') } : {}), ...ledgerReconcileView() },
-          memPools: memPools.size,
           console: { mounted: consoleHost !== null, activeJobs: consoleJobIndex.size },
           // auth：taskmgr 鉴权是否启用（v0.20.1 C-1：生成态网关 token 回灌后也启用
           // ——读活 token 容器而非 cfg.adminToken）。token 字段仅在「生成态回灌」且

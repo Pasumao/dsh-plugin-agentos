@@ -87,7 +87,6 @@ function row(key, identityClass, extra = {}) {
     inFlight: 0,
     queued: 0,
     slot: { used: 0, cap: 0 },
-    mem: { bytes: 0, limitBytes: 0 },
     lastTokens: null,
     live: true,
     ...extra,

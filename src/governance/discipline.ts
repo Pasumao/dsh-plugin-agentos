@@ -9,15 +9,12 @@
  *   enforce 才注入            gateway mode='shadow' 时 buildDisciplineSection()
  *                             返回 null（不注入——影子期零干扰 §12，单测锁死）；
  *                             mode='enforce' 返回段落
- *   段落内容                  四主题各一句（中文，总 ≤12 行）：
+ *   段落内容                  三主题各一句（中文，总 ≤12 行）：
  *                             ① 并发分批：超过单池容量的批量任务拆批发，勿硬刚
  *                               信号量；upstreamNames 有值时点名各池；
  *                             ② 限流语义：收 BACKPRESSURE / QUEUE_TIMEOUT 结构化
  *                               错误 = 主动分批/降速重试，勿原样硬重试；
- *                             ③ mem 易失性：.agent-mem 会话归档即清空，需保留用
- *                               mem_persist 落正式路径（§31「易失性靠纪律」的
- *                               提示层三重提醒之一）；
- *                             ④ console async：console_run async 模式受理≠完成，
+ *                             ③ console async：console_run async 模式受理≠完成，
  *                               等中断消息，勿轮询空转。
  *   纯静态                    text 为纯静态字符串（无函数形式），避免宿主端插值
  *                             歧义（KB §1.3：PromptSection.text 允许函数，主动不用）。
@@ -56,16 +53,15 @@ export function buildDisciplineSection(options: DisciplineOptions): {
   if (options.mode !== 'enforce') return null;
 
   const lines: string[] = [];
-  lines.push('[agentos] 调度纪律：以下四条在网关 enforce 期强制适用：');
+  lines.push('[agentos] 调度纪律：以下三条在网关 enforce 期强制适用：');
   const pools = (options.upstreamNames ?? [])
     .filter((n) => typeof n === 'string' && n.trim().length > 0)
     .map((n) => n.trim());
   const poolNote = pools.length > 0 ? `（上游池：${pools.join('、')}）` : '';
   lines.push(`1. 并发分批${poolNote}：批量任务超过单池并发容量时先拆成小批逐批投放，勿硬刚信号量上限。`);
   lines.push('2. 限流语义：收到 BACKPRESSURE 或 QUEUE_TIMEOUT 结构化错误，表示应主动分批或降速后重试，勿原样硬重试。');
-  lines.push('3. 内存易失：.agent-mem 会话归档即清空，需长期保留的内容用 mem_persist 落到正式工作区路径。');
-  lines.push('4. 异步控制台：console_run 的 async 模式受理不等于完成，等待中断消息再继续，勿轮询空转。');
-  lines.push('（违反以上纪律不会报错，但会触发排队、限流或内存回收——按纪律行事即最快路径。）');
+  lines.push('3. 异步控制台：console_run 的 async 模式受理不等于完成，等待中断消息再继续，勿轮询空转。');
+  lines.push('（违反以上纪律不会报错，但会触发排队或限流——按纪律行事即最快路径。）');
 
   return {
     name: options.name ?? DISCIPLINE_SECTION_NAME,

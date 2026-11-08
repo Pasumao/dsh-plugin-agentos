@@ -8,7 +8,8 @@
  *   D3 /scheduler/stats 可读且 upstreams.glm-main 在场
  *
  * 设计书口径：dsh 工具注册表是平铺名字、同层重名直接失败（§12.2），doctor
- * 重名检测必做。插件自持工具面 = mem＿＊九件 + console＿＊两件（前缀隔离靠纪律）；
+ * 重名检测必做。插件自持工具面 = console＿＊两件（v0.21.0 精简批移除 mem＿＊九件；
+ * 前缀隔离靠纪律）；
  * v0.11 中批⑪起 /agentos/status 恒回显 doctor.toolNames（注册清单），重名检测
  * 消费该视图做真核对（含插件名与外部名相撞检测）；视图缺席 = 矩阵漂移判 FAIL
  * （v0.7.0–v0.10.x 的「退化常真断言」已去除）。
@@ -16,10 +17,8 @@
  * fetch 全程注入 seam：runDoctor({ fetchImpl }) 零网络可单测。
  */
 
-/** 插件自持工具面（src/tools/mem-tools.ts + console-tools.ts 的注册名单）。 */
+/** 插件自持工具面（src/tools/console-tools.ts 的注册名单）。 */
 export const AGENTOS_KNOWN_TOOLS = Object.freeze([
-  'mem_alloc', 'mem_read', 'mem_write', 'mem_free', 'mem_persist',
-  'mem_share', 'release_share', 'mem_gc', 'mem_stat',
   'console_run', 'console_status',
 ]);
 

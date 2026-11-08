@@ -1,19 +1,19 @@
 /**
  * events.ts — AgentosBus 宿主总线（设计书 §29.4-1 统一事件总线 / 中断向量表，P8 内核）
  *
- * 边界声明：这是**插件级宿主总线**（收拢网关 pendingSignal、console notify、
- * mem 回收通知等跨模块事件面，§29.4-1），不是 src/gateway/events.ts 那个
+ * 边界声明：这是**插件级宿主总线**（收拢网关 pendingSignal、console notify
+ * 等跨模块事件面，§29.4-1），不是 src/gateway/events.ts 那个
  * **网关进程内**类型化事件流——后者是本总线的上游供数源之一，P8 桥接器
  * （不归本模块）订阅网关事件流转发进来；两者命名相近但职责不同。
  *
  * 八频道收拢面（§29.4-1 表条目 1，消费者背景 §10 任务管理器 / C7 哨兵 /
- * §29.4-2 预算 / §29.4-4 对账）：
- *   gateway | console | mem | budget | reconcile | sentinel | taskmgr | control
+ * §29.4-2 预算 / §29.4-4 对账；v0.21.0 精简批移除 mem，余七频道）：
+ *   gateway | console | budget | reconcile | sentinel | taskmgr | control
  *
  * 纪律（本文件即契约）：
  *  - publish 同步分发、**发布永不阻塞**：单订阅者抛错被隔离（计数进 snapshot），
  *    不反噬发布方、不影响其他订阅者（同 gateway/events.ts §2.2 纪律）；
- *  - 每频道有界重放环 BUS_RING_CAPACITY=512（新→旧）；内存上界 = 8×512 条事件，
+ *  - 每频道有界重放环 BUS_RING_CAPACITY=512（新→旧）；内存上界 = 7×512 条事件，
  *    慢消费者补放（since）量同样有界：单次 subscribe 补放 ≤ BUS_RING_CAPACITY 条
  *    （取最近的，时间升序补放）；
  *  - 订阅 pattern 三态：'channel:type' 精确 / 'channel/＊' 频道全收 / '＊/＊' 全部
@@ -29,8 +29,8 @@
  * 零依赖：不 import 任何模块（连 node: 内置也不需要）。
  */
 
-/** 八频道注册表（§29.4-1 收拢面；扩频道 = 只增不改，消费者兼容）。 */
-export const BUS_CHANNELS = ['gateway', 'console', 'mem', 'budget', 'reconcile', 'sentinel', 'taskmgr', 'control'] as const;
+/** 七频道注册表（§29.4-1 收拢面；扩频道 = 只增不改，消费者兼容）。 */
+export const BUS_CHANNELS = ['gateway', 'console', 'budget', 'reconcile', 'sentinel', 'taskmgr', 'control'] as const;
 
 /** 频道名类型。 */
 export type BusChannel = (typeof BUS_CHANNELS)[number];
@@ -153,7 +153,7 @@ function matches(sub: Subscription, channel: BusChannel, type: string): boolean 
  *
  * 调用方协议（架构师接线）：
  *   1. 桥接器把网关事件流（gateway/events.ts）转发为 bus.publish('gateway', ...)；
- *      console notify → 'console'、mem 回收 → 'mem'、预算暂停 → 'budget'、
+ *      console notify → 'console'、预算暂停 → 'budget'、
  *      对账告警 → 'reconcile'、哨兵 → 'sentinel'、任务管理器 → 'taskmgr'；
  *   2. 消费方 subscribe(pattern, handler, { since })：先补放重放环中 t > since
  *      的历史（时间升序、过同一 handler、至多 BUS_RING_CAPACITY 条），再进实时流；

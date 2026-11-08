@@ -13,7 +13,7 @@
  *   9  C7       注入定时器驱动周期核对（fake setTimeout 触发 → checkOnce 跑了一轮）
  *  10  C7       自定义 debounceN=1（一次异常即告警）与 intervalMs 注入
  *  11  §30-P3   shadow 恒返回 null（默认与带 upstreamNames 双口径锁死——影子期零干扰）
- *  12  §30-P3   enforce 返回非空段落：name/order 缺省值、≤12 行、四主题关键句齐备
+ *  12  §30-P3   enforce 返回非空段落：name/order 缺省值、≤12 行、三主题关键句齐备
  *  13  §30-P3   upstreamNames 点名各池（①句内出现、顿号连接）；空清单不点名
  *  14  §30-P3   自定义 name/order 透传（context-trim 定位与排序用）
  *
@@ -209,7 +209,7 @@ test('§30-P3 shadow 恒返回 null（默认与带 upstreamNames 双口径——
   assert.equal(buildDisciplineSection({ mode: 'shadow', name: 'x', order: 1 }), null);
 });
 
-test('§30-P3 enforce 非空段落：缺省 name/order、≤12 行、四主题关键句齐备', () => {
+test('§30-P3 enforce 非空段落：缺省 name/order、≤12 行、三主题关键句齐备', () => {
   const section = buildDisciplineSection({ mode: 'enforce' });
   assert.ok(section);
   assert.equal(section.name, 'agentos-discipline');
@@ -218,15 +218,13 @@ test('§30-P3 enforce 非空段落：缺省 name/order、≤12 行、四主题�
   assert.ok(section.text.length > 0);
   const lines = section.text.split('\n');
   assert.ok(lines.length <= 12, `纪律段 ≤12 行，实得 ${lines.length}`);
-  // 四主题各一句（关键词锁定）
+  // 三主题各一句（关键词锁定）
   assert.match(section.text, /分批/); // ① 并发分批
   assert.match(section.text, /信号量/);
   assert.match(section.text, /BACKPRESSURE/); // ② 限流语义
   assert.match(section.text, /QUEUE_TIMEOUT/);
   assert.match(section.text, /降速/);
-  assert.match(section.text, /mem_persist/); // ③ mem 易失性
-  assert.match(section.text, /清空/);
-  assert.match(section.text, /console_run/); // ④ console async
+  assert.match(section.text, /console_run/); // ③ console async
   assert.match(section.text, /受理/);
   assert.match(section.text, /轮询/);
   // text 是纯静态字符串（无函数形式——KB §1.3 主动不用的形态）

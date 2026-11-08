@@ -1,7 +1,7 @@
 /**
- * lifecycle.test.mjs — steer 回投 + 归档互锁/GC 接线件单测（§8.3/§8.2-F12/§9.3-3 壳后半）
+ * lifecycle.test.mjs — steer 回投 + 归档互锁接线件单测（§8.3/§8.2-F12 壳后半）
  *
- * 测试 ↔ 设计条款对照（DESIGN §8.3/§8.2/§9.3-3 / src/tools/lifecycle.ts 头注）：
+ * 测试 ↔ 设计条款对照（DESIGN §8.3/§8.2 / src/tools/lifecycle.ts 头注）：
  *  1  steer 载荷：jobId+退出码短语+尾部输出+日志路径+F11 保留提示     §8.3 中断内容
  *  2  source 形状 v4 'plugin:dsh-plugin-agentos'                      agents-gen 定版
  *  3  会话已归档（get→undefined）→ delivered:false session-gone       §8.2 F12 降级
@@ -9,8 +9,8 @@
  *  5  truncated 截断标注                                              §8.2 输出捕获
  *  6  activity：consoleHost 缺席 → 不阻塞                             降级
  *  7  activity：在途 job 非空 → blocked + jobs 透传                   F12 互锁
- *  8  stop：beginArchiveDrain → killSession → memGcSession 调用序     F12+§9.3-3
- *  9  stop：consoleHost 缺席只做 mem GC                               降级
+ *  8  stop：beginArchiveDrain → killSession 固定调用序                F12
+ *  9  stop：consoleHost 缺席 → no-op                                  降级
  *
  * 运行：npm run build 后 `node --test "tests/p5b/lifecycle.test.mjs"`。零网络零进程。
  */
@@ -54,7 +54,7 @@ test('steer 载荷完整：jobId/命令/退出码/输出/日志/F11 提示', () 
   assert.match(text, /退出码 0/);
   assert.match(text, /hello\nworld/);
   assert.match(text, /j1\.log/);
-  assert.match(text, /mem_persist/);
+  assert.match(text, /自行落盘/);
 });
 
 test('会话已归档 → delivered:false session-gone（不 throw）', () => {
@@ -82,7 +82,7 @@ test('truncated 标注截断与全量日志指引', () => {
 });
 
 test('activity：consoleHost 缺席 → 恒不阻塞', () => {
-  const wiring = createArchiveWiring({ consoleHost: null, memGcSession: () => {} });
+  const wiring = createArchiveWiring({ consoleHost: null });
   assert.deepEqual(wiring.onSessionActivity('s1'), { blocked: false, jobs: [] });
 });
 
@@ -94,7 +94,6 @@ test('activity：在途 job 非空 → blocked + jobs 透传（F12 互锁）', (
       beginArchiveDrain: (sid) => calls.push(['drain', sid]),
       killSession: (sid) => calls.push(['kill', sid]),
     },
-    memGcSession: () => {},
   });
   const out = wiring.onSessionActivity('s1');
   assert.equal(out.blocked, true);
@@ -102,7 +101,7 @@ test('activity：在途 job 非空 → blocked + jobs 透传（F12 互锁）', (
   assert.deepEqual(calls, [['probe', 's1']]);
 });
 
-test('stop：drain → kill → memGcSession 固定调用序', () => {
+test('stop：beginArchiveDrain → killSession 固定调用序', () => {
   const calls = [];
   const wiring = createArchiveWiring({
     consoleHost: {
@@ -110,15 +109,12 @@ test('stop：drain → kill → memGcSession 固定调用序', () => {
       beginArchiveDrain: (sid) => calls.push(['drain', sid]),
       killSession: (sid) => calls.push(['kill', sid]),
     },
-    memGcSession: (sid) => calls.push(['gc', sid]),
   });
   wiring.onSessionStop('s1');
-  assert.deepEqual(calls, [['drain', 's1'], ['kill', 's1'], ['gc', 's1']]);
+  assert.deepEqual(calls, [['drain', 's1'], ['kill', 's1']]);
 });
 
-test('stop：consoleHost 缺席只做 mem GC（降级）', () => {
-  const calls = [];
-  const wiring = createArchiveWiring({ consoleHost: null, memGcSession: (sid) => calls.push(['gc', sid]) });
-  wiring.onSessionStop('s1');
-  assert.deepEqual(calls, [['gc', 's1']]);
+test('stop：consoleHost 缺席 → no-op（不抛）', () => {
+  const wiring = createArchiveWiring({ consoleHost: null });
+  assert.doesNotThrow(() => wiring.onSessionStop('s1'));
 });

@@ -298,7 +298,7 @@ test('⑪ D1b：status 回显 doctor.toolNames（注册清单）→ 真核对 PA
   const { rows } = await runDoctor({ fetchImpl: f, base: 'http://x', gatewayBase: 'http://x', token: 't' });
   const d1b = rows.find((r) => r.id === 'D1b');
   assert.equal(d1b.status, 'PASS');
-  assert.match(d1b.detail, /11 件，零重名零相撞/);
+  assert.match(d1b.detail, /2 件，零重名零相撞/);
 });
 
 test('⑪ D1b：视图缺席（退化常真断言已去除）→ FAIL（矩阵漂移：旧版本挂载副本）', async () => {
@@ -316,7 +316,7 @@ test('⑪ D1b：视图缺席（退化常真断言已去除）→ FAIL（矩阵�
 });
 
 test('doctor：doctor 视图回显工具名且重名 → D1b FAIL（duplicate）', async () => {
-  const body = { ...OK_STATUS_BODY, doctor: { toolNames: ['mem_alloc', 'mem_alloc', 'other_tool'] } };
+  const body = { ...OK_STATUS_BODY, doctor: { toolNames: ['console_run', 'console_run', 'other_tool'] } };
   const f = fakeFetch([
     ['http://x/agentos/status', () => ({ status: 200, body })],
     ['http://x/agentos/tasks', (init) => ({ status: init.headers?.authorization ? 200 : 401, body: {} })],
@@ -325,7 +325,7 @@ test('doctor：doctor 视图回显工具名且重名 → D1b FAIL（duplicate）
   const { rows, pass } = await runDoctor({ fetchImpl: f, base: 'http://x', gatewayBase: 'http://x', token: 't' });
   const d1b = rows.find((r) => r.id === 'D1b');
   assert.equal(d1b.status, 'FAIL');
-  assert.match(d1b.detail, /duplicate:mem_alloc/);
+  assert.match(d1b.detail, /duplicate:console_run/);
   assert.equal(pass, false);
 });
 
@@ -333,16 +333,16 @@ test('⑪ 视图与已知名单交叉：注册漂移（缺件）→ missing；�
   // v0.11 中批⑪口径：视图 = 插件自身注册清单回显，旧 collision 判据移除；
   // 交叉检测改为「已知名单未出现在视图 = missing（注册漂移）」。
   const conflicts = collectToolNameConflicts(['console_run', 'foreign_tool'], AGENTOS_KNOWN_TOOLS);
-  assert.ok(conflicts.some((c) => c.kind === 'missing' && c.name === 'mem_alloc'));
+  assert.ok(conflicts.some((c) => c.kind === 'missing' && c.name === 'console_status'));
   assert.ok(!conflicts.some((c) => c.kind === 'collision'), 'collision 判据已移除');
   assert.equal(collectToolNameConflicts([...AGENTOS_KNOWN_TOOLS], AGENTOS_KNOWN_TOOLS).length, 0);
 });
 
-test('插件已知名单：11 件且内部零重名（mem 九件 + console 两件，tools 工厂名单镜像）', () => {
-  assert.equal(AGENTOS_KNOWN_TOOLS.length, 11);
-  assert.equal(new Set(AGENTOS_KNOWN_TOOLS).size, 11);
+test('插件已知名单：2 件且内部零重名（console 两件，tools 工厂名单镜像）', () => {
+  assert.equal(AGENTOS_KNOWN_TOOLS.length, 2);
+  assert.equal(new Set(AGENTOS_KNOWN_TOOLS).size, 2);
   assert.deepEqual(collectToolNameConflicts(null, AGENTOS_KNOWN_TOOLS), []);
-  for (const n of ['mem_alloc', 'mem_read', 'mem_write', 'mem_free', 'mem_persist', 'mem_share', 'release_share', 'mem_gc', 'mem_stat', 'console_run', 'console_status']) {
+  for (const n of ['console_run', 'console_status']) {
     assert.ok(AGENTOS_KNOWN_TOOLS.includes(n), n);
   }
 });

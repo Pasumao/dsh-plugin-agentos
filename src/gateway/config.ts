@@ -260,15 +260,6 @@ export function normalizeConfig(partial: unknown): GatewayConfig {
       if (typeof c['chatPath'] === 'string' && c['chatPath'] !== '') out.chatPath = c['chatPath']
       return out
     })(),
-    // ---- §14.1 mem：内存池配额（P6 壳层建池映射；v0.7.0 起常驻归一）----
-    mem: (() => {
-      const m = isObj(raw['mem']) ? raw['mem'] : {}
-      return {
-        poolLimitMB: intOr(m['poolLimitMB'], 4_096),
-        sessionWorkingSetMB: intOr(m['sessionWorkingSetMB'], 512),
-        scratchTTLh: intOr(m['scratchTTLh'], 24),
-      }
-    })(),
     // ---- §14.1 console：托管池（P4 ConsoleHost 选项源；F11/F12 默认同源）----
     console: (() => {
       const c = isObj(raw['console']) ? raw['console'] : {}

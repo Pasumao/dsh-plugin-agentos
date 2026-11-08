@@ -32,13 +32,12 @@ import { TASKS_PATH, TASKS_STREAM_PATH, TASKS_ACTION_PATH } from '../../dist/tas
 
 const HOST = '127.0.0.1';
 
-/** 六源 stub（可变状态由闭包外层持有）。 */
+/** 五源 stub（可变状态由闭包外层持有）。 */
 function makeSources() {
   const state = {
     sessions: [],
     stats: null,
     consoleJobs: [],
-    mem: null,
     tokens: [],
   };
   return {
@@ -47,7 +46,6 @@ function makeSources() {
       sessions: async () => state.sessions,
       schedulerStats: async () => state.stats,
       consoleJobs: () => state.consoleJobs,
-      memStat: () => state.mem,
       recentTokens: () => state.tokens,
     },
   };

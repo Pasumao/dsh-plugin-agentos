@@ -118,12 +118,12 @@ section('shadow/enforce 双态 + 脏输入')
   assert.equal(dirty.gateway.mode, 'enforce')
   // P2 起 §14 配置面扩展：pools/routing/rpm/rpmBurst/circuit/aimd 常驻归一（§14.1）；
   // 0.6.0 起 cacheTelemetry/dedup/capacityProbe 常驻归一（telemetry-notes §5.4/§29.4-13/14）；
-  // 0.7.0 起 mem/console 常驻归一（§14.1 P4/P6——壳层建池/建 ConsoleHost 的选项源）；
+  // 0.7.0 起 console 常驻归一（§14.1 P4——壳层建 ConsoleHost 的选项源；mem 同批、
+  //   v0.21.0 精简批随 mem 模块一并移除）；
   // 0.11.1 起 usageInjection/identity 常驻归一（低⑰⑱ 配置口接线批）；
   // 0.20.1 起 audit 常驻归一（DOC-2 审计轮转配置面）
-  assert.deepEqual(Object.keys(dirty).sort(), ['aimd', 'audit', 'cacheTelemetry', 'capacityProbe', 'circuit', 'console', 'dedup', 'gateway', 'identity', 'mem', 'pools', 'port', 'retry', 'routing', 'rpm', 'rpmBurst', 'upstreams', 'usageInjection'], '未知字段不透传')
-  assert.deepEqual(dirty.mem, { poolLimitMB: 4096, sessionWorkingSetMB: 512, scratchTTLh: 24 }, '§14.1 mem 默认')
-  assert.deepEqual(dirty.console, { maxJobs: 6, resultRetentionH: 23, archiveBlockMaxMs: 600000 }, '§14.1 console 默认（F11=23h 严格 < scratch TTL 24h）')
+  assert.deepEqual(Object.keys(dirty).sort(), ['aimd', 'audit', 'cacheTelemetry', 'capacityProbe', 'circuit', 'console', 'dedup', 'gateway', 'identity', 'pools', 'port', 'retry', 'routing', 'rpm', 'rpmBurst', 'upstreams', 'usageInjection'], '未知字段不透传')
+  assert.deepEqual(dirty.console, { maxJobs: 6, resultRetentionH: 23, archiveBlockMaxMs: 600000 }, '§14.1 console 默认')
   ok('非数值/异形输入落到默认值，形状不漂移')
   const up = normalizeConfig({ upstreams: { main: { baseUrl: 'https://api.example.com', apiKeyEnv: 'K', defaultPriority: 'batch', class: 'big', junk: 1 } } })
   assert.equal(up.upstreams.main.baseUrl, 'https://api.example.com')

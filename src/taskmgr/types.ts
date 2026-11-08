@@ -11,11 +11,10 @@
  *     子代理树        父子关系由壳层注入（agents ownership / session header 谱系）
  *     在途/排队/容量  网关 GET /scheduler/stats（upstreams.<id>.busy/sem/queues）
  *     console job     ConsoleHost.listJobs()
- *     内存用量        MemPool.stat()（pool.json 同源）
  *     限流红灯        scheduler admission 事件（backpressure/timeout）→ §29.4-18
  *   §10.2 行结构        会话卡片（可视化批 v0.12.0）：行1 态chip+标题(session/title
  *                       折叠)+阻塞徽章；行2 工作区徽章(header.cwd)+短会话id+子代理数；
- *                       行3 在途│排队│slot占用条│内存条│最近token；行4 动作按钮
+ *                       行3 在途│排队│slot占用条│最近token；行4 动作按钮
  *   §10.2 状态细分      客户端 sessionState 五态：阻塞(红灯)>运行中(在途>0/running)>
  *                       就绪(排队>0)>挂起(live 空闲)>已结束(ghost)；默认只看活跃，
  *                       chips 单态过滤；prefix/route 档入底部折叠区不参与过滤
@@ -71,8 +70,6 @@ export interface TaskRow {
   queued: number;
   /** slot 占用条（used/cap = busy/sem.current，多 upstream 取合计）。 */
   slot: { used: number; cap: number };
-  /** 内存条（字节；session 档取该会话 mem 用量，其他档 0）。 */
-  mem: { bytes: number; limitBytes: number };
   /** 最近 token（该行最近一次 usage 的 output+input 合计；无数据 null）。 */
   lastTokens: number | null;
   /** 累计 token（该身份台账 input+output 运行时合计；v0.13.0 additive——客户端
@@ -219,7 +216,7 @@ export interface TaskActionResult {
 }
 
 /**
- * 六源聚合的注入面（aggregate.ts 消费；壳层从 dsh ctx / 网关 stats 组装，
+ * 五源聚合的注入面（aggregate.ts 消费；壳层从 dsh ctx / 网关 stats 组装，
  * 单测以 stub 注入——§10.1 全部复用既有能力，本层零 dsh 依赖）。
  */
 export interface TaskSources {
@@ -229,8 +226,6 @@ export interface TaskSources {
   schedulerStats(): Promise<SchedulerStatsSeed | null>;
   /** console 在途 job（归属会话聚合「在途」列的 console 侧）。 */
   consoleJobs(): TaskConsoleSeed[];
-  /** mem 用量（会话级；无池 null）。 */
-  memStat(): TaskMemSeed | null;
   /** 身份台账可选源（最近 token；无则 lastTokens=null）。 */
   recentTokens(): TaskTokensSeed[];
   /** v0.14.2 additive：会话级归因 token 源（identity 键空间与会话不相交时的插件层
@@ -294,14 +289,6 @@ export interface SchedulerStatsSeed {
 export interface TaskConsoleSeed {
   sessionId: string;
   status: 'queued' | 'running';
-}
-
-/** memStat() 种子。 */
-export interface TaskMemSeed {
-  /** P3-18：值含会话所属池自身的 limitBytes（行级分母）；缺席回退全局 Σ。 */
-  sessions: Record<string, { bytes: number; limitBytes?: number }>;
-  /** 全局 Σ各池 limit（兼容兜底分母；行级分母优先用 sessions[].limitBytes）。 */
-  poolLimitBytes: number;
 }
 
 /** recentTokens() 种子（identityKey → 最近 usage 合计）。 */

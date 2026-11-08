@@ -46,9 +46,9 @@ function collector() {
 
 // ---------- 1 频道注册表 ----------
 
-test('BUS_CHANNELS：恰 8 频道、内容与顺序精确（§29.4-1 收拢面；v0.12.0 +control）', () => {
-  assert.deepEqual([...BUS_CHANNELS], ['gateway', 'console', 'mem', 'budget', 'reconcile', 'sentinel', 'taskmgr', 'control']);
-  assert.equal(BUS_CHANNELS.length, 8);
+test('BUS_CHANNELS：恰 7 频道、内容与顺序精确（§29.4-1 收拢面；v0.21.0 精简批 -mem）', () => {
+  assert.deepEqual([...BUS_CHANNELS], ['gateway', 'console', 'budget', 'reconcile', 'sentinel', 'taskmgr', 'control']);
+  assert.equal(BUS_CHANNELS.length, 7);
 });
 
 test('BUS_RING_CAPACITY = 512（§29.4-1 有界重放容量字面值）', () => {
@@ -103,7 +103,7 @@ test("'*/*' 全收：跨频道跨类型尽数投递", () => {
   bus.subscribe('*/*', fn);
   bus.publish('gateway', 'usage', 1);
   bus.publish('console', 'notify', 2);
-  bus.publish('mem', 'reclaim', 3);
+  bus.publish('console', 'reclaim', 3);
   bus.publish('budget', 'pause', 4);
   bus.publish('reconcile', 'stale', 5);
   bus.publish('sentinel', 'alert', 6);
@@ -173,11 +173,11 @@ test('since=0 补读即全量重放，时间升序（环新→旧、补放旧→
   const ck = harness();
   const bus = new AgentosBus({ now: ck.now });
   for (let i = 1; i <= 5; i++) {
-    bus.publish('mem', 'reclaim', i);
+    bus.publish('console', 'reclaim', i);
     ck.advance(1);
   }
   const { got, fn } = collector();
-  bus.subscribe('mem/*', fn, { since: 0 });
+  bus.subscribe('console/*', fn, { since: 0 });
   assert.deepEqual(got.map((e) => e.data), [1, 2, 3, 4, 5]);
 });
 
@@ -221,12 +221,12 @@ test('慢消费者隔离：订阅者抛错不反噬发布方、不串染其他�
 
 test('补放中抛错同样被隔离计数，且补放不中断后续补放', () => {
   const bus = new AgentosBus({ now: () => 1 });
-  bus.publish('mem', 'reclaim', 1);
-  bus.publish('mem', 'reclaim', 2);
-  bus.publish('mem', 'reclaim', 3);
+  bus.publish('console', 'reclaim', 1);
+  bus.publish('console', 'reclaim', 2);
+  bus.publish('console', 'reclaim', 3);
   const seen = [];
   let n = 0;
-  bus.subscribe('mem/*', (e) => {
+  bus.subscribe('console/*', (e) => {
     n++;
     seen.push(e.data);
     throw new Error('always');
@@ -281,16 +281,15 @@ test('snapshot 计数面：七频道键齐、环深/订阅数（精确+通配都
   bus.subscribe('gateway/*', () => {});
   bus.subscribe('*/*', () => {});
   bus.publish('gateway', 'usage', 1);
-  bus.publish('mem', 'reclaim', 2);
+  bus.publish('console', 'reclaim', 2);
   const snap = bus.snapshot();
   assert.deepEqual(Object.keys(snap.channels), [...BUS_CHANNELS]);
   assert.equal(snap.subscribers, 3);
   assert.equal(snap.channels.gateway.subscribers, 3); // 精确 + gateway/* + */*
-  assert.equal(snap.channels.mem.subscribers, 1);     // 只有 */*
+  assert.equal(snap.channels.console.subscribers, 1);     // 只有 */*
   assert.equal(snap.channels.gateway.ringDepth, 1);
   assert.equal(snap.channels.gateway.published, 1);
-  assert.equal(snap.channels.mem.published, 1);
-  assert.equal(snap.channels.console.published, 0);
+  assert.equal(snap.channels.console.published, 1);
   assert.equal(snap.disposed, false);
 });
 

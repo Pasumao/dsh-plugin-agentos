@@ -3,8 +3,9 @@
  *
  * 背景（app.asar 实证，2026-10-31）：0.2.1-rc.3 宿主 dsh-tools register 强制
  * `output: { schema, render, presentationMeta? }`，且逐调用对 execute 返回值做
- * 无损 JSON 快照 + schema 校验。v0.7.0-pre 起十一件工具从未声明 output ⇒ rc.3
- * 宿主对 mem_alloc 抛 TypeError，整批静默未挂（桌面 stderr 被丢弃故不可见）。
+ * 无损 JSON 快照 + schema 校验。v0.7.0-pre 起工具（原 mem+console 十一件，
+ * v0.21.0 起 console 两件）从未声明 output ⇒ rc.3 宿主整批静默未挂
+ * （桌面 stderr 被丢弃故不可见）。
  *
  * 本文件把宿主两道闸以桩复刻入仓（口径 = dsh-tools@0.2.1-rc.5 lib/index.js：
  * register 静态闸 index.js:2974-2979 + assertSupportedJsonSchema 子集检查
@@ -14,12 +15,10 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createMemTools } from '../../dist/tools/mem-tools.js';
 import { createConsoleTools } from '../../dist/tools/console-tools.js';
-import { TOOL_OUTPUT_SPECS, jsonSafeMemData } from '../../dist/tools/output.js';
+import { TOOL_OUTPUT_SPECS } from '../../dist/tools/output.js';
 
 const allDefs = [
-  ...createMemTools({ memPoolFor: () => null }),
   ...createConsoleTools({ consoleHost: null }),
 ];
 
@@ -184,8 +183,8 @@ function isLossless(value, ancestors = new Set()) {
 // 用例
 // ---------------------------------------------------------------------------
 
-test('v0.17.0 契约：十一件工具全部通过宿主 register 静态闸（output + schema 子集）', () => {
-  assert.equal(allDefs.length, 11);
+test('v0.17.0 契约：全部工具通过宿主 register 静态闸（output + schema 子集）', () => {
+  assert.equal(allDefs.length, 2);
   for (const def of allDefs) {
     const rejected = hostRegisterGate(def);
     assert.equal(rejected, null, `${def.name} should pass host register gate: ${rejected}`);
@@ -197,43 +196,11 @@ test('v0.17.0 契约：output 规格表逐名登记（漏登记在 withToolOutpu
     assert.ok(TOOL_OUTPUT_SPECS[def.name] !== undefined, `${def.name} missing from TOOL_OUTPUT_SPECS`);
     assert.equal(def.output, TOOL_OUTPUT_SPECS[def.name]);
   }
-  assert.equal(Object.keys(TOOL_OUTPUT_SPECS).length, 11);
+  assert.equal(Object.keys(TOOL_OUTPUT_SPECS).length, 2);
 });
 
 test('v0.17.0 契约：样本值（成功/错误两路）过宿主值校验', () => {
   const samples = {
-    mem_alloc: [
-      { ok: true, page: { name: 'p', path: '/x', bytes: 1, atime: 1, refs: 1, evicted: false } },
-      { ok: false, error: { code: 'MEM_OOM', message: 'quota exceeded' } },
-    ],
-    mem_read: [
-      { ok: true, name: 'p', size: 5, truncated: false, data: 'hello', atime: 1 },
-      { ok: false, error: { code: 'MEM_NOT_FOUND', message: 'no page' } },
-    ],
-    mem_write: [
-      { ok: true, name: 'p', bytes: 3, prevBytes: 0 },
-      { ok: false, error: { code: 'MEM_OOM', message: 'full' } },
-    ],
-    mem_free: [
-      { ok: true, name: 'p', refs: 0, deleted: true },
-      { ok: false, error: { code: 'MEM_ERROR', message: 'x' } },
-    ],
-    mem_persist: [
-      { ok: true, name: 'p', destPath: 'D:/x/y.txt', bytes: 9 },
-      { ok: false, error: { code: 'MEM_ERROR', message: 'x' } },
-    ],
-    mem_share: [{ ok: true, shareId: 's1', bytes: 9 }],
-    release_share: [
-      { ok: true, shareId: 's1', refs: 0, reclaimed: true },
-      { ok: true, shareId: 's1', refs: 2 },
-    ],
-    mem_gc: [{ ok: true, scratchExpired: 1, pagesFreed: 0, freedBytes: 10 }],
-    mem_stat: [{
-      ok: true, usedBytes: 1, poolLimitBytes: 2, level: 0.5,
-      sessions: { a: { bytes: 1, pages: 1 } }, shared: { segments: 0, bytes: 0 },
-      evictions: { scratchExpired: 0, gcRuns: 0, orphansReclaimed: 0 },
-      pressureSweeps: 0, pendingDeletes: 0,
-    }],
     console_run: [
       { ok: true, jobId: 'j1', status: 'done', exitCode: 0, output: 'hi', truncated: false, logPath: 'D:/x.log' },
       { ok: true, jobId: 'j2', status: 'killed', exitCode: null, output: '', truncated: false, logPath: 'D:/x.log' },
@@ -266,37 +233,3 @@ test('v0.17.0 契约：render 返回内容块（[{type:text,text}]）且无损 J
   }
 });
 
-test('v0.17.0 契约：Buffer 载荷归一（有效 UTF-8 → 文本；二进制 → base64:true）+ 往返无损', () => {
-  // 文本路：base64 键不落
-  const text = jsonSafeMemData({ ok: true, name: 'p', data: Buffer.from('hello 世界') });
-  assert.deepEqual(text, { ok: true, name: 'p', data: 'hello 世界' });
-  // 二进制度：base64 标志 + 解码往返逐字节相等
-  const bytes = [0xff, 0xfe, 0x00, 0x01];
-  const bin = jsonSafeMemData({ ok: true, name: 'p', data: Buffer.from(bytes) });
-  assert.equal(bin.base64, true);
-  assert.deepEqual(Buffer.from(bin.data, 'base64'), Buffer.from(bytes));
-  // 归一后过值校验（schema.data = string）
-  const def = allDefs.find((d) => d.name === 'mem_read');
-  const violations = checkValue(def.output.schema, JSON.parse(JSON.stringify(bin)));
-  assert.deepEqual(violations, []);
-  // 非 Buffer 输入原样返回
-  const plain = { ok: true, data: 'text' };
-  assert.equal(jsonSafeMemData(plain), plain);
-});
-
-test('v0.17.0 契约：mem_read 工具端到端——Buffer 页从 execute 出来已是字符串', () => {
-  // stub 池复刻 pool.read 真实行为：encoding 缺省 = Buffer（mem_read 工具面须归一）
-  const { exec } = fakeExec();
-  const tools = createMemTools({ memPoolFor: () => ({ read: () => ({ ok: true, name: 'b', size: 4, truncated: false, data: Buffer.from([0x61, 0x62, 0xff, 0xfe]), atime: 1 }) }) });
-  const def = tools.find((d) => d.name === 'mem_read');
-  const result = def.execute({ name: 'b' }, exec);
-  assert.equal(result.ok, true);
-  assert.equal(typeof result.data, 'string');
-  assert.equal(result.base64, true); // 0xff 非有效 UTF-8 → base64 路
-  assert.equal(isLossless(result), true);
-});
-
-/** 带会话上下文的 exec 桩（mem_read 须 sessionId 寻址私有空间）。 */
-function fakeExec() {
-  return { exec: { agent: { session: { id: 'sess-x', header: { cwd: 'D:/x' } } } } };
-}

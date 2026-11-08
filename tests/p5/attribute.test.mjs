@@ -129,7 +129,6 @@ function stubSources(overrides = {}) {
     sessions: async () => [],
     schedulerStats: async () => null,
     consoleJobs: () => [],
-    memStat: () => null,
     recentTokens: () => [],
     ...overrides,
   };

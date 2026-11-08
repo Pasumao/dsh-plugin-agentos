@@ -9,7 +9,7 @@
  *                 工具文案引导「done=false 时带 since=nextOffset 续读，勿空转轮询」
  *  （超时/优雅杀/池忙 CONSOLE_POOL_BUSY 等在 ConsoleHost 内核，此处只透传形状。）
  *
- * 结果纪律与 mem-tools 相同：结构化返回、绝不 throw；sessionId 从 exec 上下文
+ * 结果纪律：结构化返回、绝不 throw；sessionId 从 exec 上下文
  * 解析（job 归属会话 = 级联 kill/归档互锁的单位），无会话报 CONSOLE_NO_SESSION。
  * 取消契约（P2-A，2026-11-08）：exec.signal（宿主恒给，rc.5 实装核对）原样转发
  * 进 ConsoleHost.run spec——回合中止时 sync 在途命令被两段杀收 killed，工具
@@ -19,7 +19,7 @@
  */
 import type { RawToolDef, ToolExecFace } from './types.js';
 import type { PendingToolDef } from './output.js';
-import { sessionIdOf, cwdOf } from './types.js';
+import { sessionIdOf } from './types.js';
 import { withToolOutputs } from './output.js';
 
 /** 壳层注入的 ConsoleHost 结构化最小面（与 src/console/host.ts 实现对齐）。 */
@@ -46,8 +46,6 @@ export interface ConsoleToolsDeps {
   consoleHost: ConsoleHostToolFace | null;
   /** async-notify 完成回调出口（壳层接 steer 回投 + 降级落盘提示）。 */
   onNotify?(payload: unknown): void;
-  /** 会话↔cwd 学习钩子（壳层维护 sessionId→cwd 表，供 host jobsDirOf → mem scratch）。 */
-  onSessionSeen?(sessionId: string, cwd: string): void;
   /**
    * v0.12.0 子模块开关读面（壳层 modules 开关板）：缺省/true = 启用；false =
    * console 子模块被面板关闭——工具以 CONSOLE_MODULE_DISABLED 结构化拒绝（不炸、
@@ -96,7 +94,6 @@ export function createConsoleTools(deps: ConsoleToolsDeps): RawToolDef[] {
       if (sid === null) {
         return { ok: false, error: { code: 'CONSOLE_NO_SESSION', message: 'console_run 须在会话内调用（job 归属会话，会话销毁级联终止）' } };
       }
-      deps.onSessionSeen?.(sid, cwdOf(exec));
       try {
         const mode = args.mode === 'async' || args.mode === 'async-notify' ? args.mode : 'sync';
         // exactOptionalPropertyTypes：可选字段只在有值时落键，不显式传 undefined。

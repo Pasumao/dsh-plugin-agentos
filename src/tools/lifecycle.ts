@@ -1,19 +1,18 @@
 /**
- * tools/lifecycle.ts — steer 回投 + 归档互锁/GC 接线件（设计书 §8.2 F12/§8.3/§9.3-3 壳后半）。
+ * tools/lifecycle.ts — steer 回投 + 归档互锁接线件（设计书 §8.2 F12/§8.3 壳后半）。
  *
  * 条款 ↔ 实现对照：
  *   §8.3 中断投递   steerCompletion(payload, agents)：完成事件 → 组装
  *                   jobId+退出码+尾部输出 消息 → agents.get(sessionId).steer(...)
  *                  （idle 开新轮 / running 下一步骤边界消费）；会话已归档时
  *                   get() 返回 undefined → 降级 {delivered:false, reason:'session-gone'}
- *                  （结果已落盘 logPath + F11 保留期内可 mem_persist——文案写明）。
+ *                  （结果已落盘 logPath + F11 保留期内自存——文案写明）。
  *                   source 用 v4 'plugin:dsh-plugin-agentos' 形状（agents-gen 实测）。
  *   §8.2 F12 互锁   onSessionActivity(sessionId)：workspace/session-activity
  *                   waterfall 上报——在途 job 非空即请求归档方等待（最大阻塞窗
  *                   由 ConsoleHost.archiveBlockMaxMs 承担，超窗 beginArchiveDrain
  *                   强杀 + 降级）；onSessionStop(sessionId)：archiveSession 落定后
- *                   派发（parallel）——console 强杀收尾 + mem gcSession 整空间清扫
- *                  （§9.3-3「归档即释放」的实现点）+ shared 引用清账由池内 gc 完成。
+ *                   派发（parallel）——console 强杀收尾。
  *
  * 零依赖：不 import 内核实现；结构化注入面，tests/p5b 以 stub 锁定调用序。
  */
@@ -65,7 +64,7 @@ export function steerCompletion(payload: SteerPayload, agents: AgentsRegistryFac
     `输出${payload.truncated ? '（截断，全量见日志）' : ''}：`,
     payload.output,
     `日志：${payload.job.logPath}`,
-    `结果保留至 ${new Date(payload.expiresAt).toISOString()}，需长期保存请 mem_persist 或自行落盘。`,
+    `结果保留至 ${new Date(payload.expiresAt).toISOString()}，需长期保存请自行落盘。`,
   ].join('\n');
   const handle = agents.get(payload.job.sessionId);
   if (handle === undefined) {
@@ -85,15 +84,13 @@ export interface ArchiveWiringDeps {
     /** 兜底级联杀壳（§8.2 生命周期：会话销毁 → 托管 shell 级联 kill）。 */
     killSession(sessionId: string): unknown;
   } | null;
-  /** mem 整空间清扫（壳层映射到该会话所属池的 gcSession；§9.3-3）。 */
-  memGcSession(sessionId: string): void;
 }
 
-/** 归档互锁/GC 接线件（壳层挂 workspace/session-activity 与 workspace/session-stop）。 */
+/** 归档互锁接线件（壳层挂 workspace/session-activity 与 workspace/session-stop）。 */
 export function createArchiveWiring(deps: ArchiveWiringDeps): {
   /** session-activity waterfall 消费：blocked=true 表示有在途 job，请求归档方等待。 */
   onSessionActivity(sessionId: string): { blocked: boolean; jobs: Array<{ id: string; label: string }> };
-  /** session-stop parallel 消费：console 收尾 + mem 整空间清扫（可 await 持久化屏障）。 */
+  /** session-stop parallel 消费：console 收尾强杀。 */
   onSessionStop(sessionId: string): void;
 } {
   return {
@@ -107,7 +104,6 @@ export function createArchiveWiring(deps: ArchiveWiringDeps): {
         deps.consoleHost.beginArchiveDrain(sessionId);
         deps.consoleHost.killSession(sessionId);
       }
-      deps.memGcSession(sessionId);
     },
   };
 }

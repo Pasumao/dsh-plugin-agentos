@@ -1,8 +1,8 @@
 /**
- * taskmgr/aggregate.ts — 六源聚合（设计书 §10.1 数据源 → §10.2 TaskSnapshot）。
+ * taskmgr/aggregate.ts — 五源聚合（设计书 §10.1 数据源 → §10.2 TaskSnapshot）。
  *
  * 条款 ↔ 契约对照（DESIGN §10.1/§10.2/F5）：
- *   六源注入面    sessions / schedulerStats / consoleJobs / memStat / recentTokens
+ *   五源注入面    sessions / schedulerStats / consoleJobs / recentTokens
  *                 （types.ts TaskSources；壳层从 dsh ctx + 网关 stats 组装，本层零 dsh）。
  *   分档行生成    session 档 = sessions 种子逐行（F5 头档，中断按钮客户端按
  *                 identityClass 决定渲染——wire 不吞按钮）；prefix / route 档 =
@@ -14,7 +14,6 @@
  *   console 并入  console job 计入归属会话行的 inFlight（本地资源不占 LLM slot、
  *                 不进 slot 条，但任务管理器必须可见——§10.1 数据源表；queued 态
  *                 也并入在途列：可见性优先，行不丢）。
- *   mem 回填      memStat.sessions[sessionId].bytes → session 行 mem 列；其他档 0。
  *   最近 token    recentTokens 按 identityKey（行键同形）优先，sessions 种子的
  *                 lastTokens 兜底。
  *   红灯          调用方传入未过期 RedEntry[]（RedLightBoard.list 产出），原样
@@ -62,9 +61,9 @@ function byNameThenKey(a: TaskRow, b: TaskRow): number {
 }
 
 /**
- * 六源聚合：TaskSources + 未过期红灯 → 全量 TaskSnapshot（一帧）。
+ * 五源聚合：TaskSources + 未过期红灯 → 全量 TaskSnapshot（一帧）。
  * sources.schedulerStats() 返回 null = 网关未起：slot/在途/排队按 0 处理不报错
- * （§10.1「网关未起不炸」口径），session/console/mem 各源照常成行。
+ * （§10.1「网关未起不炸」口径），session/console 各源照常成行。
  */
 export async function aggregateSnapshot(
   sources: TaskSources,
@@ -77,7 +76,6 @@ export async function aggregateSnapshot(
     sources.schedulerStats().catch(() => null),
   ]);
   const consoleJobs = sources.consoleJobs();
-  const mem = sources.memStat();
   const tokens = sources.recentTokens();
 
   // ---- 池级合计（slot 条与 totals 兜底的唯一来源；stats=null 全零） ----
@@ -166,11 +164,6 @@ export async function aggregateSnapshot(
     if (!seed || typeof seed.sessionId !== 'string') continue;
     const key = `sess:${seed.sessionId}`;
     const ident = identityOf(key);
-    const memCell = mem?.sessions?.[seed.sessionId] ?? null;
-    const memBytes = memCell?.bytes ?? 0;
-    // P3-18：行级分母 = 该会话所属池自身的 limit（此前恒 Σ各池 limit——多池时
-    // 行级占用率被稀释；单池 = 本池 limit，行为不变）。
-    const memLimitBytes = memCell?.limitBytes ?? (mem ? mem.poolLimitBytes : 0);
     const token = tokenMap.get(key) ?? (typeof seed.lastTokens === 'number' ? seed.lastTokens : null);
     rows.push({
       key,
@@ -185,7 +178,6 @@ export async function aggregateSnapshot(
       inFlight: ident?.inFlight ?? 0,
       queued: ident?.queued ?? 0,
       slot: { used: slotUsed, cap: slotCap },
-      mem: { bytes: memBytes, limitBytes: memLimitBytes },
       lastTokens: token,
       // 精确台账（sess: 身份）优先；缺席回退 v0.14.2 归因值（估读——带标记，
       // 客户端速率引擎照常按 tokensTotal 差分得 tok/s）。v0.16.0：精确路径
@@ -269,7 +261,6 @@ export async function aggregateSnapshot(
         inFlight: ident.inFlight ?? 0,
         queued: ident.queued ?? 0,
         slot: { used: slotUsed, cap: slotCap },
-        mem: { bytes: 0, limitBytes: 0 },
         lastTokens: tokenMap.get(key) ?? null,
         tokensTotal: cumulativeOf(key),
         ...(cumulativeOutOf(key) !== null ? { tokensOutputTotal: cumulativeOutOf(key) } : {}),
