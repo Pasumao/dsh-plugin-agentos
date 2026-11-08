@@ -237,7 +237,6 @@ export type ErrorCode =
   | 'GATE1_EXHAUSTED'
   | 'PRIMITIVE_BROKEN'
   | 'WATCHDOG'
-  | 'BUDGET_BLOCKED'
   // §15-7 响应字节超限（高-1 专项批）：资源保护击杀，非中断——同请求重试必然
   // 再次超限（计费已发生），retryable=false；缓冲路径 502 错误帧，SSE 路径为
   // 已透出部分 + 流内中止帧（proxy.ts / DESIGN §5.2 注记）。
@@ -561,20 +560,6 @@ export interface StartedGateway {
    */
   adminToken?: string;
   /**
-   * §29.4-2 预算准入闸门 seam（v0.9.0）：壳层注入身份级预算闸（budget enforce），
-   * 每请求准入前调用一次；undefined = 拆除闸门（恢复直通）。仅 primary 态实现；
-   * client 模式复用既有网关时缺省（调用侧用 `?.`）。缺省（未注入）= 无闸门直通。
-   */
-  setAdmissionGate?(gate: AdmissionGate | undefined): void;
-  /**
-   * §29.4-16 admin 热切扩展 seam（v0.10.0 契约桩）：壳层注册自定义热切键进
-   * /scheduler/admin/config 键白名单（如 budget.dayLimitTokens / budget.taskLimitTokens），
-   * 注册即入白名单（207 收敛 / ADMIN_CONFIG 审计行复用内置键纪律）；fn 抛错 =
-   * 该键逐条拒绝、其余不受影响。仅 primary 态实现；client 模式复用既有网关时
-   * 缺省（调用侧 `?.`）。热切值是运行时语义，不回写配置文件。
-   */
-  registerAdminApplier?(key: string, fn: (v: unknown) => void): void;
-  /**
    * v0.12.0 管理员开关 seam：off = 拒收**新**调度请求（503 GATEWAY_DISABLED，
    * 在途跑完为止；可逆，不关端口不停机）。primary 态实现；client 模式复用既有
    * 网关时为 no-op（真开关在 primary 实例，调用侧按 mode 判别）。开关状态不回写
@@ -597,30 +582,6 @@ export interface StartedGateway {
    */
   adminSnapshot?(): Record<string, unknown> | null;
 }
-
-// ---------- 预算准入闸门 seam（§29.4-2，v0.9.0 契约桩） ----------
-
-/** 闸门入参（准入前快照；identity 为已解析身份键 ext:/hdr:/pfx:/rt:）。 */
-export interface AdmissionGateContext {
-  upstream: string;
-  identity: string;
-  priority: Priority;
-}
-
-/** 闸门裁决。allowed=false → 停准入（BUDGET_BLOCKED 契约帧，宁停不超）。 */
-export interface AdmissionGateVerdict {
-  allowed: boolean;
-  /** 拒绝时的 Retry-After 毫秒（换算秒进响应头；缺省不带）。 */
-  retryAfterMs?: number;
-  /** 拒绝原因（进 detail 与审计；缺省用契约 doc）。 */
-  reason?: string;
-}
-
-/**
- * 闸门函数形态：返回 undefined = 放行（等价 allowed:true 的省写）；抛错由网关侧
- * fail-open 吞掉放行（§12.4：预算核对绝不反噬转发桥）。
- */
-export type AdmissionGate = (ctx: AdmissionGateContext) => AdmissionGateVerdict | undefined;
 
 /** normalizeConfig：默认值合并（§14）+ 总尝试 ≤6 不变量机检 */
 export declare function normalizeConfig(partial: unknown): GatewayConfig;

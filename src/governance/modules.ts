@@ -1,8 +1,8 @@
 /**
  * modules.ts — 子模块开关板（v0.12.0：面板可视化开关的宿主状态机）。
  *
- * 职责：agentos 子模块（gateway/taskmgr/console/discipline/budget；
- * v0.21.0 精简批移除 mem/sentinel）的运行时启停状态 + 跨重启持久化
+ * 职责：agentos 四子模块（gateway/taskmgr/console/discipline；
+ * v0.21.0 精简批移除 mem/sentinel/budget）的运行时启停状态 + 跨重启持久化
  * （<logDir>/agentos-modules.json，temp+rename 原子写）。
  * 壳层（index.ts）在各消费点直读状态（tick 门控/工具门控/闸门门控），
  * 面板经 /agentos/tasks/action 的 module-on/module-off 动作改状态。
@@ -18,7 +18,7 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 
 /** 子模块名注册表（扩模块 = 只增不改；面板 chip 按此渲染）。 */
-export const MODULE_NAMES = ['gateway', 'taskmgr', 'console', 'discipline', 'budget'] as const;
+export const MODULE_NAMES = ['gateway', 'taskmgr', 'console', 'discipline'] as const;
 
 /** 子模块名。 */
 export type ModuleName = (typeof MODULE_NAMES)[number];
@@ -32,12 +32,11 @@ export const MODULE_LABELS: Record<ModuleName, string> = {
   taskmgr: 'AgentOS 面板',
   console: '控制台托管',
   discipline: 'AGENTS 纪律段',
-  budget: '预算记账',
 };
 
 /** 缺省状态：全开（未配置 = 行为与移除前版本一致）。 */
 export function defaultModuleStates(): ModuleStates {
-  return { gateway: true, taskmgr: true, console: true, discipline: true, budget: true };
+  return { gateway: true, taskmgr: true, console: true, discipline: true };
 }
 
 /** 运行时名称守卫（动作面 key 校验用）。 */

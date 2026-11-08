@@ -25,26 +25,10 @@
 #    （§5.5），恰为期望语义：压 sem 而非压令牌桶。
 #
 # ── logDir 说明 ──────────────────────────────────────────────────────────
-# 缺省不配 = 纯内存（审计/台账/影子快照不落盘）。要落盘就配一个绝对目录
-# （产物：scheduler.ndjson / agentos-shell.ndjson / budget-day.json /
-# shadow-profile.json / agentos-mix.json / agentos-upstreams.json /
-# agentos-modules.json / gateway-token.txt）。
+# 缺省不配 = 纯内存（审计/台账不落盘）。要落盘就配一个绝对目录
+# （产物：scheduler.ndjson / agentos-shell.ndjson / agentos-mix.json /
+# agentos-upstreams.json / agentos-modules.json / gateway-token.txt）。
 #
-# ── 预算配置说明（v0.10.0 起；下方 config 块未配 budget 组 = 不限额，行为零变化）──
-#  - 顶层 budget 组（与 budgetEnforce 平级，键名与 BudgetManagerOptions 逐字对齐）：
-#      budget:
-#        dayLimitTokens: 2000000   # 全局日限额（加权 tokens：input×1+output×1+cacheRead×0.1+cacheWrite×1.25）
-#        taskLimitTokens: 500000   # 单任务（taskId=调度身份键）当日限额（触发即全局闩锁 pause 至日切——拉闸不是熔丝）
-#        weights: { input: 1, output: 1, cacheRead: 0.1, cacheWrite: 1.25 }   # 可选 §17 权重覆盖（只重启生效）
-#    缺整组/缺键 = 对应限额 null 不限；非法值**响亮忽略不拒启**（stderr 逐键告警）。
-#  - 与 budgetEnforce 正交：只配限额不开 budgetEnforce = 影子告警不拦（BUDGET_WARN +
-#    bus near-limit/pause）；budgetEnforce: true 才真拦（503 BUDGET_BLOCKED，每次拦截
-#    一行 BUDGET_BLOCK 审计）。超限唯一恢复路径 = 本地时区日切（升额不解除 pause）。
-#  - 当日台账自动落 <logDir>/budget-day.json（重启续账——「重启清账绕限额」旁路已关；
-#    删该文件 = 当日额度强制重算）。logDir 未配置 = 纯内存（与 ledger 同口径）。
-#  - 免重启热调限额：POST http://127.0.0.1:8391/scheduler/admin/config（loopback+Bearer）
-#    body {"budget.dayLimitTokens": 1500000}——运行时语义，重启后回配置文件值；
-#    weights 刻意不可热切（日中改记账口径毁当日台账单位、对账失真）。
 - insert:
     - id: dsh-plugin-agentos
       name: dsh-plugin-agentos

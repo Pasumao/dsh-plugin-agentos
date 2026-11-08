@@ -43,8 +43,6 @@ export interface ErrorContractEntry {
  *   返回形态按 2026-10-15 定版走末个上游 5xx 原样透传，不发本帧——§5.12 定版注）；
  * - PRIMITIVE_BROKEN    → 502，retryable=false（Gate2 已提交后断流，重试=双倍计费）；
  * - WATCHDOG            → 504，retryable=false（watchdogMs/T2 在途硬顶看门狗击杀）；
- * - BUDGET_BLOCKED      → 503 + Retry-After=预算窗口剩余，retryable=false（§29.4-2
- *   预算用尽停受理「宁停不超」；v0.9.0 契约桩新增，仅壳层注入闸门时出现）；
  * - KILLED_OVERSIZE     → 502，retryable=false（§15-7 响应字节超限资源保护击杀，
  *   高-1 专项批新增；同请求重试必然再次超限且计费已发生。缓冲路径 = 本帧直接
  *   错误响应；SSE 路径响应头已随首块透出，码头无法回补——以流内中止帧
@@ -101,12 +99,6 @@ export const ERROR_CONTRACT: Readonly<Record<ErrorCode, Readonly<ErrorContractEn
       retryAfter: 'none',
       retryable: false,
       doc: 'watchdogMs 硬顶看门狗击杀（T2 在途，高-2 批由 deadlineMs 拆分更名；重试大概率再超时，不重试）',
-    }),
-    BUDGET_BLOCKED: Object.freeze({
-      status: 503,
-      retryAfter: 'header',
-      retryable: false,
-      doc: '预算用尽停受理（宁停不超，§29.4-2；Retry-After=预算窗口剩余）',
     }),
     KILLED_OVERSIZE: Object.freeze({
       status: 502,

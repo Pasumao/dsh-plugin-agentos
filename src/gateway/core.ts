@@ -28,7 +28,7 @@ import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type {
   Absorb429Decision,
-  AdmissionGate,
+
   ErrorCode,
   ErrorFrame,
   GatewayConfig,
@@ -76,7 +76,6 @@ const FRAME_STATUS: Record<string, number> = {
   QUEUE_TIMEOUT: 503,
   ADMISSION_TIMEOUT: 503,
   BACKPRESSURE: 429,
-  BUDGET_BLOCKED: 503,
   DRAIN: 503,
   UPSTREAM_FAILED: 502,
   GATE1_EXHAUSTED: 502,
@@ -614,9 +613,7 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
   let draining = false
   let inFlight = 0
   let closed = false
-  // §29.4-2 预算准入闸门 seam（v0.9.0）：壳层经 StartedGateway.setAdmissionGate 注入；
   // 缺省 undefined = 无闸门直通（行为与 v0.8.0 逐位一致）。
-  let admissionGate: AdmissionGate | undefined
 
   const server: Server = createServer((req, res) => {
     handleRequest(req, res).catch((e: unknown) => {
@@ -763,7 +760,7 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
       const rejected: Record<string, string> = {}
       for (const [k, v] of Object.entries(body)) {
         const fn = adminConfigAppliers.get(k)
-        // 拒绝文案 = 注册表实时清单（内置四键 + 壳层 registerAdminApplier 扩展键），
+        // 拒绝文案 = 注册表实时清单（内置键面），
         // 免得每加一个热切键这里再漂移一次（v0.9.0 文案漏 queueFullRatio 的教训）。
         if (fn === undefined) { rejected[k] = `not in whitelist or no applier registered（白名单：${[...adminConfigAppliers.keys()].sort().join('/') || '（空）'}）`; continue }
         try { fn(v); applied.push(k) } catch (e) { rejected[k] = errText(e) }
@@ -1083,28 +1080,6 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
       }
     }
 
-    // ---- §29.4-2 预算准入闸门 seam（v0.9.0 契约桩）：壳层注入的身份级预算闸 ----
-    // 仅在首次准入前调用一次（重排队轮次不复查——请求一旦入场就跑完）。
-    // verdict undefined / 抛错 = fail-open 放行（§12.4：预算核对绝不反噬转发桥）；
-    // allowed=false → 停准入（宁停不超）：BUDGET_BLOCKED 契约帧 + 审计行。
-    if (admissionGate !== undefined) {
-      let gate: ReturnType<AdmissionGate>
-      try {
-        gate = admissionGate({ upstream: effectiveAlias, identity, priority })
-      } catch {
-        gate = undefined
-      }
-      if (gate !== undefined && gate.allowed === false) {
-        audit.write({ event: 'REQUEST', outcome: 'BUDGET_BLOCKED', upstream: effectiveAlias, identity, priority, ...roleField })
-        writeFrame(res, {
-          status: 503,
-          code: 'BUDGET_BLOCKED',
-          detail: gate.reason ?? 'budget exhausted (admission gated, §29.4-2)',
-          ...(gate.retryAfterMs !== undefined ? { retryAfterMs: gate.retryAfterMs } : {}),
-        })
-        return
-      }
-    }
 
     // 429 三态协调循环（§19/§5.12，v0.9.0）：吸收 ≤absorb429Max 次；预算耗尽后按
     // 重入队水位裁决 park（冷却门排队消化）/ passthrough（队列将满透传）。
@@ -1567,15 +1542,6 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
     // taskmgr 路由以「未配 token = 不鉴权」缺省裸奔）。配置态（cfg/env 提供）原样
     // 回传；client 模式不生成也不回传（字段缺席）。
     adminToken,
-    // §29.4-2 预算准入闸门 seam（v0.9.0）：壳层注入/拆除身份级预算闸。
-    setAdmissionGate(gate: AdmissionGate | undefined): void {
-      admissionGate = gate
-    },
-    // §29.4-16 热切扩展 seam（v0.10.0 契约桩）：壳层注册自定义热切键——写同一
-    // 注册表，注册即入白名单（路由拒绝文案为注册表实时清单，不会漂移）。
-    registerAdminApplier(key: string, fn: (v: unknown) => void): void {
-      adminConfigAppliers.set(key, fn)
-    },
     // v0.12.0 管理员开关 seam：壳层/面板经此启停（off = 拒新调度 503
     // GATEWAY_DISABLED，在途跑完；与 setEnabled(false) 等价的热切口在
     // gateway.enabled admin 键，双口写同一 disabled 旗标与审计事件）。

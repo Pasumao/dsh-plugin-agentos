@@ -2,7 +2,7 @@
  * task-actions.ts — 面板动作派发链（v0.20.7 从 index.ts apply() 内拆出）。
  *
  * /agentos/tasks/action 的 11 个 action 分支：控制面四动作（gateway/module 开关）、
- * admin-set 运行时调参（预算两键走壳层 BudgetManager、调度键经网关 adminApply 桥）、
+ * admin-set 运行时调参（调度键经网关 adminApply 桥）、
  * upstream-set 上游热改（先候选校验后落值 + 覆盖文件落盘）、mix-import /
  * mix-upstream-set 混合通道两键（两遍式校验纪律）、kill-subagent。
  * 依赖全部显式注入（KB practice「显式优于隐式」）；index.ts 不再内联此链。
@@ -10,7 +10,6 @@
 import type { TaskActionRequest, TaskActionResult } from '../taskmgr/types.js'
 import { isModuleName } from '../governance/modules.js'
 import type { ModuleName } from '../governance/modules.js'
-import type { BudgetManager } from '../governance/budget.js'
 import type { StartedGateway, UpstreamConfig } from '../types.js'
 import { isSafeUpstreamAlias } from '../upstream/routes.js'
 import { applyPatchTo, saveUpstreamOverride, sanitizePatch, validateEntry } from '../upstream/upstream-admin.js'
@@ -24,8 +23,6 @@ import { errText } from '../util/err.js'
 export interface TaskActionsDeps {
   /** 模块开关执行体（index.ts §0 定义：真实启停 + 持久化 + 审计 + 总线广播）。 */
   applyModuleSwitch: (name: ModuleName, v: boolean) => { ok: boolean; reason?: string }
-  /** 预算限额热切（admin-set 预算两键）。 */
-  budget: Pick<BudgetManager, 'setLimits'>
   /** 网关现值读取（admin-set 调度键桥 / upstream-set primary 判定）。 */
   getGateway: () => StartedGateway | null
   /** 配置态上游表（活对象——upstream-set 热改的就是这里的条目）。 */
@@ -57,28 +54,12 @@ export function createTaskActions(deps: TaskActionsDeps): { execute(req: TaskAct
           return { ...deps.applyModuleSwitch(req.key, req.action === 'module-on'), action: req.action, key: req.key }
         }
         // ---- v0.14.0 运行时调参（admin-set；白名单 = HTTP /scheduler/admin/config 键面）----
-        // 预算两键走壳层自有 BudgetManager.setLimits（免 HTTP 免 token）；调度键经
-        // StartedGateway.adminApply 进程内直调 applier 注册表（HTTP admin 在缺省
-        // 不配 adminToken 时 401，面板调参由此桥承担）。值语义与 HTTP 热切一致：
-        // 运行时值不回写配置文件，重启回配置文件值。
+        // 调度键经 StartedGateway.adminApply 进程内直调 applier 注册表（HTTP admin
+        // 在缺省不配 adminToken 时 401，面板调参由此桥承担）。值语义与 HTTP 热切
+        // 一致：运行时值不回写配置文件，重启回配置文件值。
         if (req.action === 'admin-set') {
           const key = req.key
           const value = req.value
-          if (key === 'budget.dayLimitTokens' || key === 'budget.taskLimitTokens') {
-            if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
-              return { ok: false, action: req.action, key, reason: 'value must be a non-negative finite number' }
-            }
-            const n = Math.floor(value)
-            try {
-              // 0 = 不限（面板语义：清空/0 → null；n>0 → 日加权 token 限额）
-              if (key === 'budget.dayLimitTokens') deps.budget.setLimits({ dayLimitTokens: n === 0 ? null : n })
-              else deps.budget.setLimits({ taskLimitTokens: n === 0 ? null : n })
-              deps.stderr(`admin-set ${key} -> ${n === 0 ? 'unlimited' : n} (shell BudgetManager)`)
-              return { ok: true, action: req.action, key }
-            } catch (e: unknown) {
-              return { ok: false, action: req.action, key, reason: errText(e) }
-            }
-          }
           const SCHEDULER_KEYS = ['rpm', 'queueDeadlineMode', 'reserveSlotForHigh', 'queueFullRatio', 'concurrency', 'gateway.enabled']
           if (!SCHEDULER_KEYS.includes(key)) {
             return { ok: false, action: req.action, key, reason: 'key-not-whitelisted' }

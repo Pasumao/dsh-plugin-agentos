@@ -7,13 +7,7 @@
  *   2. 数据内核三桥（§29.4 P8 壳层桥接）——gw.telemetry.events 八事件 →
  *      AgentosBus 'gateway' 频道全量镜像；admission admitted → DeliveryLedger.
  *      commit / usage → deliver / left broken → break（§29.4-4 对账三事实）；
- *      usage canonical → BudgetManager.record（§17 权重记账，taskId=身份键）+
- *      budget.check 影子闸门（§29.4-2，只告警不拦截：超限上升沿恰一次发
- *      bus 'budget':'near-limit' + BUDGET_WARN 壳层审计行 + stderr）+ 预算
- *      准入闸门（v0.9.0 §29.4-2 enforce 态：budgetEnforce=true 才经
- *      StartedGateway.setAdmissionGate 注入，超限停准入 503 BUDGET_BLOCKED
- *      宁停不超 + 每次拦截 BUDGET_BLOCK 审计行；缺省 false 不安装，行为与
- *      影子期逐位一致）；红灯判据（§29.4-18）：
+ *      红灯判据（§29.4-18）：
  *      admission timeout/backpressure 且 sess: 身份 → RedLightBoard.mark；
  *   3. 工具注册（§8.1 壳后半）——ctx.tools.register 原始 definition 形状，
  *      console＿＊ 随 console 子系统（feat/p4-console 合并）；
@@ -39,9 +33,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { defaultConfig, HEALTH_PATH, normalizeConfig, PLUGIN_ID, startGateway, VERSION } from './gateway/core.js'
 import type { GatewayConfig, StartedGateway } from './types.js'
-import type { AdmissionGate, AdmissionGateContext, AdmissionGateVerdict } from './types.js'
 import { AgentosBus } from './governance/events.js'
-import { BudgetManager } from './governance/budget.js'
 import { DeliveryLedger } from './governance/reconcile.js'
 import { AuditLog } from './governance/stats.js'
 import { ConsoleHost } from './console/host.js'
@@ -71,13 +63,9 @@ import { MODULE_NAMES, isModuleName, loadModuleStates, saveModuleStates } from '
 import type { ModuleName, ModulesStore } from './governance/modules.js'
 import { errText } from './util/err.js'
 import { createTaskActions } from './shell/task-actions.js'
-// §29.4-2 预算闸门件拆至 shell/budget-gates.js（v0.20.7）；再导出维持 dist/index.js API 面。
-export { parseBudgetEnforce, parseBudgetLimits, admissionGateIo, budgetAdminIo, createShadowBudgetCheck, createBudgetAdmissionGate } from './shell/budget-gates.js'
-export type { ParsedBudgetLimits, BudgetGateDeps, ShadowBudgetCheckDeps } from './shell/budget-gates.js'
-import { parseBudgetEnforce, parseBudgetLimits, createShadowBudgetCheck, createBudgetAdmissionGate, admissionGateIo, budgetAdminIo } from './shell/budget-gates.js'
 
 export { defaultConfig, HEALTH_PATH, normalizeConfig, PLUGIN_ID, startGateway, VERSION } from './gateway/core.js'
-export type { AdmissionGate, AdmissionGateContext, AdmissionGateVerdict, GatewayConfig, StartedGateway } from './types.js'
+export type { GatewayConfig, StartedGateway } from './types.js'
 
 export const name = PLUGIN_ID
 /** 可选依赖一律 ctx.get 探测（inject 置空——见文件头「实炸教训」）。 */
@@ -186,20 +174,6 @@ export function apply(ctx: HostContext, config: unknown): void {
   // 才能关闭它。
   let disposed = false
   const cfg: GatewayConfig = normalizeConfig(config)
-  // §29.4-2 预算 enforce 开关（缺省 false = 影子只告警不拦截，行为零变化）；
-  // on 才向网关注入准入闸门（下文 §29.4-2 小节），off 时 setAdmissionGate 从不被调。
-  const budgetEnforce = parseBudgetEnforce(config)
-  // v0.10.0 预算限额进配置：顶层 `budget` 组（与 budgetEnforce 平级；config 是
-  // unknown，取键前 object 防御）。invalid 非空逐键 stderr **响亮忽略不拒启**
-  // （§12.4：预算是保护性功能，配置手滑不限额而非炸插件——同 parseBudgetEnforce
-  // 「宁可不拦、不可误拦」哲学，stderr 兜住「配了限额却没拦」的静默失效）。
-  const budgetRaw = config !== null && typeof config === 'object' && !Array.isArray(config)
-    ? (config as Record<string, unknown>)['budget']
-    : undefined
-  const budgetLimits = parseBudgetLimits(budgetRaw)
-  if (budgetLimits.invalid.length > 0) {
-    stderr(`budget config invalid, ignored — unlimited: ${budgetLimits.invalid.join(', ')}`)
-  }
 
   // ============ 0-) 上游覆盖合并（v0.19.0：面板「上游」页栏的持久化） ============
   // <logDir>/agentos-upstreams.json（与 agentos-modules.json 同款运行目录状态文件
@@ -539,29 +513,12 @@ export function apply(ctx: HostContext, config: unknown): void {
     }
   })
 
-  // ============ 2) 数据内核（bus/budget/ledger——构造恒成功，桥接随网关） ============
+  // ============ 2) 数据内核（bus/ledger——构造恒成功，桥接随网关） ============
   const bus = new AgentosBus()
   const ledger = new DeliveryLedger(
     cfg.logDir !== undefined ? { path: join(cfg.logDir, 'delivery.ndjson') } : {},
   )
   try { ledger.loadExisting() } catch { /* 损坏台账按内核语义空账，壳层不因恢复失败炸宿主 */ }
-  // v0.10.0 限额进配置：dayLimitTokens/taskLimitTokens/weights 来自 budget 配置组
-  // （有则传无则不传——exactOptionalPropertyTypes 条件展开）。persistPath =
-  // logDir/budget-day.json（同 DeliveryLedger 的 logDir 口径）——当日台账跨重启
-  // 延续，**关闭「重启清账绕限额」旁路**（重启后用量仍在，下一次 check 自然复闩；
-  // pause 恢复唯一路径仍是日切）。logDir 未配置 = 纯内存（与 ledger/shellAudit
-  // 「无配置不报错」口径一致）。
-  const budgetPersistPath = cfg.logDir !== undefined ? join(cfg.logDir, 'budget-day.json') : undefined
-  const budget = new BudgetManager({
-    onPause: (s) => {
-      stderr(`budget pause: ${JSON.stringify(s)}`)
-      bus.publish('budget', 'pause', s as unknown)
-    },
-    ...(budgetLimits.dayLimitTokens !== undefined ? { dayLimitTokens: budgetLimits.dayLimitTokens } : {}),
-    ...(budgetLimits.taskLimitTokens !== undefined ? { taskLimitTokens: budgetLimits.taskLimitTokens } : {}),
-    ...(budgetLimits.weights !== undefined ? { weights: budgetLimits.weights } : {}),
-    ...(budgetPersistPath !== undefined ? { persistPath: budgetPersistPath } : {}),
-  })
 
   // 壳层审计通道（AuditLog 同类复用）：落 BUDGET_WARN 等壳层事件行；独立文件
   // agentos-shell.ndjson 防与网关 scheduler.ndjson 双写交叉。logDir 未配置 →
@@ -570,63 +527,6 @@ export function apply(ctx: HostContext, config: unknown): void {
     // v0.20.1 DOC-2：壳层审计同源轮转上限（audit.maxFileBytes 配置面）
     cfg.audit.maxFileBytes !== undefined ? { maxFileBytes: cfg.audit.maxFileBytes } : {})
 
-  // §29.4-2 影子预算闸门（E15 影子期口径：**只告警不拦截**）——网关事件三桥处
-  // （admission 已 commit / usage 已 record+deliver）对身份键调 budget.check；
-  // BudgetManager 本无「near-limit」档（check 只判超限），故告警=超限上升沿：
-  //   - 上升沿恰一次：check 判超限即闩锁 pause（trip 内 onPause 亦恰一次），此后
-  //     恒 allowed=false 且不再重复 trip——闩锁只在 allowed→false 边界发一次
-  //     bus 'budget':'near-limit' + BUDGET_WARN 审计行 + stderr；日切自动复位
-  //     （回 allowed 清闩）后再超限可再告（同一上升沿语义）；
-  //   - 防刷屏由 BudgetManager 既有 flag/pause 上升沿一次语义兜底，无独立定时器；
-  //   - 整体 try/catch fail-open（§12.4）：影子核对任何失败只落 stderr，绝不反噬
-  //     转发桥。限额未配置（缺省 dayLimit/taskLimit=null）时 check 恒 allowed，
-  //     本闸门零输出——缺省行为不变。（v0.10.0：闭包提取为 createShadowBudgetCheck
-  //     导出件——注入时钟的日切恢复/闩锁清除可直接单测，接线逐位不变。）
-  const shadowBudgetCheck = createShadowBudgetCheck({
-    budget,
-    audit: shellAudit,
-    publish: (channel, type, data) => bus.publish(channel, type, data),
-    log: stderr,
-  })
-
-  // ---- §29.4-2 预算准入闸门（v0.9.0 enforce 态）----
-  // 网关准入前按身份键裁决（与影子闸门同一 BudgetManager、同一 identityKey 口径），
-  // 超限 → 503 BUDGET_BLOCKED 契约帧 + Retry-After（宁停不超）；影子告警通道照旧
-  // （near-limit 上升沿仍由上方 shadowBudgetCheck 在 telemetry 桥承担）。闸门本体
-  // fail-open 与审计细节见 createBudgetAdmissionGate 头注。
-  const budgetGateRaw = createBudgetAdmissionGate({ budget, audit: shellAudit })
-  // v0.12.0：budget 子模块开关直读（面板关掉 = 闸门直通，影子告警同关；重开即恢复）。
-  const budgetAdmissionGate: AdmissionGate = (gctx) => (modEnabled('budget') ? budgetGateRaw(gctx) : undefined)
-  // enforce 开 on 才安装（缺省 off → setAdmissionGate 从未被调，闸门 seam 保持
-  // 缺省直通）。网关降级（g=null）无对象可装，闸门随 §12.4 一并缺席；安装失败
-  // 只落 stderr 不反噬宿主。`?.` 在 admissionGateIo 内防 client 模式（无此方法）。
-  if (budgetEnforce) {
-    void started.then((g) => {
-      if (disposed || g === null) return
-      try {
-        admissionGateIo.install(g, budgetAdmissionGate)
-        stderr('budget admission gate installed (budgetEnforce=true, §29.4-2 宁停不超; retry-after=到本地午夜日切)')
-      } catch (e: unknown) {
-        stderr(`budget admission gate install failed: ${errText(e)} (§12.4 fail-open)`)
-      }
-    })
-  }
-
-  // ---- §29.4-16 budget 限额 admin 热切注册（v0.10.0）----
-  // 与 budgetEnforce **无关恒注册**——影子态也要能热调限额（E15 影子期调参通道）。
-  // 热切值是运行时语义不回写配置文件（seam 注释）；weights 只重启生效不进热切
-  // （日中改记账口径毁对账单位，架构师拍板）；「超预算降 batch」不做、暂停受理单路。
-  // 点号键 budget.dayLimitTokens/taskLimitTokens 与内置四键无路由冲突。client 模式
-  // （无 registerAdminApplier 方法）budgetAdminIo 内 `?.` 静默跳过。
-  void started.then((g) => {
-    if (disposed || g === null) return
-    try {
-      budgetAdminIo.register(g, budget)
-      stderr('budget admin hot-switch registered: budget.dayLimitTokens / budget.taskLimitTokens (POST /scheduler/admin/config; runtime-only, not persisted to config file)')
-    } catch (e: unknown) {
-      stderr(`budget admin hot-switch registration failed: ${errText(e)} (§12.4 fail-open)`)
-    }
-  })
 
   // 红灯板（§29.4-18 判据在桥接处；板与 publisher 共享）
   const redBoard = new RedLightBoard()
@@ -1043,7 +943,7 @@ export function apply(ctx: HostContext, config: unknown): void {
           else if (!r.ok) return { ok: false, ...(r.note !== undefined ? { reason: r.note } : {}) }
           else if (r.note !== undefined) note = r.note
         }
-        // taskmgr/console/budget：消费点直读 modEnabled（tick/工具/闸门），无独立动作。
+        // taskmgr/console：消费点直读 modEnabled（tick/工具），无独立动作。
       } catch (e: unknown) {
         return { ok: false, reason: errText(e) }
       }
@@ -1056,7 +956,6 @@ export function apply(ctx: HostContext, config: unknown): void {
     }
     const taskActions = createTaskActions({
       applyModuleSwitch,
-      budget,
       getGateway: () => gw,
       upstreams: cfg.upstreams,
       upstreamOverridePatch,
@@ -1196,8 +1095,6 @@ export function apply(ctx: HostContext, config: unknown): void {
         bus.publish('gateway', 'admission', p as unknown)
         if (p.action === 'admitted') {
           try { ledger.commit(p.id, p.upstream) } catch { /* 对账面失败不阻断转发 */ }
-          // 影子预算闸门（§29.4-2，只告警不拦截）：准入侧 check 上升沿告警
-          if (modEnabled('budget')) shadowBudgetCheck(p.identityKey)
         }
         if ((p.action === 'timeout' || p.action === 'backpressure') && p.identityKey.startsWith('sess:')) {
           redBoard.mark(p.identityKey, p.action === 'backpressure' ? 'backpressure' : 'queue-timeout', typeof p.code === 'string' ? p.code : undefined)
@@ -1206,12 +1103,7 @@ export function apply(ctx: HostContext, config: unknown): void {
       })
       offUsage = ev.on('usage', (p) => {
         bus.publish('gateway', 'usage', p as unknown)
-        if (p.usage !== null) {
-          try { budget.record(p.identityKey, p.usage) } catch { /* 预算记账失败不阻断 */ }
-        }
-        try { ledger.deliver(p.id) } catch { /* 同上 */ }
-        // 影子预算闸门（§29.4-2，只告警不拦截）：记账后 check，超限上升沿告警
-        if (modEnabled('budget')) shadowBudgetCheck(p.identityKey)
+        try { ledger.deliver(p.id) } catch { /* 对账面失败不阻断转发 */ }
       })
       offRest = [
         ev.on('status429', (p) => { bus.publish('gateway', 'status429', p as unknown) }),
@@ -1221,30 +1113,15 @@ export function apply(ctx: HostContext, config: unknown): void {
         ev.on('cache_migrate', (p) => { bus.publish('gateway', 'cache_migrate', p as unknown) }),
         ev.on('cache_churn', (p) => { bus.publish('gateway', 'cache_churn', p as unknown) }),
       ]
-      stderr('gateway telemetry bridges mounted (bus/budget/ledger/redlight)')
+      stderr('gateway telemetry bridges mounted (bus/ledger/redlight)')
     } catch (e: unknown) {
       stderr(`telemetry bridge failed: ${errText(e)} (§12.4 fail-open)`)
     }
   })
 
   // ============ 11) /agentos/status（v1 原样 + subsystems 视图） ============
-  // budget/ledger 段全量视图（v0.7.1 收口批）：只在既有段内**加字段**（消费兼容
+  // ledger 段全量视图（v0.7.1 收口批）：只在既有段内**加字段**（消费兼容
   // ——既有形状不动），取数 fail-open（视图故障降级为缺字段，不炸 status 路由）。
-  /** budget 段全量：当日已用/限额/剩余 + 暂停态（§29.4-2 快照关键字段）。 */
-  const budgetStatusView = (): Record<string, unknown> => {
-    try {
-      const s = budget.snapshot()
-      return {
-        state: s.state,
-        pausedReason: s.pausedReason,
-        day: s.day,
-        limits: s.limits,
-        trips: s.trips,
-        tasksTracked: s.tasks.length,
-        persist: s.persist, // v0.10.0 加字段（既有形状不动）：persistPath 接线可观测（enabled=true = 旁路已关）
-      }
-    } catch { return {} }
-  }
   /** ledger 段补对账合计（§29.4-4 reconcileReport 全局 totals）。 */
   const ledgerReconcileView = (): Record<string, unknown> => {
     try { return { reconcile: ledger.reconcileReport().totals } } catch { return {} }
@@ -1373,33 +1250,25 @@ export function apply(ctx: HostContext, config: unknown): void {
         modules: { ...modStore.states } as Record<ModuleName, boolean>,
         modulesState: { path: modStore.path ?? null, loaded: modStore.loaded, invalid: modStore.invalid },
         // v0.14.0 面板设置页「运行时调参」读面：热切键现值（调度键经 adminSnapshot
-        // ——client 模式/旧版缺缺席；预算两键直读壳层 BudgetManager 现值）。
-        // 客户端以「有键才显示现值」降级渲染，不炸面板。
+        // ——client 模式/旧版缺席）。客户端以「有键才显示现值」降级渲染，不炸面板。
         runtime: (() => {
-          let limits: { dayLimitTokens: number | null; taskLimitTokens: number | null } = { dayLimitTokens: null, taskLimitTokens: null }
-          try { limits = budget.snapshot().limits } catch { /* 保持缺省（不限） */ }
           const snap = g !== null && typeof g.adminSnapshot === 'function' ? g.adminSnapshot() : null
-          return {
-            ...(snap !== null ? {
-              rpm: typeof snap.rpm === 'number' ? snap.rpm : null,
-              queueDeadlineMode: typeof snap.queueDeadlineMode === 'string' ? snap.queueDeadlineMode : null,
-              reserveSlotForHigh: typeof snap.reserveSlotForHigh === 'boolean' ? snap.reserveSlotForHigh : null,
-              queueFullRatio: typeof snap.queueFullRatio === 'number' ? snap.queueFullRatio : null,
-              concurrency: typeof snap.concurrency === 'number' ? snap.concurrency : null,
-              aimdMin: typeof snap.aimdMin === 'number' ? snap.aimdMin : null,
-              aimdMax: typeof snap.aimdMax === 'number' ? snap.aimdMax : null,
-              gatewayEnabledSnapshot: snap.enabled === true,
-            } : {}),
-            budgetDayLimitTokens: limits.dayLimitTokens,
-            budgetTaskLimitTokens: limits.taskLimitTokens,
-          }
+          return snap !== null ? {
+            rpm: typeof snap.rpm === 'number' ? snap.rpm : null,
+            queueDeadlineMode: typeof snap.queueDeadlineMode === 'string' ? snap.queueDeadlineMode : null,
+            reserveSlotForHigh: typeof snap.reserveSlotForHigh === 'boolean' ? snap.reserveSlotForHigh : null,
+            queueFullRatio: typeof snap.queueFullRatio === 'number' ? snap.queueFullRatio : null,
+            concurrency: typeof snap.concurrency === 'number' ? snap.concurrency : null,
+            aimdMin: typeof snap.aimdMin === 'number' ? snap.aimdMin : null,
+            aimdMax: typeof snap.aimdMax === 'number' ? snap.aimdMax : null,
+            gatewayEnabledSnapshot: snap.enabled === true,
+          } : {}
         })(),
         // E14 D1b（v0.11 中批⑪）：doctor 视图工具名回显（注册清单原样，重复
         // 本身就是 doctor 要抓的信号——不在这里去重）。
         doctor: { toolNames: [...registeredToolNames] },
         subsystems: {
           bus: bus.snapshot(),
-          budget: { mounted: true, ...budgetStatusView() },
           ledger: { mounted: true, ...(cfg.logDir !== undefined ? { path: join(cfg.logDir, 'delivery.ndjson') } : {}), ...ledgerReconcileView() },
           console: { mounted: consoleHost !== null, activeJobs: consoleJobIndex.size },
           // auth：taskmgr 鉴权是否启用（v0.20.1 C-1：生成态网关 token 回灌后也启用
@@ -1455,14 +1324,11 @@ export function apply(ctx: HostContext, config: unknown): void {
       if (statusUnregister) { try { statusUnregister() } catch { /* 已被宿主先行卸载 */ } }
       const g = gw ?? await started.catch(() => null)
       if (g) {
-        // §29.4-2：先拆预算闸门再 drain——排水期新请求按 DRAIN 帧答而非预算拦
-        // （幂等：影子期/降级态从未安装时为无害 no-op）。
-        try { admissionGateIo.uninstall(g) } catch { /* 尽力而为 */ }
         await g.close().catch(() => { /* 尽力而为 */ })
       }
       // P3-5（卸载卫生）：壳层审计通道冲刷落盘——AuditLog.dispose 循环冲到缓冲
       // 清空（网关侧 audit 在网关 disposeAll 有对称调用，唯独壳层实例此前漏挂）。
-      // 卸载瞬间缓冲尾行（BUDGET_WARN / MODULE_TOGGLE 等）不再丢；fail-open。
+      // 卸载瞬间缓冲尾行（MODULE_TOGGLE 等）不再丢；fail-open。
       try { await shellAudit.dispose() } catch { /* 尽力而为 */ }
       try { bus.dispose() } catch { /* 忽略 */ }
     }
