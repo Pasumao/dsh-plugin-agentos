@@ -1,5 +1,73 @@
 # Changelog
 
+## 0.20.5（全量审计修复批：调度内核 P0×2 + P1×5 + 宿主壳层/鉴权/生命周期/工程 P1×7 + P2×3）
+
+> 2026-11-08。全量代码审计（`reports/全量审计-2026-11-07.md`）两批修复收口：
+> 调度内核批（AG-1/2/3/7/16/17/18）+ 本批宿主壳层/鉴权/生命周期/工程批
+> （AG-4/5/6/8/9/10/12/32/33）。新增回归测试 19 用例；`npm run test:node` 全绿
+> 875/0（基线 856 + 新增 19）、build/selfcheck（15 项）通过。逐条位置与证据见
+> 审计报告，此处按主题归组。
+
+- **调度内核（AG-1/2/3/7/16/17/18，拥堵时触发的 P0 双修 + P1/P2 批）**：
+  - AG-1 scheduler aging 提级先改 `prio` 再 `removeItem` → 同一 QItem 双入队 →
+    幻影派发泄漏信号量坑位（batch 拥堵即可触发，每老化一件漏一坑直至新请求永久
+    无法派发）→ 一行顺序调换（先 removeItem 再改 prio 再 pushItem）+ 回归单测。
+  - AG-2 half-open 探针遇 `rate-limited` 出口永不结算 → 熔断永久卡半开、该
+    upstream 调度全瘫至重启（不可自愈）→ half-open 态收到 429/4xx 结算探针
+    （非健康信号不重开、放回半开重探）+ 回归单测。
+  - AG-3 escalate 三重错位：drop 在 `tryEscalate` 改写 `effectiveAlias` 之后执行
+    （记账释放到新 alias、坑位实际持在旧）+ `effectiveUpstream` 从不更新（下一轮
+    把 big 的 API key 发给 little）→ tryEscalate 内同步 `effectiveUpstream`、
+    drop 提到 escalate 之前 + 回归单测（当前 pools=null 属潜伏）。
+  - AG-7 watchdog 竞速后后台 `forwardWithRetry` 仍向上游发起新请求（计费泄漏、
+    无 slot 无记账）→ `r.killed === true` 直接终止重试。
+  - AG-16 drain 的 `server.close()` 无上限（SSE 可拖满 watchdogMs）→ 补
+    `closeAllConnections()` 强制收口。
+  - AG-17 rawPassthrough 中途上游错误 `writeHead` 在 headersSent 后抛
+    ERR_HTTP_HEADERS_SENT 被吞 → 客户端悬挂 → catch 里补 `res.end()` 兜底。
+  - AG-18 池绑定表 `bindings` Map 无 TTL 无上界（长驻 + 一次性会话无界增长并
+    同步落盘膨胀）→ 上界收口。
+- **鉴权链（AG-4/5/12，越权链收口）**：
+  - AG-4 `/agentos/status` 无鉴权回吐生成态 admin token（不在 dsh 认证墙内的
+    路由裸 GET 即得 token → 直达 taskmgr 动作口）→ 改三档读面闸
+    `statusAccessView`：有效 agentos Bearer（恒时比对）或宿主浏览器会话
+    （`ctx.connection.requestRejection`——Host/Origin 围栏 + dsh-auth cookie，
+    面板同源 fetch 自动带 cookie，**C-1 自举通道不死**）= full 全量；
+    connection 在场且拒绝 = 401；connection 缺席/抛错（假宿主/headless）=
+    readonly 剥 token + Host 回环硬锚（`hostIsLoopback`，防 DNS rebinding）。
+    残余风险：readonly 档载荷仍披露拓扑（P3 既有口径）；宿主 cookie 被本机他
+    进程窃取的场景与认证墙同级。
+  - AG-5 alias 原型链防护三路收口：`upstream-set` 动作与覆盖文件 load/merge 一律
+    过 `isSafeUpstreamAlias`（UPSTREAM_ID_RE 拒 `__proto__` 形状 + 显式拒
+    `constructor`/`prototype` 继承键）+ `Object.hasOwn`；网关数据面 URL alias 裸查
+    加 own-property 限定——`/__proto__/…`、`/constructor/…` 回落 404，进程级
+    原型污染与「覆盖文件持久化污染 + 无鉴权转发路由」两链全堵死。
+  - AG-12 Bearer 比较恒时化（网关 admin 口 + taskmgr 三路由）：sha256 定长摘要 +
+    `timingSafeEqual`（长度不等不 throw、不泄漏原长度）。
+- **mix 主链路（AG-6）**：导入源改 `llm.listModels(provider)`——`listProviders()`
+  实况只有 `{id,name}`（旧假设条目自带 models/getModels 在任何 dsh-llm 版本都不
+  成立 ⇒ 导入上游 models 恒空 ⇒ auto 恒 MIX_NO_MODEL，主链路静默断裂）。模型
+  目录逐 provider 现读填充；导入回执对「models 均空」带响亮 warning（不再静默
+  ok）；status 面板 `sources.models` 同步走异步目录现读（此前恒 0 = 唯一征兆）。
+  测试假件改按实况形状 mock。
+- **dispose 生命周期（AG-8/9/10）**：taskmgr 1s tick 提升作用域 + dispose 体
+  `clearInterval` + `taskRoutes.dispose()`（此前 HMR/重挂载一次漏一条常驻聚合
+  循环，SSE ping 链与 publisher 订阅悬空）；apply 作用域 `disposed` 闸——清理体
+  首行置位，六个 `started.then` + 两个 `ctx.inject` + mix 注册器共九处晚到回调
+  开头短路（此前清理先跑、then 后兑现会挂上已 close 的网关/起永久巡检链）；
+  `fetchJson` 补响应流 `error` 监听（mid-response 断连此前向宿主进程抛未捕获
+  'error' 事件 = uncaughtException 崩宿主）。
+- **工程面（AG-32/33）**：VERSION 单源化——`scripts/gen-version.mjs` 在 build 前
+  从 package.json 生成 `src/version.gen.ts`（gitignore、勿手改），常量与
+  package.json/VERSION 文件此后不再可能漂移（此前停在 0.20.2 与 0.20.4 脱节，
+  status/面板/CLI 横幅全消费）；package.json 补 `engines.dsh: ">=0.2.1-rc.3
+  <0.3.0"`（KB publish.md 兼容闸门主环，覆盖当前桌面挂载环境 0.2.1-rc.3）。
+- **回归测试**：`tests/auth/`（status 三档读面闸 ×3 + eqConstantTime + alias
+  原型键 ×4）、`tests/mix/import-models.test.mjs` ×3（导入填充/全空警告/auto
+  落点）+ `import-merge.test.mjs` 按实况形状重构、`tests/lifecycle/`（dispose
+  tick 停摆 + 晚到回调短路 ×2 + fetchJson 断连 ×2）、`tests/engineering/`
+  （VERSION 单源 + engines.dsh 契约 ×3）。
+
 ## 0.20.4（steer 回投消息补 v4 标识：修复会话落盘 corrupt）
 
 > 2026-11-07。修复 console 异步完成后 steer 回投产生的 `user/message` 事件缺
