@@ -1,5 +1,40 @@
 # Changelog
 
+## 0.21.0（精简批 2026-11-08：移除 mem 内存池 / shadow 工具链 / capacity-probe / sentinel / budget 五个外围子系统）
+
+> npm 首发前的裁剪批：砍掉零真机使用或已完成使命的外围子系统共 ~3.6k 行源码 +
+> ~210 例测试，收窄工具面（模型工具表 11→2 件）与维护面。**wire 契约变更**：
+> `TaskRow.mem` 字段移除（宿主/客户端同仓同版，首发前破坏窗口）。终验：726/726、
+> build、selfcheck 15 项、smoke 29/29、shellcheck 21 项、mix-shell-check 25/25。
+
+### 移除清单（四笔独立提交 2e6336f…08e0d6c）
+
+- **mem 内存池（§9，2e6336f）**：`src/mem/`（pool 1167 行 + types 124）+ mem-tools
+  153 行全删；壳层池注册表/sessionId→cwd 学习表/console jobsDirOf seam/memGcSession
+  归档钩子/taskmgr memStat 源全部拆线；`TaskRow.mem` wire 字段移除（面板内存条同删）；
+  纪律段「内存易失」条目与 steer 文案 mem_persist 提示去除；console job 日志恒落
+  fallback（logDir/console-jobs，原有降级路径转正）。modules 7→6、BUS_CHANNELS 8→7。
+- **shadow 遥测+报告 + capacity-probe + gateway.mode 键（23f2e7a）**：A2/E15 影子期
+  调参工具链（shadow-telemetry 302 + shadow-report 651）与启动容量探测（232）全删，
+  连带 standalone 脚本 shadow-judge/capture 与 docs/shadow-seq-notes.md；**内核
+  shadow 纯代理档一并移除**（LlmScheduler/Unit/AimdController 的 sem=∞/aimd 旁路/
+  park 豁免分支）——enforce 语义成为唯一路径；`gateway.mode` 与 `capacityProbe`
+  配置键删除（旧配置值经 gateway 块白名单重建静默丢弃，selfcheck 锁定）；纪律段
+  注入门控改为纯模块开关。796/796。
+- **sentinel 哨兵（2d423f4）**：60s 巡检（291 行）+ loop-lag 工厂 + instance-probe
+  真机项全删——告警无通知通道、桌面单机场景无消费者。modules 6→5、BUS_CHANNELS 7→6。
+- **budget 预算闸门（08e0d6c）**：BudgetManager（422）+ budget-gates（234）+ 影子
+  闸门/准入闸门/admin 热切/记账桥全删；**准入闸门 seam 随之移除**（StartedGateway.
+  setAdmissionGate / registerAdminApplier / 503 BUDGET_BLOCKED 契约帧 + 错误码）；
+  task-actions admin-set 预算两键分支删除。modules 5→4（gateway/taskmgr/console/
+  discipline）、BUS_CHANNELS 6→5、`budget` npm keyword 摘除。
+
+### 保持不变
+
+- 调度内核（信号量/三队列 DRR/AIMD/熔断/令牌桶/重试/dedup）、混合通道、任务管理器
+  面板、console 异步托管 + steer 回投、AGENTS 纪律段（三主题）、cache-telemetry /
+  identity-ledger 观测面、七模块开关板→四模块。
+
 ## 0.20.8（全量审计 2026-11-08 修复批：P2×4 调度可用性/契约 + P3 修 12 项 + 收口）
 
 > 2026-11-08。审计报告 `reports/全量审计-2026-11-08-v0.20.7.md`（入库 af9917d）
@@ -414,6 +449,41 @@
 - **回归**：selfcheck 15 + smoke 29 + shell-check 21 + node:test **843/843**
   （含本批新增 6 用例）。版本三件套 0.20.2。
 # Changelog
+
+## 0.21.0（精简批 2026-11-08：移除 mem 内存池 / shadow 工具链 / capacity-probe / sentinel / budget 五个外围子系统）
+
+> npm 首发前的裁剪批：砍掉零真机使用或已完成使命的外围子系统共 ~3.6k 行源码 +
+> ~210 例测试，收窄工具面（模型工具表 11→2 件）与维护面。**wire 契约变更**：
+> `TaskRow.mem` 字段移除（宿主/客户端同仓同版，首发前破坏窗口）。终验：726/726、
+> build、selfcheck 15 项、smoke 29/29、shellcheck 21 项、mix-shell-check 25/25。
+
+### 移除清单（四笔独立提交 2e6336f…08e0d6c）
+
+- **mem 内存池（§9，2e6336f）**：`src/mem/`（pool 1167 行 + types 124）+ mem-tools
+  153 行全删；壳层池注册表/sessionId→cwd 学习表/console jobsDirOf seam/memGcSession
+  归档钩子/taskmgr memStat 源全部拆线；`TaskRow.mem` wire 字段移除（面板内存条同删）；
+  纪律段「内存易失」条目与 steer 文案 mem_persist 提示去除；console job 日志恒落
+  fallback（logDir/console-jobs，原有降级路径转正）。modules 7→6、BUS_CHANNELS 8→7。
+- **shadow 遥测+报告 + capacity-probe + gateway.mode 键（23f2e7a）**：A2/E15 影子期
+  调参工具链（shadow-telemetry 302 + shadow-report 651）与启动容量探测（232）全删，
+  连带 standalone 脚本 shadow-judge/capture 与 docs/shadow-seq-notes.md；**内核
+  shadow 纯代理档一并移除**（LlmScheduler/Unit/AimdController 的 sem=∞/aimd 旁路/
+  park 豁免分支）——enforce 语义成为唯一路径；`gateway.mode` 与 `capacityProbe`
+  配置键删除（旧配置值经 gateway 块白名单重建静默丢弃，selfcheck 锁定）；纪律段
+  注入门控改为纯模块开关。796/796。
+- **sentinel 哨兵（2d423f4）**：60s 巡检（291 行）+ loop-lag 工厂 + instance-probe
+  真机项全删——告警无通知通道、桌面单机场景无消费者。modules 6→5、BUS_CHANNELS 7→6。
+- **budget 预算闸门（08e0d6c）**：BudgetManager（422）+ budget-gates（234）+ 影子
+  闸门/准入闸门/admin 热切/记账桥全删；**准入闸门 seam 随之移除**（StartedGateway.
+  setAdmissionGate / registerAdminApplier / 503 BUDGET_BLOCKED 契约帧 + 错误码）；
+  task-actions admin-set 预算两键分支删除。modules 5→4（gateway/taskmgr/console/
+  discipline）、BUS_CHANNELS 6→5、`budget` npm keyword 摘除。
+
+### 保持不变
+
+- 调度内核（信号量/三队列 DRR/AIMD/熔断/令牌桶/重试/dedup）、混合通道、任务管理器
+  面板、console 异步托管 + steer 回投、AGENTS 纪律段（三主题）、cache-telemetry /
+  identity-ledger 观测面、七模块开关板→四模块。
 
 ## 0.20.1（核验修复批：BUG-1/2/3 + C-1/D2a/D2b + A-D1/A-D2/A-D4 + D1(B)/C-4 + DOC-1/DOC-2 + TEST-1/A-D3/A-D6）
 
@@ -1341,6 +1411,41 @@
   （=2），显式覆盖时按本实现口径生效。
 
 # Changelog
+
+## 0.21.0（精简批 2026-11-08：移除 mem 内存池 / shadow 工具链 / capacity-probe / sentinel / budget 五个外围子系统）
+
+> npm 首发前的裁剪批：砍掉零真机使用或已完成使命的外围子系统共 ~3.6k 行源码 +
+> ~210 例测试，收窄工具面（模型工具表 11→2 件）与维护面。**wire 契约变更**：
+> `TaskRow.mem` 字段移除（宿主/客户端同仓同版，首发前破坏窗口）。终验：726/726、
+> build、selfcheck 15 项、smoke 29/29、shellcheck 21 项、mix-shell-check 25/25。
+
+### 移除清单（四笔独立提交 2e6336f…08e0d6c）
+
+- **mem 内存池（§9，2e6336f）**：`src/mem/`（pool 1167 行 + types 124）+ mem-tools
+  153 行全删；壳层池注册表/sessionId→cwd 学习表/console jobsDirOf seam/memGcSession
+  归档钩子/taskmgr memStat 源全部拆线；`TaskRow.mem` wire 字段移除（面板内存条同删）；
+  纪律段「内存易失」条目与 steer 文案 mem_persist 提示去除；console job 日志恒落
+  fallback（logDir/console-jobs，原有降级路径转正）。modules 7→6、BUS_CHANNELS 8→7。
+- **shadow 遥测+报告 + capacity-probe + gateway.mode 键（23f2e7a）**：A2/E15 影子期
+  调参工具链（shadow-telemetry 302 + shadow-report 651）与启动容量探测（232）全删，
+  连带 standalone 脚本 shadow-judge/capture 与 docs/shadow-seq-notes.md；**内核
+  shadow 纯代理档一并移除**（LlmScheduler/Unit/AimdController 的 sem=∞/aimd 旁路/
+  park 豁免分支）——enforce 语义成为唯一路径；`gateway.mode` 与 `capacityProbe`
+  配置键删除（旧配置值经 gateway 块白名单重建静默丢弃，selfcheck 锁定）；纪律段
+  注入门控改为纯模块开关。796/796。
+- **sentinel 哨兵（2d423f4）**：60s 巡检（291 行）+ loop-lag 工厂 + instance-probe
+  真机项全删——告警无通知通道、桌面单机场景无消费者。modules 6→5、BUS_CHANNELS 7→6。
+- **budget 预算闸门（08e0d6c）**：BudgetManager（422）+ budget-gates（234）+ 影子
+  闸门/准入闸门/admin 热切/记账桥全删；**准入闸门 seam 随之移除**（StartedGateway.
+  setAdmissionGate / registerAdminApplier / 503 BUDGET_BLOCKED 契约帧 + 错误码）；
+  task-actions admin-set 预算两键分支删除。modules 5→4（gateway/taskmgr/console/
+  discipline）、BUS_CHANNELS 6→5、`budget` npm keyword 摘除。
+
+### 保持不变
+
+- 调度内核（信号量/三队列 DRR/AIMD/熔断/令牌桶/重试/dedup）、混合通道、任务管理器
+  面板、console 异步托管 + steer 回投、AGENTS 纪律段（三主题）、cache-telemetry /
+  identity-ledger 观测面、七模块开关板→四模块。
 
 ## 0.4.2（upstreams[].apiKey 内联 key + 真实上游首打）
 

@@ -8,14 +8,14 @@
 ![Stars](https://img.shields.io/github/stars/Pasumao/dsh-plugin-agentos?style=social)
 ![AI Assisted](https://img.shields.io/badge/AI-Assisted-8A2BE2)
 ![dsh](https://img.shields.io/badge/dsh-0.2.1--rc.x-0969da?labelColor=161b22)
-![tests](https://img.shields.io/badge/tests-916%20passing-2f6f4f?labelColor=161b22)
+![tests](https://img.shields.io/badge/tests-726%20passing-2f6f4f?labelColor=161b22)
 ![Node](https://img.shields.io/badge/node-%E2%89%A518-0969da?labelColor=161b22)
 
 [**中文**](./README.md) | [English](./README.en.md)
 
 > **把「谁在什么时候能打模型上游」从模型手里收回来。**
-> DeepSeek Harness (dsh) host 侧 LLM 调度网关：并发信号量 + 三队列公平调度 + 透明重试 +
-> 预算闸门，外加一块 Windows 任务管理器风格的实时面板，和一条把 dsh 已配置模型导入为
+> DeepSeek Harness (dsh) host 侧 LLM 调度网关：并发信号量 + 三队列公平调度 + 透明重试，
+> 外加一块 Windows 任务管理器风格的实时面板，和一条把 dsh 已配置模型导入为
 > 可调度上游的**混合通道**。
 
 纯 TypeScript：网关面零 npm 运行时依赖（仅 `node:` 内置模块）；混合通道面唯一依赖
@@ -29,16 +29,13 @@
   防饿死）+ 自适应 deadline + watchdog；Gate1/Gate2 透明重试，429 吸收/搁置/透传三态
   协调（Retry-After 头优先）；AIMD 自适应伸缩 + 熔断器 + 令牌桶 RPM 限速；错误契约
   11 码（HTTP 状态 + `X-AgentOS-Error` 头/指纹回声双面）。
-- **预算闸门**：日/任务两级 token 限额（加权记账），影子告警或 enforce 硬拦
-  （503 `BUDGET_BLOCKED`）两态，admin 免重启热调，当日台账重启续账。
 - **混合通道**：面板一键把 dsh 已配置的模型 provider 导入为可调度上游——模型选择器
   多出「AgentOS 混合通道」分组：`auto` = 智能调度（启用上游间按余量选源，会话绑定
   TTL 6h），选具体模型 = 绑定该上游；执行走进程内委托 `ctx.llm.stream`，协议转换与
   重试全复用 dsh 既有链路，**密钥不出 dsh credentials**（本插件不经手明文）。
 - **任务管理器面板**：每核 = 一个并发 slot 的处理器矩阵、利用率/tok/s 滚动图、三队列
-  深度、会话台账（每会话在途/排队/tok/s）、网关开/关与七子模块运行时开关。
-- **工具面**：`mem_*` 会话内存池八工具 + `console_*` 异步托管 + steer 回投 +
-  AGENTS 纪律段 + C7 哨兵巡检。
+  深度、会话台账（每会话在途/排队/tok/s）、网关开/关与子模块运行时开关。
+- **工具面**：`console_*` 异步托管 + steer 回投 + AGENTS 纪律段。
 - **出网透明**：仅访问你自己配置的 upstream（见下表），无遥测上传、无版本检查、
   无硬编码第三方端点（源码可 grep 复核），凭据细则见 [`SECURITY.md`](SECURITY.md)。
 
@@ -86,7 +83,7 @@ npm run selfcheck  # 15 项离线契约断言
 npm run smoke      # 29 项网关集成断言（内嵌 mock 上游）
 npm run shellcheck # 21 项插件壳宿主接入断言
 node scripts/mix-shell-check.mjs  # 25 项混合通道全链断言（含 AG-4 三档闸锁面）
-npm run test:node  # 全量单测（67 文件 / 916 用例；tests/mix/ 为混合通道 25 例）
+npm run test:node  # 全量单测（60 文件 / 726 用例；tests/mix/ 为混合通道 25 例）
 
 # standalone 网关
 DS_KEY=x node dist/gateway/index.js --config agentos.config.json
@@ -98,7 +95,6 @@ DS_KEY=x node dist/gateway/index.js --config agentos.config.json
 |---|---|---|
 | `upstreams.<alias>.apiKeyEnv` | — | 凭据引用名（credentials ref / 环境变量），**推荐**；`apiKey` 内联明文仅本地测试（⚠️ 落盘） |
 | `gateway.concurrency` | 4 | 并发 slot 数；**临界资源 = 上游账号真实并发上限，按自家套餐改**（admin 热切键免重启可调） |
-| `budget.dayLimitTokens` / `taskLimitTokens` | 不限 | 日/任务限额；`budgetEnforce: true` 才真拦，false = 影子告警 |
 | `logDir` | 不配 = 纯内存 | 审计/台账/覆盖文件落盘根目录 |
 
 完整键面与语义：[`cordis.patch.yml`](cordis.patch.yml) 头注释（随包缺省逐键说明）+
@@ -117,7 +113,7 @@ high/normal/batch 子队列照常生效，无需第二个 alias。
 
 ## 实测
 
-- 单测 **916 用例 / 67 文件**全绿，外加断言面四件套：selfcheck 15 + smoke 29 +
+- 单测 **726 用例 / 60 文件**全绿，外加断言面四件套：selfcheck 15 + smoke 29 +
   shellcheck 21 + mix-shell-check 25；
 - 真实上游（低并发账号）十并发实测全链调度语义：排队 / 429 吸收 / AIMD 降容 /
   池迁移 / 面板口径；

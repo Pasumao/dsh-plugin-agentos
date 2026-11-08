@@ -21,3 +21,6 @@ docs/*
 !docs/host-differences.md
 !docs/screenshots/
 reports/*.md
+
+# agentos mem pool workspace artifact（v0.21.0 起模块已移除；防历史目录再入库）
+.agent-mem/

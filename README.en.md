@@ -8,14 +8,14 @@
 ![Stars](https://img.shields.io/github/stars/Pasumao/dsh-plugin-agentos?style=social)
 ![AI Assisted](https://img.shields.io/badge/AI-Assisted-8A2BE2)
 ![dsh](https://img.shields.io/badge/dsh-0.2.1--rc.x-0969da?labelColor=161b22)
-![tests](https://img.shields.io/badge/tests-916%20passing-2f6f4f?labelColor=161b22)
+![tests](https://img.shields.io/badge/tests-726%20passing-2f6f4f?labelColor=161b22)
 ![Node](https://img.shields.io/badge/node-%E2%89%A518-0969da?labelColor=161b22)
 
 [中文](./README.md) | [**English**](./README.en.md)
 
 > **Take back control of when and who hits your model upstreams.**
 > The host-side LLM scheduling gateway for DeepSeek Harness (dsh): concurrency
-> semaphores + three-queue fair scheduling + transparent retries + budget gates,
+> semaphores + three-queue fair scheduling + transparent retries,
 > plus a Windows-Task-Manager-style live panel and a **hybrid channel** that turns
 > your configured dsh providers into schedulable upstreams.
 
@@ -33,9 +33,6 @@ per-version history [`CHANGELOG.md`](CHANGELOG.md).
   pass-through, Retry-After first); AIMD adaptive capacity + circuit breaker +
   token-bucket RPM limiting; an 11-code error contract (HTTP status +
   `X-AgentOS-Error` header / fingerprint echo).
-- **Budget gates**: per-day / per-task token limits (weighted accounting), shadow
-  alerting or enforce blocking (503 `BUDGET_BLOCKED`), admin hot-tuning without
-  restart, daily ledger persisted across restarts.
 - **Hybrid channel**: one click imports your configured dsh model providers as
   schedulable upstreams — the model picker gains an "AgentOS 混合通道" group:
   `auto` = smart scheduling (least-loaded upstream, session binding TTL 6h),
@@ -44,9 +41,9 @@ per-version history [`CHANGELOG.md`](CHANGELOG.md).
   leave dsh credentials** (this plugin never touches plaintext).
 - **Task-manager panel**: a processor matrix where each core = one concurrency slot,
   utilization / tok/s rolling charts, queue depths, per-session ledger
-  (in-flight / queued / tok/s), gateway on/off and seven-submodule runtime switches.
-- **Tool surface**: `mem_*` session memory pool (8 tools) + `console_*` async
-  offloading + steer re-injection + AGENTS discipline section + C7 sentinel patrol.
+  (in-flight / queued / tok/s), gateway on/off and submodule runtime switches.
+- **Tool surface**: `console_*` async offloading + steer re-injection +
+  AGENTS discipline section.
 - **Transparent egress**: only the upstreams you configure (see table below) — no
   telemetry, no version checks, no hardcoded third-party endpoints (grep-able in
   source); credential handling in [`SECURITY.md`](SECURITY.md).
@@ -100,7 +97,7 @@ npm run selfcheck  # 15 offline contract assertions
 npm run smoke      # 29 gateway integration assertions (embedded mock upstream)
 npm run shellcheck # 21 plugin-shell host-integration assertions
 node scripts/mix-shell-check.mjs  # 25 hybrid channel end-to-end assertions
-npm run test:node  # full unit suite (67 files / 916 tests; tests/mix/ = 25)
+npm run test:node  # full unit suite (60 files / 726 tests; tests/mix/ = 25)
 
 # standalone gateway
 DS_KEY=x node dist/gateway/index.js --config agentos.config.json
@@ -112,7 +109,6 @@ DS_KEY=x node dist/gateway/index.js --config agentos.config.json
 |---|---|---|
 | `upstreams.<alias>.apiKeyEnv` | — | Credential ref name (credentials ref / env var), **recommended**; inline `apiKey` is for local testing only (⚠️ persisted) |
 | `gateway.concurrency` | 4 | Concurrency slots; **the critical resource = your upstream account's real concurrency cap** (hot-tunable via admin key) |
-| `budget.dayLimitTokens` / `taskLimitTokens` | unlimited | Day/task limits; `budgetEnforce: true` to actually block, false = shadow alerting |
 | `logDir` | unset = in-memory | Root dir for audit / ledger / override files |
 
 Full key surface: [`cordis.patch.yml`](cordis.patch.yml) header comments +
@@ -131,7 +127,7 @@ up); high/normal/batch sub-queues live inside one alias, no second alias needed.
 
 ## Verified
 
-- **916 tests / 67 files** green, plus four assertion suites: selfcheck 15 +
+- **726 tests / 60 files** green, plus four assertion suites: selfcheck 15 +
   smoke 29 + shellcheck 21 + mix-shell-check 25;
 - Real-machine GLM (low-concurrency account) at 10-way concurrency exercised the full
   scheduling semantics: queuing / 429 absorption / AIMD shrink / pool migration /
