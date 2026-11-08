@@ -298,7 +298,9 @@ export interface TaskConsoleSeed {
 
 /** memStat() 种子。 */
 export interface TaskMemSeed {
-  sessions: Record<string, { bytes: number }>;
+  /** P3-18：值含会话所属池自身的 limitBytes（行级分母）；缺席回退全局 Σ。 */
+  sessions: Record<string, { bytes: number; limitBytes?: number }>;
+  /** 全局 Σ各池 limit（兼容兜底分母；行级分母优先用 sessions[].limitBytes）。 */
   poolLimitBytes: number;
 }
 

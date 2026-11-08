@@ -166,7 +166,11 @@ export async function aggregateSnapshot(
     if (!seed || typeof seed.sessionId !== 'string') continue;
     const key = `sess:${seed.sessionId}`;
     const ident = identityOf(key);
-    const memBytes = mem?.sessions?.[seed.sessionId]?.bytes ?? 0;
+    const memCell = mem?.sessions?.[seed.sessionId] ?? null;
+    const memBytes = memCell?.bytes ?? 0;
+    // P3-18：行级分母 = 该会话所属池自身的 limit（此前恒 Σ各池 limit——多池时
+    // 行级占用率被稀释；单池 = 本池 limit，行为不变）。
+    const memLimitBytes = memCell?.limitBytes ?? (mem ? mem.poolLimitBytes : 0);
     const token = tokenMap.get(key) ?? (typeof seed.lastTokens === 'number' ? seed.lastTokens : null);
     rows.push({
       key,
@@ -181,7 +185,7 @@ export async function aggregateSnapshot(
       inFlight: ident?.inFlight ?? 0,
       queued: ident?.queued ?? 0,
       slot: { used: slotUsed, cap: slotCap },
-      mem: { bytes: memBytes, limitBytes: mem ? mem.poolLimitBytes : 0 },
+      mem: { bytes: memBytes, limitBytes: memLimitBytes },
       lastTokens: token,
       // 精确台账（sess: 身份）优先；缺席回退 v0.14.2 归因值（估读——带标记，
       // 客户端速率引擎照常按 tokensTotal 差分得 tok/s）。v0.16.0：精确路径

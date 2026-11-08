@@ -532,7 +532,7 @@ export class MemPool {
       return { error: { code: 'MEM_PATH_ESCAPE', message: 'mem_persist: destPath 必须为池外非空路径（不得含 NUL）', path: String(destPath) } };
     }
     const dest = resolve(destPath);
-    if (dest === this.rootDir || dest.startsWith(this.rootDir + sep)) {
+    if (this.isInsidePool(dest)) {
       return { error: { code: 'MEM_PATH_ESCAPE', message: 'mem_persist: destPath 落在池内（持久化目的地必须在 .agent-mem 之外）', path: dest } };
     }
     try {
@@ -544,6 +544,20 @@ export class MemPool {
     }
     page.atime = this.nowFn(); // 访问即刷新（内存态；落盘惰性）
     return { ok: true, name, destPath: dest, bytes: page.bytes };
+  }
+
+  /**
+   * 池内判定（AG-24）：Windows 文件系统大小写不敏感——字符串前缀比较可用大小写
+   * 变体绕过（persist 直写 pool.json/页文件毁台账）；\?\ 扩展长度前缀与
+   * \.\ 设备命名空间会让规范化路径与 rootDir 字面量脱钩，一并拒绝。
+   * POSIX 保留大小写敏感比较（Linux 大小写是两个不同目录）。
+   */
+  private isInsidePool(dest: string): boolean {
+    if (dest.startsWith('\\\\?\\') || dest.startsWith('\\\\.\\')) return true;
+    if (process.platform !== 'win32') return dest === this.rootDir || dest.startsWith(this.rootDir + sep);
+    const d = dest.toLowerCase();
+    const r = this.rootDir.toLowerCase();
+    return d === r || d.startsWith(r + sep);
   }
 
   /**

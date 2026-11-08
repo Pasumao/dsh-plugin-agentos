@@ -813,13 +813,39 @@ export function apply(ctx: HostContext, config: unknown): void {
       const key = cwd
       const found = memPools.get(key)
       if (found !== undefined) return found
+      // AG-25：孤儿回收的存活判定 = 本进程当前 agents 活会话（探测失败 = null，
+      // 下面的首扫跳过——宁漏勿删；同 cwd 多会话共享同池，活会话页面得以保留）。
+      let aliveAtBoot: ReadonlySet<string> | null = null
+      try {
+        const list = agentsSvc()?.list?.() ?? null
+        if (Array.isArray(list)) {
+          const ids = new Set<string>()
+          for (const a of list) {
+            const sid = sessionIdLike(a.session ?? a)
+            if (sid !== null) ids.add(sid)
+          }
+          aliveAtBoot = ids
+        }
+      } catch { aliveAtBoot = null }
       const pool = new MemPool({
         root: join(cwd, '.agent-mem'),
         workingSetMB: cfg.mem.sessionWorkingSetMB,
         poolLimitMB: cfg.mem.poolLimitMB,
         scratchTtlH: cfg.mem.scratchTTLh,
+        aliveSessions: () => aliveAtBoot ?? new Set<string>(),
       })
       memPools.set(key, pool)
+      // AG-25：启动路径接线（§9.3-7 崩溃窗口残留此前永久累积）——池首建即清扫
+      // 一次（台账 ∪ 磁盘 − 活会话；fail-open 不反噬工具路径；AG-9 disposed 闸：
+      // 清理后迟到的建池不再扫）。
+      if (!disposed && aliveAtBoot !== null) {
+        try {
+          const r = pool.reclaimOrphans()
+          if (r.ok && r.reclaimed.length > 0) stderr(`mem reclaimOrphans: ${r.reclaimed.length} session dir(s), ${r.freedBytes}B freed (cwd=${cwd})`)
+        } catch (e: unknown) {
+          stderr(`mem reclaimOrphans failed: ${String((e as Error)?.message ?? e)} (fail-open)`)
+        }
+      }
       return pool
     } catch (e: unknown) {
       stderr(`mem pool create failed for cwd: ${String((e as Error)?.message ?? e)} (§12.4 fail-open)`)
@@ -1243,14 +1269,16 @@ export function apply(ctx: HostContext, config: unknown): void {
       },
       memStat() {
         if (memPools.size === 0) return null
-        const sessions: Record<string, { bytes: number }> = {}
+        const sessions: Record<string, { bytes: number; limitBytes?: number }> = {}
         let poolLimitBytes = 0
         for (const pool of memPools.values()) {
           try {
             const s = pool.stat()
             for (const [sid, v] of Object.entries(s.sessions)) {
               const prev = sessions[sid]?.bytes ?? 0
-              sessions[sid] = { bytes: prev + v.bytes }
+              // P3-18：行级分母 = 该会话所属池自身的 limit（Σ 各池 limit 会稀释
+              // 多池时的行级占用率；单池时与 Σ 相等，行为不变）。
+              sessions[sid] = { bytes: prev + v.bytes, limitBytes: s.poolLimitBytes }
             }
             poolLimitBytes += s.poolLimitBytes
           } catch { /* 单池失败不连坐 */ }
