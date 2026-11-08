@@ -313,6 +313,9 @@ export class Unit {
       windowMs: p2.circuit.windowMs,
       failureRateThreshold: p2.circuit.failRatio,
       openMs: p2.circuit.openMs,
+      now: this.nowFn, // P3：注入时钟贯通熔断器（三态惰性翻转随调度核时钟；缺省 Date.now
+      // 不变）——此前未接，测试用假时钟时 open→half-open 的到期翻转永远不发生
+      //（tests/sched 的 AG-2 集成用例只能用真实短窗绕开），单测确定性被破坏。
     });
     this.bucket = p2.rpm === null
       ? null

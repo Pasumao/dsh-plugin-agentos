@@ -92,9 +92,12 @@ export class AuditLog {
     if (this.recent.length > this.recentMax) this.recent.shift();
     this.stats.lines++;
     if (this.buf.length > this.maxBuffered) {
-      // 背压保护：写盘跟不上时丢弃最旧（计数可见）。
-      this.buf.splice(0, this.buf.length - this.maxBuffered);
-      this.stats.dropped += 1;
+      // 背压保护：写盘跟不上时丢弃最旧（计数可见）。P3：按**行**计数——
+      // 此前每 write 最多记 1（按事件），一次丢弃 N 行只计 1，dropped 永远
+      // 低估（「dropped 可见即纪律」的对账口径失真）。
+      const excess = this.buf.length - this.maxBuffered;
+      this.buf.splice(0, excess);
+      this.stats.dropped += excess;
     }
     queueMicrotask(() => {
       void this.flush();
@@ -257,6 +260,11 @@ export class SelfHealth {
   private readonly lagWarnMs: number;
   private readonly maxSamples: number;
   private readonly intervalMs: number;
+  /** suggestStandalone 撤销滞回计数（P3 恢复路径；回到阈内累计 3 拍才撤）。 */
+  private standbyRetract = 0;
+  /** 连续超阈拍数（P3 置位判据 warnStreak ≥ 10；撤销后清零重来——累计的
+   * lagWarnCount 不承担置位语义，否则撤销即被历史计数顶回）。 */
+  private warnStreak = 0;
   private last = Date.now();
   private timer: NodeJS.Timeout | undefined;
 
@@ -278,11 +286,34 @@ export class SelfHealth {
   tick(): void {
     const now = Date.now();
     const lag = now - this.last - this.intervalMs;
+    // P3（审计：睡眠唤醒后假「建议 standalone」无恢复）：时钟跳变防线——
+    // 系统睡眠/挂起/调试暂停后 now-last 含整段冻结时长，唤醒首拍 lag 巨大：
+    // ① 该样本不是真实事件循环滞后（进环会污染 p50/p95/p99 一整轮）；
+    // ② 连续唤醒风暴可把 lagWarnCount 顶过 10 → suggestStandalone 永久置位
+    //   （旧实现无任何复位路径 = 「无恢复」）。跳变拍直接重锚 last，样本与
+    //   滞后计数都不喂（跳变阈取 intervalMs×4：正常事件循环卡顿远低于此）。
+    if (lag > this.intervalMs * 4) {
+      this.last = now;
+      return;
+    }
     this.samples.push(lag);
     if (this.samples.length > this.maxSamples) this.samples.shift();
     if (lag > this.lagWarnMs) {
       this.lagWarnCount++;
-      if (this.lagWarnCount >= 10) this.suggestStandalone = true;
+      this.standbyRetract = 0; // 滞回中断：超阈拍清撤销计数
+      this.warnStreak++;
+      if (this.warnStreak >= 10) this.suggestStandalone = true;
+    } else if (this.suggestStandalone) {
+      // 恢复路径：回到阈内 → 撤销建议（反向计 3 拍滞回，防在阈上抖动翻转；
+      // lagWarnCount 保留累计观测值不复位——它是「历史发生过」的事实计数）。
+      this.standbyRetract++;
+      if (this.standbyRetract >= 3) {
+        this.suggestStandalone = false;
+        this.warnStreak = 0; // streak 语义：撤销后重新连续累计才可再置位
+      }
+    } else {
+      this.standbyRetract = 0;
+      this.warnStreak = 0;
     }
     this.last = now;
   }

@@ -1225,18 +1225,17 @@ test('AG-1 aging 提级先 removeItem 再改 prio：batch 件晋升后 item 只�
 });
 
 test('AG-2 half-open 探针吃 429（rate-limited release）必须结算探针位：后续请求可再获派发，不永久卡半开', async () => {
-  // 注：Unit 的 CircuitBreaker 未接注入时钟（审计 P3 已知项，不在本批）——开闸/
-  // half-open 判定走真实墙钟。此处 openMs 配 50ms 短窗 + 真实 sleep 越过开闸窗，
-  // 其余时序全假时钟。
+  // P3-13 后 Unit 的 CircuitBreaker 已接注入时钟：open→half-open 到期翻转随
+  // 调度核假时钟（此前未接，本用例只能以真实短窗 openMs=50ms 绕开）。
   const ck = makeClock();
-  const s = makeSched(ck, { concurrency: 2, circuit: { windowMs: 60_000, failRatio: 0.5, openMs: 50 } });
+  const s = makeSched(ck, { concurrency: 2 });
   try {
     // 5 连败 → open（最小样本 5）；每发空载直通（closed 态探针零消耗）
     for (let i = 0; i < 5; i++) {
       await s.acquire('u1', { identity: `hdr:f${i}`, priority: 'normal', enqueueTs: ck.now() });
       s.release('u1', 'upstream-5xx', { identity: `hdr:f${i}` });
     }
-    await new Promise((r) => setTimeout(r, 80)); // openMs（真实墙钟）到期 → 下次探针即 half-open
+    ck.advance(30_000); // openMs 到期（假时钟）→ half-open 惰性翻转
     // 探针 1：half-open 唯一探针位放行
     await s.acquire('u1', { identity: 'hdr:p1', priority: 'normal', enqueueTs: ck.now() });
     s.release('u1', 'rate-limited', { identity: 'hdr:p1' }); // 探针在上游吃 429 → 网关 drop('rate-limited')

@@ -6,7 +6,9 @@
  * `npm run selfcheck`，退出码 0/1。
  *
  * 若个别断言依赖的并行模块（scheduler/retry/routes/stats）尚未编译出来，
- * 该项记 skip（⏭）而不是失败；gateway 自身（normalizeConfig）失败即失败。
+ * 该项记 skip（⏭）而不是失败；**加载失败（语法错误/依赖缺失等非未编译态）
+ * 响亮失败**（P3：不再混为 skip 放行真损坏）；gateway 自身
+ * （normalizeConfig）失败即失败。
  */
 import assert from 'node:assert/strict'
 
@@ -16,9 +18,27 @@ const ok = (name) => { n++; console.log(`  ✅ ${name}`) }
 const skip = (name, why) => { skipped++; console.log(`  ⏭ ${name} — skip（${why}）`) }
 const section = (s) => console.log(`\n— ${s}`)
 
-/** 动态加载 dist 模块；编译产物缺失时返回 null（调用方决定 skip）。 */
+/**
+ * 动态加载 dist 模块，区分两态（P3 审计：原版把「加载失败」混为「未编译」记
+ * skip——发布链可放行真损坏）：
+ *  - 未编译：ERR_MODULE_NOT_FOUND 且缺失物就是目标 dist 文件本身 → null
+ *   （调用方 skip，提示先 build）；
+ *  - 加载失败：其它一切（语法错误 / 目标模块自身依赖缺失 / 运行时异常）→
+ *   **响亮失败**（throw，selfcheck 退出码非 0）——损坏的编译产物必须拦下，
+ *   不能静默放行。
+ */
 async function imp(rel) {
-  try { return await import(rel) } catch { return null }
+  try {
+    return await import(rel)
+  } catch (e) {
+    const code = e?.code
+    const missing = String(e?.url ?? e?.message ?? '')
+    const isMissingSelf = code === 'ERR_MODULE_NOT_FOUND'
+      && (missing.includes('/dist/') || missing.includes('\\dist\\'))
+      && missing.includes(rel.split('/').pop() ?? '')
+    if (isMissingSelf) return null
+    throw new Error(`selfcheck: ${rel} 加载失败（非「未编译」，禁止放行）：${e?.stack ?? String(e)}`)
+  }
 }
 
 const gateway = await imp('../dist/gateway.js')

@@ -26,9 +26,11 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
   }
 
   // ---- 配置来源：--config 文件 > DS_KEY env（JSON 字符串）> 空对象 ----
-  // 注意 DS_KEY 双语义坑：它同时是 upstream 默认 apiKeyEnv 名。作为 config
-  // 注入时若装的是裸 API key（非 JSON），JSON.parse 会炸——降级为空配置 +
-  // stderr 警告，而不是拒绝启动（key 仍经 apiKeyEnv 通道生效）。
+  // DS_KEY 双语义（P3 提示词诚实化）：它同时是 upstream 缺省的 apiKeyEnv **名**
+  //（配置未给 key 时网关按名字读本环境变量取值）。作为 config 注入通道时若装的
+  // 是裸 API key 值（非 JSON），JSON.parse 会炸——降级为空配置 + stderr 警告。
+  // 旧警告「treating as plain API key」是谎言：key 值被整体丢弃，且它占用了
+  // apiKeyEnv 名通道（以 key 值当变量名，缺省 upstream 永远解析不到）。
   let raw: unknown = {}
   const configPath = argOf('--config')
   if (configPath !== undefined) {
@@ -38,7 +40,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
     try {
       raw = JSON.parse(process.env.DS_KEY)
     } catch (e: unknown) {
-      process.stderr.write(`[agentos] DS_KEY env is not valid JSON config (${String((e as Error)?.message ?? e)}) — treating as plain API key, using default config\n`)
+      process.stderr.write(`[agentos] DS_KEY env is not valid JSON config (${String((e as Error)?.message ?? e)}) — ignoring it entirely (NOT used as an API key: DS_KEY is also the default apiKeyEnv variable *name*, and a bare key value here would poison that lookup). Start with --config <json file> instead\n`)
       raw = {}
     }
   }

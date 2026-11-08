@@ -14,12 +14,16 @@
  * §5.13 v1.3-R1 条款（本文件强制遵守）：**重试尝试不重新入队、不重新等令牌桶**
  * ——重试发生在已持 slot 的原语窗口内（scheduler.dispatch 兑现）。
  *
- * §5.12 总尝试不变量（TS 键面口径，v0.10.0 注释勘误）：retry.gate1MaxAttempts =
- * Gate1 域**单上游总尝试上限（含首次）**——实现 `attempt >= maxAttempts` 即停，
- * 缺省 2 = 至多发 2 次上游请求（非「2 次重试共 3 次」的 maxRetries 语义，旧注释
- * 系 JS 版口径已废）；端到端总尝试 ≤ retry.maxTotalAttempts（缺省 6），由
- * normalizeConfig 机检（无 dshMaxRetries 键）。语义统一（含 E11 格7 判据联动）
- * 属登记项。
+ * §5.12 总尝试不变量（TS 键面口径，v0.10.0 注释勘误；P3 头注漂移再勘误）：
+ * retry.gate1MaxAttempts = Gate1 域**单上游总尝试上限（含首次）**，缺省 2 =
+ * 至多发 2 次上游请求（非「2 次重试共 3 次」的 maxRetries 语义）。**热路径实现**
+ * 是 proxy.forwardWithRetry 的 `attempt >= maxAttempts` 即停（与本口径一致）；
+ * 本文件 gate1DecideEx / gate1Decide 保留 JS 版函数形状，其判定为
+ * `attempt > maxRetries`（第 maxRetries+1 次才 terminal，与热路径差一次）——
+ * 该偏差仅 selfcheck 契约测试消费，不参与热路径（2026-11-07 审计「头注尝试数
+ * 语义与实现漂移」的实况即此，热路径不受影响）。端到端总尝试 ≤
+ * retry.maxTotalAttempts（缺省 6），由 normalizeConfig 机检（无 dshMaxRetries 键）。
+ * 语义统一（含 E11 格7 判据联动）属登记项。
  *
  * 429 纪律（§5.13「429 不走重试通道」）：429 由调度路径处理（吸收重排队
  * ≤ absorb429Max 或透传 + Retry-After），gate1Decide 一律 terminal。

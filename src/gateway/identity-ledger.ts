@@ -235,11 +235,15 @@ export class IdentityLedger {
     return e;
   }
 
-  /** 容量满驱逐：扫全表取 lastSeen 最小者（O(n)，仅在越界插入时触发）。 */
+  /** 容量满驱逐：扫全表取 lastSeen 最小者（O(n)，仅在越界插入时触发）。
+   * P3：跳过 inFlight>0 的条目——在途会话被驱逐后，后续 left 事件落到
+   * 「无条目」路径（inFlight 记账悬空、admitted+left 对账失衡），驱逐只应
+   * 选离场干净的条目；全员在途时暂超容（下一个 touch 再试）。 */
   private evictOldest(): void {
     let oldestKey: string | null = null;
     let oldestSeen = Infinity;
     for (const [k, e] of this.map) {
+      if (e.inFlight > 0) continue;
       if (e.lastSeen < oldestSeen) {
         oldestSeen = e.lastSeen;
         oldestKey = k;
