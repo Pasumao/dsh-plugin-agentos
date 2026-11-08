@@ -608,6 +608,14 @@ export class LlmScheduler {
    * 设置（shadow 态纯代理，不设 cap——semLimit 本就 ∞，避免误封顶）。
    */
   private readonly semCaps = new Map<string, () => number | null>();
+  /**
+   * 每 upstream 上一拍有效 sem 上限快照（P2-D 恢复唤醒，2026-11-08）：onTick
+   * 采样 effectiveSemLimit，升高即补一拍 pump。多 key 全冷却时 effectiveSemLimit
+   * 钳 0 → pump 的 while 恒不进（队列存货滞留）；KeyPool 冷却复活是惰性的
+   * （activeCount() 被读到才翻状态），无事件驱动 pump——容量恢复后存货只能等到
+   * QUEUE_TIMEOUT 全灭。本采样顺带驱动惰性复活（每拍读一次 activeCount）。
+   */
+  private readonly prevSemLimits = new Map<string, number>();
   /** 指纹回声窗口：fingerprint → 过期时间（QUEUE_TIMEOUT 记录；60s 窗，P1 决策）。 */
   private readonly echo = new Map<string, number>();
   /**
@@ -1280,6 +1288,16 @@ export class LlmScheduler {
       // §19 park 冷却门到期兜底唤醒：无 release/acquire/补币事件驱动的静默队列，
       // 门开（notBefore ≤ now）后由本拍 pump 放行（幂等：未到期门在 pickNext 侧照跳）。
       if (gateExpired) this.pump(unit);
+      // P2-D（2026-11-08）semCap 恢复唤醒：多 key 全冷却 → effectiveSemLimit=0 →
+      // pump 不进循环；KeyPool 冷却复活惰性（activeCount() 被读到才翻状态），无事件
+      // 驱动 pump——容量恢复后队列存货只能等到 QUEUE_TIMEOUT 全灭（§19 门唤醒是
+      // 「门到期」面，本处是「容量恢复」面，同一兜底拍的两面，互不干扰）。本拍采样
+      // 有效上限（顺带驱动惰性复活），较上拍升高即补一拍 pump；与 §19 唤醒同为幂等
+      // 调用（pump 按 busy<limit 判定，多余调用无副作用），降低/持平均不动作。
+      const semNow = this.effectiveSemLimit(unit);
+      const semPrev = this.prevSemLimits.get(unit.id);
+      this.prevSemLimits.set(unit.id, semNow);
+      if (semPrev !== undefined && semNow > semPrev) this.pump(unit);
     }
   }
 

@@ -34,6 +34,9 @@
  *   30 absorb429 并发域吸收：sem 乘减（500ms 头 / 无头未触底保守并发）          §5.5 归因
  *   31 absorb429 速率域驻留：Retry-After 窗边界前排不转发、边界后恢复放行       §5.5/§19（scheduler 侧）
  *   32 absorb429 clamp：速率地板 1/60000 tokens/ms + 无头触底→速率域            §5.5-F13
+ *  —— P2-D 恢复唤醒增补（2026-11-08 批次，37-38）——
+ *   37 semCap 0→N 恢复唤醒：onTick 检测有效上限升高即 pump，全冷却恢复后队列存货被泵出
+ *   38 semCap 恢复唤醒不误触发：持平/降低拍不 pump；上界恢复前存货不被 watchdog 误杀
  *  —— §19 三态协调增补（v0.9.0 批次，33-36：notBefore 冷却门直接单测）——
  *   33 notBefore 门：pump 跳过门内件、其它身份不被队首悬挂、门开按原序恢复      §19/§5.2
  *   34 notBefore 门：parked 不吃 starve 强推、计数不被门内件扰动                §19/§5.2
@@ -1243,7 +1246,83 @@ test('AG-2 half-open 探针吃 429（rate-limited release）必须结算探针�
     const p2 = s.acquire('u1', { identity: 'hdr:p2', priority: 'normal', enqueueTs: ck.now() });
     const flag = settledFlag(p2);
     await flush();
-    assert.equal(flag.settled, true, '429 探针结算后第二个请求可再获探针派发（修复前原样退回队首永挂）');
+    assert.equal(flag.settled, true, '429 探针结算后第二个请求可再获探针派发（修复前 probeInFlight 恒 true → 该 upstream 调度全瘫至重启）');
     s.release('u1', 'rate-limited', { identity: 'hdr:p2' });
+  } finally { s.dispose(); }
+});
+
+// ---------- 37/38 P2-D（2026-11-08）：semCap 0→N 恢复唤醒 ----------
+
+test('semCap 0→N 恢复唤醒：onTick 检测有效上限升高即 pump，多 key 全冷却恢复后队列存货被泵出（P2-D）', async () => {
+  const ck = makeClock();
+  const s = makeSched(ck, { concurrency: 2 });
+  try {
+    // 模拟 §29.4-15 多 key 池：available=0 = 全部 key 冷却中（网关接线
+    // setSemCap(alias, () => kp.activeCount()) 的读数；KeyPool 复活是惰性的，
+    // 「读数升高」即容量恢复的唯一表现，无任何事件驱动 pump）。
+    let available = 0;
+    s.setSemCap('u1', () => available);
+    // 存货两件：cap=0 → pump 的 while(busy<0) 不进循环，全部滞留队内
+    const p1 = tracked(s.acquire('u1', { identity: 'hdr:a', priority: 'normal', enqueueTs: ck.now() }));
+    const p2 = tracked(s.acquire('u1', { identity: 'hdr:b', priority: 'normal', enqueueTs: ck.now() }));
+    const f1 = settledFlag(p1);
+    const f2 = settledFlag(p2);
+    await flush();
+    assert.equal(f1.settled, false, 'cap=0：存货#1 不派发');
+    assert.equal(f2.settled, false, 'cap=0：存货#2 不派发');
+    // 第一拍：基线采样（cap=0 入快照，无升高、无动作）
+    ck.advance(250);
+    s.onTick();
+    await flush();
+    assert.equal(f1.settled, false, '基线拍不动存货');
+    // key 复活（惰性）：activeCount() 读数 0→2 → 本拍检测升高即 pump
+    available = 2;
+    ck.advance(250);
+    s.onTick();
+    await flush();
+    assert.equal(f1.settled, true, '容量恢复拍：存货#1 被泵出（修复前等到 QUEUE_TIMEOUT 全灭）');
+    assert.equal(f2.settled, true, '容量恢复拍：存货#2 被泵出');
+    assert.equal(s.statsSnapshot().upstreams.u1.stats.admitted, 2, 'admitted 记账恰两件（幂等 pump 不重复派发）');
+    s.release('u1', 'ok', { identity: 'hdr:a' });
+    s.release('u1', 'ok', { identity: 'hdr:b' });
+    await p1; await p2;
+  } finally { s.dispose(); }
+});
+
+test('semCap 恢复唤醒不误触发：持平/降低拍不动作、无重复派发；远未到 deadline 的存货不被误杀', async () => {
+  const ck = makeClock();
+  const s = makeSched(ck, { concurrency: 2 });
+  try {
+    let available = 3;
+    s.setSemCap('u1', () => available);
+    const p1 = tracked(s.acquire('u1', { identity: 'hdr:a', priority: 'normal', enqueueTs: ck.now() }));
+    const f1 = settledFlag(p1);
+    await flush();
+    assert.equal(f1.settled, true, 'cap>0 基线：正常派发');
+    s.release('u1', 'ok', { identity: 'hdr:a' });
+    await p1;
+    // 全冷却：存货挂起后连续多拍持平 cap=0——不派发也不被 watchdog 误杀
+    available = 0;
+    const p2 = tracked(s.acquire('u1', { identity: 'hdr:b', priority: 'normal', enqueueTs: ck.now() }));
+    const f2 = settledFlag(p2);
+    await flush();
+    assert.equal(f2.settled, false);
+    for (let i = 0; i < 8; i++) { ck.advance(250); s.onTick(); } // 持平 8 拍（2s）
+    await flush();
+    assert.equal(f2.settled, false, '持平拍（cap=0→0）不动作；存活本身即「未被 watchdog 误杀」——QUEUE_TIMEOUT 会 reject 使 settled 翻 true');
+    // 局部恢复（单 key 复活 0→1）：升高拍 pump 恰放行一件
+    available = 1;
+    ck.advance(250);
+    s.onTick();
+    await flush();
+    assert.equal(f2.settled, true, '部分恢复（0→1）即唤醒：升高不要求回到满容量');
+    assert.equal(s.statsSnapshot().upstreams.u1.stats.admitted, 2);
+    s.release('u1', 'ok', { identity: 'hdr:b' });
+    await p2;
+    // 降低拍（1→0）不动作：无存货时 pump 空转无副作用
+    available = 0;
+    ck.advance(250);
+    s.onTick();
+    assert.equal(s.statsSnapshot().upstreams.u1.stats.admitted, 2, '降低拍无动作');
   } finally { s.dispose(); }
 });
