@@ -79,6 +79,7 @@ import type { SteerPayload } from './tools/lifecycle.js'
 import type { RawToolDef } from './tools/types.js'
 import { MODULE_NAMES, isModuleName, loadModuleStates, saveModuleStates } from './governance/modules.js'
 import type { ModuleName, ModulesStore } from './governance/modules.js'
+import { errText } from './util/err.js'
 
 export { defaultConfig, HEALTH_PATH, normalizeConfig, PLUGIN_ID, startGateway, VERSION } from './gateway/core.js'
 export type { AdmissionGate, AdmissionGateContext, AdmissionGateVerdict, GatewayConfig, StartedGateway } from './types.js'
@@ -352,7 +353,7 @@ export function createShadowBudgetCheck(deps: ShadowBudgetCheckDeps): (identityK
       deps.log(`budget near-limit (shadow, warn-only §29.4-2): ${JSON.stringify(data)}`)
       deps.publish('budget', 'near-limit', data)
     } catch (e: unknown) {
-      deps.log(`budget shadow check failed: ${String((e as Error)?.message ?? e)} (§12.4 fail-open)`)
+      deps.log(`budget shadow check failed: ${errText(e)} (§12.4 fail-open)`)
     }
   }
 }
@@ -417,7 +418,7 @@ export function createBudgetAdmissionGate(deps: BudgetGateDeps): AdmissionGate {
         retryAfterMs: Math.max(1000, Math.ceil(resetMs)),
       }
     } catch (e: unknown) {
-      stderr(`budget admission gate check failed: ${String((e as Error)?.message ?? e)} (§12.4 fail-open)`)
+      stderr(`budget admission gate check failed: ${errText(e)} (§12.4 fail-open)`)
       return undefined
     }
   }
@@ -648,7 +649,7 @@ export function apply(ctx: HostContext, config: unknown): void {
         await saveMixState(mixOverride, mixUpstreams)
       } catch (e: unknown) {
         persisted = false
-        stderr(`mix state persist failed (${String((e as Error)?.message ?? e)}) — in-memory only`)
+        stderr(`mix state persist failed (${errText(e)}) — in-memory only`)
       }
       // AG-6：回执响亮警告——models 均空 = auto 无模型可选（下一 turn 必
       // MIX_NO_MODEL）；面板 sources.models 同步可见非零/零。
@@ -660,7 +661,7 @@ export function apply(ctx: HostContext, config: unknown): void {
       stderr(`mix-import: ${imported} provider(s) from dsh llm directory${retiredFinal.length > 0 ? `, ${retiredFinal.length} retired` : ''}${persisted ? '' : ' (persist FAILED)'}`)
       return { ok: true, imported, ...(warning !== undefined ? { warning } : {}) }
     } catch (e: unknown) {
-      return { ok: false, reason: String((e as Error)?.message ?? e) }
+      return { ok: false, reason: errText(e) }
     }
   }
   /** 虚拟 provider 注册（llm 服务在/晚挂均可；动态 import dsh-llm，包缺席 fail-open 禁用）。 */
@@ -711,7 +712,7 @@ export function apply(ctx: HostContext, config: unknown): void {
       }
       stderr('mix adapter registered: provider "agentos-mix"（会话右下角出现「AgentOS 混合通道」）')
     } catch (e: unknown) {
-      mixFace.note = `register-failed: ${String((e as Error)?.message ?? e)}`
+      mixFace.note = `register-failed: ${errText(e)}`
       stderr(`mix adapter register failed: ${mixFace.note}`)
     } finally {
       mixRegistering = false
@@ -775,7 +776,7 @@ export function apply(ctx: HostContext, config: unknown): void {
       return g
     })
     .catch((e: unknown) => {
-      stderr(`gateway failed to start: ${String((e as Error)?.message ?? e)} — degraded (§12.4), see /agentos/status`)
+      stderr(`gateway failed to start: ${errText(e)} — degraded (§12.4), see /agentos/status`)
       return null
     })
 
@@ -787,7 +788,7 @@ export function apply(ctx: HostContext, config: unknown): void {
       g.setEnabled?.(false)
       stderr('gateway starts disabled (persisted admin switch; panel/tasks action can re-enable)')
     } catch (e: unknown) {
-      stderr(`gateway disable-on-boot failed: ${String((e as Error)?.message ?? e)} (§12.4 fail-open)`)
+      stderr(`gateway disable-on-boot failed: ${errText(e)} (§12.4 fail-open)`)
     }
   })
 
@@ -859,7 +860,7 @@ export function apply(ctx: HostContext, config: unknown): void {
         admissionGateIo.install(g, budgetAdmissionGate)
         stderr('budget admission gate installed (budgetEnforce=true, §29.4-2 宁停不超; retry-after=到本地午夜日切)')
       } catch (e: unknown) {
-        stderr(`budget admission gate install failed: ${String((e as Error)?.message ?? e)} (§12.4 fail-open)`)
+        stderr(`budget admission gate install failed: ${errText(e)} (§12.4 fail-open)`)
       }
     })
   }
@@ -876,7 +877,7 @@ export function apply(ctx: HostContext, config: unknown): void {
       budgetAdminIo.register(g, budget)
       stderr('budget admin hot-switch registered: budget.dayLimitTokens / budget.taskLimitTokens (POST /scheduler/admin/config; runtime-only, not persisted to config file)')
     } catch (e: unknown) {
-      stderr(`budget admin hot-switch registration failed: ${String((e as Error)?.message ?? e)} (§12.4 fail-open)`)
+      stderr(`budget admin hot-switch registration failed: ${errText(e)} (§12.4 fail-open)`)
     }
   })
 
@@ -920,12 +921,12 @@ export function apply(ctx: HostContext, config: unknown): void {
           const r = pool.reclaimOrphans()
           if (r.ok && r.reclaimed.length > 0) stderr(`mem reclaimOrphans: ${r.reclaimed.length} session dir(s), ${r.freedBytes}B freed (cwd=${cwd})`)
         } catch (e: unknown) {
-          stderr(`mem reclaimOrphans failed: ${String((e as Error)?.message ?? e)} (fail-open)`)
+          stderr(`mem reclaimOrphans failed: ${errText(e)} (fail-open)`)
         }
       }
       return pool
     } catch (e: unknown) {
-      stderr(`mem pool create failed for cwd: ${String((e as Error)?.message ?? e)} (§12.4 fail-open)`)
+      stderr(`mem pool create failed for cwd: ${errText(e)} (§12.4 fail-open)`)
       return null
     }
   }
@@ -957,7 +958,7 @@ export function apply(ctx: HostContext, config: unknown): void {
       if (s === undefined || s === null || mounted) return
       mounted = true // 一次性：服务重建的再挂接交给宿主重载插件（重复注册会撞具名路由契约）
       try { mount(s) } catch (e: unknown) {
-        stderr(`${label} failed: ${String((e as Error)?.message ?? e)} (§12.4 fail-open)`)
+        stderr(`${label} failed: ${errText(e)} (§12.4 fail-open)`)
       }
     }
     run()
@@ -970,7 +971,7 @@ export function apply(ctx: HostContext, config: unknown): void {
     } catch { /* inject 属性不可访问（未进名单的宿主形态）→ 维持缺席跳过 */ }
     if (injectFn !== undefined) {
       try { injectFn([svcName], run) } catch (e: unknown) {
-        stderr(`${label}: ctx.inject rejected — not mounted (${String((e as Error)?.message ?? e)})`)
+        stderr(`${label}: ctx.inject rejected — not mounted (${errText(e)})`)
       }
     } else {
       stderr(`no ${svcName} service — ${label} not mounted (host?)`)
@@ -991,7 +992,7 @@ export function apply(ctx: HostContext, config: unknown): void {
       bus.publish('console', 'job-complete', { id: p.job?.id, delivered: out.delivered, reason: out.reason })
       if (!out.delivered) stderr(`console job ${p.job?.id} result kept on disk (session gone): ${p.job?.logPath ?? ''}`)
     } catch (e: unknown) {
-      stderr(`steer completion failed: ${String((e as Error)?.message ?? e)}`)
+      stderr(`steer completion failed: ${errText(e)}`)
     }
   }
 
@@ -1031,7 +1032,7 @@ export function apply(ctx: HostContext, config: unknown): void {
   } catch (e: unknown) {
     consoleHost = null
     consoleLedger = null
-    stderr(`console subsystem init failed: ${String((e as Error)?.message ?? e)} (§12.4 fail-open)`)
+    stderr(`console subsystem init failed: ${errText(e)} (§12.4 fail-open)`)
   }
 
   /** console job 索引（§10.1 console 列数据源：queued/running 都计在途）。 */
@@ -1118,7 +1119,7 @@ export function apply(ctx: HostContext, config: unknown): void {
       }
     })
   } catch (e: unknown) {
-    stderr(`workspace lifecycle wiring failed: ${String((e as Error)?.message ?? e)} (§12.4 fail-open)`)
+    stderr(`workspace lifecycle wiring failed: ${errText(e)} (§12.4 fail-open)`)
   }
 
   // ============ 6) 工具注册（§9.2 mem＿＊ 九件；console＿＊ 随 P4） ============
@@ -1140,7 +1141,7 @@ export function apply(ctx: HostContext, config: unknown): void {
         toolsSvc.register(def)
         registeredToolNames.push(def.name)
       } catch (e: unknown) {
-        stderr(`tool ${def.name} registration rejected by host: ${String((e as Error)?.message ?? e)} (§12.4 fail-open per-tool)`)
+        stderr(`tool ${def.name} registration rejected by host: ${errText(e)} (§12.4 fail-open per-tool)`)
       }
     }
     for (const def of memTools) registerOne(def)
@@ -1238,7 +1239,7 @@ export function apply(ctx: HostContext, config: unknown): void {
           }
         }
       } catch (e: unknown) {
-        stderr(`session titles fold failed (fail-open, 回退 #短id): ${String((e as Error)?.message ?? e)}`)
+        stderr(`session titles fold failed (fail-open, 回退 #短id): ${errText(e)}`)
       }
     }
     // ---- v0.14.2 会话级 token 归因（插件层方案，根因三：identity 键 pfx: 与会话键
@@ -1394,7 +1395,7 @@ export function apply(ctx: HostContext, config: unknown): void {
         }
         // taskmgr/console/mem/budget：消费点直读 modEnabled（tick/工具/池/闸门），无独立动作。
       } catch (e: unknown) {
-        return { ok: false, reason: String((e as Error)?.message ?? e) }
+        return { ok: false, reason: errText(e) }
       }
       const saved = setModuleState(name, v)
       if (!saved) note = [note, 'persist-failed (in-memory only)'].filter(Boolean).join('; ')
@@ -1433,7 +1434,7 @@ export function apply(ctx: HostContext, config: unknown): void {
               stderr(`admin-set ${key} -> ${n === 0 ? 'unlimited' : n} (shell BudgetManager)`)
               return { ok: true, action: req.action, key }
             } catch (e: unknown) {
-              return { ok: false, action: req.action, key, reason: String((e as Error)?.message ?? e) }
+              return { ok: false, action: req.action, key, reason: errText(e) }
             }
           }
           const SCHEDULER_KEYS = ['rpm', 'queueDeadlineMode', 'reserveSlotForHigh', 'queueFullRatio', 'concurrency', 'gateway.enabled']
@@ -1452,7 +1453,7 @@ export function apply(ctx: HostContext, config: unknown): void {
             stderr(`admin-set ${key} -> ${JSON.stringify(value) ?? 'null'} (gateway bridge)`)
             return { ok: true, action: req.action, key }
           } catch (e: unknown) {
-            return { ok: false, action: req.action, key, reason: String((e as Error)?.message ?? e) }
+            return { ok: false, action: req.action, key, reason: errText(e) }
           }
         }
         // ---- v0.19.0 上游热改（upstream-set；key = upstream alias）----
@@ -1494,7 +1495,7 @@ export function apply(ctx: HostContext, config: unknown): void {
             await saveUpstreamOverride(overrideFile, upstreamOverridePatch)
           } catch (e: unknown) {
             persisted = false
-            stderr(`upstream override persist failed (${String((e as Error)?.message ?? e)}) — hot-applied only`)
+            stderr(`upstream override persist failed (${errText(e)}) — hot-applied only`)
           }
           stderr(`upstream-set ${alias} fields=${Object.keys(patch).join(',')} (${persisted ? 'hot-applied + persisted' : 'hot-applied, persist FAILED'})`)
           return { ok: true, action: req.action, key: alias }
@@ -1558,7 +1559,7 @@ export function apply(ctx: HostContext, config: unknown): void {
             await saveMixState(mixOverride, mixUpstreams)
           } catch (e: unknown) {
             persisted = false
-            stderr(`mix state persist failed (${String((e as Error)?.message ?? e)}) — hot-applied only`)
+            stderr(`mix state persist failed (${errText(e)}) — hot-applied only`)
           }
           mixFace.replace?.()
           stderr(`mix-upstream-set ${provider} fields=${Object.keys(v).join(',')} (${persisted ? 'hot-applied + persisted' : 'hot-applied, persist FAILED'})`)
@@ -1577,7 +1578,7 @@ export function apply(ctx: HostContext, config: unknown): void {
             }
             return { ok: false, action: req.action, key: req.key, reason: 'agent-not-live' }
           } catch (e: unknown) {
-            return { ok: false, action: req.action, key: req.key, reason: String((e as Error)?.message ?? e) }
+            return { ok: false, action: req.action, key: req.key, reason: errText(e) }
           }
         }
         // 中断/暂停受理：§6 pendingSignal 语义与 nice+10 的接线随 E13 真机核验
@@ -1613,7 +1614,7 @@ export function apply(ctx: HostContext, config: unknown): void {
       }
       for (const r of taskRoutes.routes) {
         try { taskmgrOffs.push(ws.register(r)) } catch (e: unknown) {
-          stderr(`taskmgr route register failed (${String(r.path)}): ${String((e as Error)?.message ?? e)}`)
+          stderr(`taskmgr route register failed (${String(r.path)}): ${errText(e)}`)
         }
       }
       stderr(`taskmgr routes mounted: ${TASKS_PATH} ${TASKS_STREAM_PATH} ${TASKS_ACTION_PATH}`)
@@ -1648,7 +1649,7 @@ export function apply(ctx: HostContext, config: unknown): void {
     tick.unref?.()
     taskmgrTick = tick
   } catch (e: unknown) {
-    stderr(`taskmgr subsystem failed: ${String((e as Error)?.message ?? e)} (§12.4 fail-open)`)
+    stderr(`taskmgr subsystem failed: ${errText(e)} (§12.4 fail-open)`)
   }
 
   // ============ 8) C7 哨兵（§29.3：只告警不自愈） ============
@@ -1707,7 +1708,7 @@ export function apply(ctx: HostContext, config: unknown): void {
       sentinel.start()
     })
   } catch (e: unknown) {
-    stderr(`sentinel init failed: ${String((e as Error)?.message ?? e)} (§12.4 fail-open)`)
+    stderr(`sentinel init failed: ${errText(e)} (§12.4 fail-open)`)
   }
 
   // ============ 9) AGENTS 纪律段（§30-P3：enforce 才注入；v0.12.0 可运行时开关） ============
@@ -1733,7 +1734,7 @@ export function apply(ctx: HostContext, config: unknown): void {
       if (disciplineOff === null) return { ok: false, note: 'disposer-unavailable (removal needs restart)' }
       try { disciplineOff() } catch (e: unknown) {
         disciplineOff = null
-        return { ok: false, note: `disposer-threw: ${String((e as Error)?.message ?? e)}` }
+        return { ok: false, note: `disposer-threw: ${errText(e)}` }
       }
       disciplineOff = null
       stderr('discipline section removed (module-off)')
@@ -1754,7 +1755,7 @@ export function apply(ctx: HostContext, config: unknown): void {
     // 挂到动作面可达的壳层记录（applyModuleSwitch 闭包引用）。
     disciplineFace.switch = disciplineSwitch
   } catch (e: unknown) {
-    stderr(`discipline section failed: ${String((e as Error)?.message ?? e)} (§12.4 fail-open)`)
+    stderr(`discipline section failed: ${errText(e)} (§12.4 fail-open)`)
   }
 
   // ============ 10) 网关事件三桥（P8 壳层桥接；primary 态才有 telemetry） ============
@@ -1799,7 +1800,7 @@ export function apply(ctx: HostContext, config: unknown): void {
       ]
       stderr('gateway telemetry bridges mounted (bus/budget/ledger/redlight)')
     } catch (e: unknown) {
-      stderr(`telemetry bridge failed: ${String((e as Error)?.message ?? e)} (§12.4 fail-open)`)
+      stderr(`telemetry bridge failed: ${errText(e)} (§12.4 fail-open)`)
     }
   })
 

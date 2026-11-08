@@ -37,6 +37,9 @@ import type { ForwardOnceArgs, ForwardResult } from '../types.js';
 import { GatewayError } from '../errors.js';
 import { matchUsage, mergeUsage } from '../gateway/usage-adapter.js';
 import type { CanonicalUsage, UsageVendor } from '../gateway/usage-adapter.js';
+import { parseRetryAfter, backoffDelayMs, DEFAULT_PASS_THROUGH_AFTER_S } from './retry.js';
+import { sleepUnref } from '../util/timer.js';
+import { errText } from '../util/err.js';
 
 const HOP_BY_HOP = new Set([
   'connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization',
@@ -45,9 +48,8 @@ const HOP_BY_HOP = new Set([
 const AGENTOS_HEADERS = /^x-agentos-/i;
 
 const GATE1_RETRYABLE_CODES = [500, 502, 503, 504];
-const GATE1_BASE_DELAY_MS = 1000;
-const GATE1_MAX_DELAY_MS = 30000;
-const PASS_THROUGH_AFTER_S = 120;
+// GATE1_BASE/MAX_DELAY_MS、PASS_THROUGH_AFTER_S 与 retry.js 缺省同值（1000/30000/120），
+// 已收编 retry.js 的 backoffDelayMs 缺省参 + DEFAULT_PASS_THROUGH_AFTER_S。
 
 // ---------- P1 决策注释：whitelist 注入三守卫（§5.11）----------
 
@@ -201,17 +203,7 @@ export interface ForwardResultDetail extends ForwardResult {
   transportError?: boolean;
 }
 
-/**
- * 解析上游 Retry-After（秒数或 HTTP-date）。非法/缺失返回 null（同 JS retry.js）。
- */
-export function parseRetryAfter(value: string | null | undefined): number | null {
-  if (typeof value !== 'string' || value.trim() === '') return null;
-  const secs = Number(value.trim());
-  if (Number.isFinite(secs) && secs >= 0) return secs * 1000;
-  const date = Date.parse(value);
-  if (!Number.isNaN(date)) return Math.max(0, date - Date.now());
-  return null;
-}
+// parseRetryAfter 收编 kernel/retry.js 导出版（原本地实现字节级同义）。
 
 /**
  * 单次上游尝试。绝不向调用方提交任何「中间」状态——Gate1 提交纪律：
@@ -420,7 +412,7 @@ export function forwardOnce(args: ForwardOnceArgs): Promise<ForwardResult> {
           if (settled) return;
           // 响应中途断：未提交（未 pipe）→ 按 Gate1 可重试交付；已 pipe →
           // Gate2 已提交语义：PRIMITIVE_BROKEN 单帧终态附流内，绝不重试（§6.4）。
-          const msg = String(err?.message ?? err);
+          const msg = errText(err);
           if (canPipe && piped) {
             emit(streamAbortFrame('PRIMITIVE_BROKEN', `upstream stream broke after ${tap.bytes} bytes (§6.4)`));
             finish({
@@ -469,7 +461,7 @@ export function forwardOnce(args: ForwardOnceArgs): Promise<ForwardResult> {
         retryAfterHeader: null,
         killed,
         transportError: true,
-        error: String(err?.message ?? err),
+        error: errText(err),
       });
     });
 
@@ -534,7 +526,7 @@ export async function forwardWithRetry(
       return r;
     }
     const retryAfterMs = r.retryAfterMs ?? null;
-    if (retryAfterMs !== null && retryAfterMs > PASS_THROUGH_AFTER_S * 1000) {
+    if (retryAfterMs !== null && retryAfterMs > DEFAULT_PASS_THROUGH_AFTER_S * 1000) {
       // >120s 硬限速直通：上游明确要求长冷却，等待不如把信号交给上层（retry.js 同义）。
       if (transport) return throwTransportExhausted(r); // 防御：传输错误无 Retry-After，恒不达此
       return r;
@@ -543,10 +535,9 @@ export async function forwardWithRetry(
       if (transport) return throwTransportExhausted(r);
       return r;
     }
-    // 退避：base×2^k ± 25% 抖动，cap 30s；上游 Retry-After 作下限（可超 cap）。
-    const raw = GATE1_BASE_DELAY_MS * 2 ** (attempt - 1);
-    const jittered = raw * (0.75 + 0.5 * Math.random());
-    const delayMs = Math.max(Math.min(jittered, GATE1_MAX_DELAY_MS), retryAfterMs ?? 0);
+    // 退避：base×2^k ± 25% 抖动，cap 30s；上游 Retry-After 作下限（可超 cap）——
+    // 公式收编 retry.js backoffDelayMs（缺省 base=1000/max=30000，与原内联常量同值同义）。
+    const delayMs = backoffDelayMs({ attempt, retryAfterMs });
     await sleepUnref(delayMs); // 退避期保持 slot（§5.13：不丢公平位、不与回声窗纠缠）；unref 不阻进程退出（P3）
   }
 }
@@ -564,14 +555,7 @@ function flattenHeaders(headers: http.IncomingHttpHeaders): Record<string, strin
   return out;
 }
 
-/** unref 退避（P3）：重试退避定时器不阻进程退出（watchdog 竞速落败的后台
- * forwardWithRetry 在退避窗挂起时，不再把测试/停机拖满一个退避周期）。 */
-function sleepUnref(ms: number): Promise<void> {
-  return new Promise((r) => {
-    const t = setTimeout(r, ms);
-    t.unref?.();
-  });
-}
+// sleepUnref（P3 unref 退避：重试退避定时器不阻进程退出）收编 util/timer.js。
 
 /**
  * 最大完整 UTF-8 前缀长度（P3 SseTap 跨 chunk 边界）：从尾部回扫 ≤3 字节找

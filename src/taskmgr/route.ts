@@ -25,7 +25,6 @@
  *
  * 零依赖纪律：仅 node: 内置类型 + taskmgr 内部模块；不 import 内核其他模块。
  */
-import { timingSafeEqual, createHash } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type {
   TaskAction,
@@ -97,18 +96,12 @@ function deny(res: ServerResponse): void {
 }
 
 /**
- * AG-12：恒时字符串比较（sha256 定长摘要 + timingSafeEqual）。此前 `===` 逐字节
- * 短路（注释自认非恒时），理论上可被计时侧信道逐位猜 token——回环+UUID 下实际
- * 可利用性低，零成本加固。timingSafeEqual 对长度不等输入会 throw：先各自哈希成
- * 32 字节摘要再比，不泄漏原长度、对任意输入形状安全。导出供壳层 status 读面闸
- * （AG-4）复用同一实现。
+ * AG-12：恒时字符串比较——实现收编 util/http.js eqConstantTime（sha256 定长摘要 +
+ * timingSafeEqual，不泄漏原长度、对任意输入形状安全）。此处保留再导出：壳层
+ * status 读面闸（AG-4）与本模块鉴权共用同一实现。
  */
-export function eqConstantTime(a: string, b: string): boolean {
-  return timingSafeEqual(
-    createHash('sha256').update(a).digest(),
-    createHash('sha256').update(b).digest(),
-  );
-}
+export { eqConstantTime } from '../util/http.js';
+import { eqConstantTime } from '../util/http.js';
 
 /** 鉴权：Bearer 头（大小写不敏感 scheme + 恒时比较 token）或 ？token=（EventSource 无头通道）。
  *  P3-28（折衷注记）：？token= 查询参数是 SSE 无头通道的行业标准形态

@@ -32,8 +32,8 @@
  * `import type`（编译期 only，契约见 gateway/usage-adapter.ts 头注）。
  */
 import type { CanonicalUsage } from '../gateway/usage-adapter.js';
-import { mkdirSync as fsMkdirSync, existsSync as fsExistsSync, readFileSync as fsReadFileSync, renameSync as fsRenameSync, writeFileSync as fsWriteFileSync } from 'node:fs';
 import { dirname } from 'node:path';
+import { FsIo, nodeFsIo, atomicWriteSync } from '../util/atomic-fs.js';
 
 // ---------- 类型 ----------
 
@@ -121,14 +121,8 @@ export interface BudgetSnapshot {
   persist: BudgetPersistCounters;
 }
 
-/** 持久化 io 注入面（缺省 node:fs 同步 API；temp+rename 由本模块编排）。 */
-export interface BudgetPersistIo {
-  existsSync(path: string): boolean;
-  readFileSync(path: string, encoding: 'utf8'): string;
-  writeFileSync(path: string, data: string): void;
-  renameSync(oldPath: string, newPath: string): void;
-  mkdirSync(path: string, opts: { recursive: true }): void;
-}
+/** 持久化 io 注入面（缺省 node:fs 同步 API；temp+rename 由 util/atomic-fs.js 编排）。 */
+export type BudgetPersistIo = FsIo;
 
 /** 构造参数（契约面；io 为可测性注入，缺省 node:fs——同 pool.ts 先例）。 */
 export interface BudgetManagerOptions {
@@ -190,13 +184,8 @@ export function msUntilLocalDayReset(nowMs: number): number {
   return next.getTime() - nowMs;
 }
 
-const defaultPersistIo: BudgetPersistIo = {
-  existsSync: (p) => fsExistsSync(p),
-  readFileSync: (p, enc) => fsReadFileSync(p, enc),
-  writeFileSync: (p, data) => fsWriteFileSync(p, data),
-  renameSync: (o, n) => fsRenameSync(o, n),
-  mkdirSync: (p, opts) => fsMkdirSync(p, opts),
-};
+// defaultPersistIo 五方法缺省绑定收编 util/atomic-fs.js nodeFsIo。
+const defaultPersistIo: BudgetPersistIo = nodeFsIo;
 
 /**
  * BudgetManager — 日/任务双限额预算管理器（§29.4-2 字面规格）。
@@ -410,9 +399,7 @@ export class BudgetManager {
         dayUsedTokens: this.dayUsed,
         tasks: Object.fromEntries(this.tasks),
       };
-      const tmp = path + '.tmp';
-      this.io.writeFileSync(tmp, JSON.stringify(ledger));
-      this.io.renameSync(tmp, path); // 原子换名：读者只见整旧或整新，无半截
+      atomicWriteSync(this.io, path, JSON.stringify(ledger)); // temp+rename 原子换：读者只见整旧或整新
       this.persistCounters.saves++;
     } catch {
       this.persistCounters.errors++; // 磁盘病不炸记账热路径

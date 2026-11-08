@@ -10,6 +10,7 @@ import { mkdir, rename, writeFile } from 'node:fs/promises'
 import { readFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 import type { MixFile, MixModelInfo, MixUpstream } from './types.js'
+import { errText } from '../util/err.js'
 
 const MIX_FILE = 'agentos-mix.json'
 export const MIX_PROVIDER_ID = 'agentos-mix'
@@ -98,7 +99,7 @@ export function loadMixState(path: string | undefined): {
     }
     return { upstreams: out, invalid }
   } catch (e) {
-    return { upstreams: out, invalid: [String((e as Error)?.message ?? e)] }
+    return { upstreams: out, invalid: [errText(e)] }
   }
 }
 

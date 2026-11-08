@@ -37,6 +37,7 @@ import type {
   IdentityMode,
   UsageEventPayload,
 } from './events.js';
+import { posInt } from '../util/num.js';
 
 /** 构造参数（默认值 = telemetry-notes §5.4 / §8.1 拍板值）。 */
 export interface CacheTelemetryOptions {
@@ -531,10 +532,7 @@ function emptyAlert(): CacheAlertState {
   return { active: false, since: null, count: 0, detail: null };
 }
 
-function posInt(value: number | undefined, fallback: number, min: number): number {
-  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
-  return Math.max(min, Math.floor(value));
-}
+// posInt 收编 util/num.js
 
 function fmt(v: number | null): string {
   return v === null ? 'null' : v.toFixed(4);

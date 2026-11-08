@@ -21,8 +21,8 @@
  * （单测零真实进程）。host 经 types.ts 的 ConsoleLedgerLike 结构面消费本类，
  * 两模块互不 import（壳层装配）。
  */
-import { existsSync as fsExistsSync, readFileSync as fsReadFileSync, writeFileSync as fsWriteFileSync, renameSync as fsRenameSync, mkdirSync as fsMkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
+import { FsIo, nodeFsIo, atomicWriteSync } from '../util/atomic-fs.js';
 
 // ---------- 类型 ----------
 
@@ -36,14 +36,8 @@ export interface ShellLedgerEntry {
   bootId: string;
 }
 
-/** 落盘 io 注入面（缺省 node:fs 同步 API；temp+rename 由本模块编排）。 */
-export interface ShellLedgerIo {
-  existsSync(path: string): boolean;
-  readFileSync(path: string, encoding: 'utf8'): string;
-  writeFileSync(path: string, data: string): void;
-  renameSync(oldPath: string, newPath: string): void;
-  mkdirSync(path: string, opts: { recursive: true }): void;
-}
+/** 落盘 io 注入面（缺省 node:fs 同步 API；temp+rename 由 util/atomic-fs.js 编排）。 */
+export type ShellLedgerIo = FsIo;
 
 /** 构造参数（path 缺省 = 纯内存模式，不落盘——host 单测注入 fake ledger 时用不到本类）。 */
 export interface ShellLedgerOptions {
@@ -108,13 +102,8 @@ function randomBootId(now: () => number, rand: () => number): string {
   return 'boot-' + now().toString(36) + '-' + Math.floor(rand() * 2 ** 48).toString(36);
 }
 
-const defaultLedgerIo: ShellLedgerIo = {
-  existsSync: (p) => fsExistsSync(p),
-  readFileSync: (p, enc) => fsReadFileSync(p, enc),
-  writeFileSync: (p, data) => fsWriteFileSync(p, data),
-  renameSync: (o, n) => fsRenameSync(o, n),
-  mkdirSync: (p, opts) => fsMkdirSync(p, opts),
-};
+// defaultLedgerIo 五方法缺省绑定收编 util/atomic-fs.js nodeFsIo。
+const defaultLedgerIo: ShellLedgerIo = nodeFsIo;
 
 /**
  * ShellLedger — 常驻壳 PID 台账（C8，§8.2 F9 字面规格）。
@@ -250,9 +239,7 @@ export class ShellLedger {
         this.dirEnsured = true;
       }
       const shape: PersistShape = { version: 1, shells: this.entries() };
-      const tmp = path + '.tmp';
-      this.io.writeFileSync(tmp, JSON.stringify(shape));
-      this.io.renameSync(tmp, path); // 原子换名：读者只见整旧或整新，无半截
+      atomicWriteSync(this.io, path, JSON.stringify(shape)); // temp+rename 原子换：读者只见整旧或整新
       this.counters.saves++;
     } catch {
       this.counters.errors++; // 磁盘病不炸 spawn 热路径

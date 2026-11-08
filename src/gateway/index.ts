@@ -16,6 +16,7 @@ import { readFile, mkdir } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { normalizeConfig, startGateway, PLUGIN_ID, VERSION } from './core.js'
+import { errText } from '../util/err.js'
 
 /** CLI 主流程（可测试入口；`node dist/gateway/index.js` 时自动执行）。 */
 export async function main(argv: string[] = process.argv.slice(2)): Promise<void> {
@@ -40,7 +41,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
     try {
       raw = JSON.parse(process.env.DS_KEY)
     } catch (e: unknown) {
-      process.stderr.write(`[agentos] DS_KEY env is not valid JSON config (${String((e as Error)?.message ?? e)}) — ignoring it entirely (NOT used as an API key: DS_KEY is also the default apiKeyEnv variable *name*, and a bare key value here would poison that lookup). Start with --config <json file> instead\n`)
+      process.stderr.write(`[agentos] DS_KEY env is not valid JSON config (${errText(e)}) — ignoring it entirely (NOT used as an API key: DS_KEY is also the default apiKeyEnv variable *name*, and a bare key value here would poison that lookup). Start with --config <json file> instead\n`)
       raw = {}
     }
   }
@@ -80,7 +81,7 @@ const isObj = (v: unknown): v is Record<string, unknown> =>
   const byLayout = basename(self) === 'index.js' && basename(dirname(self)) === 'gateway'
   if (self !== '' && (sameFile || byLayout)) {
     main().catch((e: unknown) => {
-      process.stderr.write(`[agentos] gateway failed to start: ${String((e as Error)?.message ?? e)}\n`)
+      process.stderr.write(`[agentos] gateway failed to start: ${errText(e)}\n`)
       process.exit(1)
     })
   }

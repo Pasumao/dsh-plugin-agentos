@@ -886,6 +886,7 @@ export class AimdController {
 }
 
 // ---------- 小工具 ----------
+// （posInt/clamp 不收编 util/num.js：本模块头注纪律「零运行时依赖（无 import）」，保持自含。）
 
 function posInt(value: number | undefined, fallback: number, min: number): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;

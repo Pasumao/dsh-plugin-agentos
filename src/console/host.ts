@@ -75,6 +75,7 @@ import type {
   OnJobComplete,
 } from './types.js';
 import { createUtf8Decoder, createLineSplitter, tailLines } from './text.js';
+import { positiveIntOr } from '../util/num.js';
 
 // ---------- 常量与提交协议 ----------
 
@@ -162,11 +163,8 @@ function isTerminal(status: JobStatus): boolean {
   return status === 'completed' || status === 'failed' || status === 'killed' || status === 'downgraded';
 }
 
-/** 正整数参数兜底：非法回退缺省（镜像 budget.ts limitOrNull 风格）。 */
-function positiveOr(v: number | undefined, fallback: number): number {
-  if (typeof v !== 'number' || !Number.isFinite(v) || v <= 0) return fallback;
-  return Math.floor(v);
-}
+// positiveOr（取整变体）收编 util/num.js positiveIntOr——与 capacity-probe 的
+// 不取整 positiveOr 同名不同义，收编时按语义各归各名。
 
 /**
  * job 的运行时内部态（record 为对外视图；其余为实现态，绝不外泄）。
@@ -334,12 +332,12 @@ export class ConsoleHost {
   constructor(opts: ConsoleHostOptions = {}) {
     this.jobsDirOfFn = typeof opts.jobsDirOf === 'function' ? opts.jobsDirOf : null;
     this.fallbackRoot = typeof opts.fallbackRoot === 'string' && opts.fallbackRoot !== '' ? opts.fallbackRoot : pathJoin(osTmpdir(), 'agentos-console');
-    this.maxJobs = positiveOr(opts.maxJobs, DEFAULT_MAX_JOBS);
-    this.maxQueue = positiveOr(opts.maxQueue, DEFAULT_MAX_QUEUE);
-    this.idleShellTtlMs = positiveOr(opts.idleShellTtlMs, DEFAULT_IDLE_SHELL_TTL_MS);
-    this.retentionH = positiveOr(opts.resultRetentionH, DEFAULT_RESULT_RETENTION_H);
-    this.archiveBlockMaxMs = positiveOr(opts.archiveBlockMaxMs, DEFAULT_ARCHIVE_BLOCK_MAX_MS);
-    this.graceMs = positiveOr(opts.graceMs, DEFAULT_GRACE_MS);
+    this.maxJobs = positiveIntOr(opts.maxJobs, DEFAULT_MAX_JOBS);
+    this.maxQueue = positiveIntOr(opts.maxQueue, DEFAULT_MAX_QUEUE);
+    this.idleShellTtlMs = positiveIntOr(opts.idleShellTtlMs, DEFAULT_IDLE_SHELL_TTL_MS);
+    this.retentionH = positiveIntOr(opts.resultRetentionH, DEFAULT_RESULT_RETENTION_H);
+    this.archiveBlockMaxMs = positiveIntOr(opts.archiveBlockMaxMs, DEFAULT_ARCHIVE_BLOCK_MAX_MS);
+    this.graceMs = positiveIntOr(opts.graceMs, DEFAULT_GRACE_MS);
     this.nowFn = typeof opts.now === 'function' ? opts.now : Date.now;
     this.randFn = typeof opts.random === 'function' ? opts.random : Math.random;
     this.spawnFn = typeof opts.spawn === 'function' ? opts.spawn : defaultSpawn;
@@ -408,7 +406,7 @@ export class ConsoleHost {
       record,
       timeoutMs: typeof spec.timeoutMs === 'number' && Number.isFinite(spec.timeoutMs) && spec.timeoutMs > 0 ? spec.timeoutMs : undefined,
       // AG-27：tailLines 钳到 MAX_TAIL_LINES（用户传 1e9 不再等于全量驻内存）。
-      tailLinesN: Math.min(positiveOr(spec.tailLines, DEFAULT_TAIL_LINES), MAX_TAIL_LINES),
+      tailLinesN: Math.min(positiveIntOr(spec.tailLines, DEFAULT_TAIL_LINES), MAX_TAIL_LINES),
       onComplete: mode === 'async-notify' && typeof onComplete === 'function' ? onComplete : null,
       done: Promise.resolve(),
       doneResolve: (): void => undefined,

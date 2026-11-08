@@ -23,6 +23,8 @@
 import http from 'node:http'
 import https from 'node:https'
 import { performance } from 'node:perf_hooks'
+import { clampInt, positiveOr, nonNegativeOr } from '../util/num.js'
+import { sleep } from '../util/timer.js'
 
 /** 探测结果（suggestedSem 供 §5.5 初始 sem；探测失败时调用方回退经验初值）。 */
 export interface ProbeResult {
@@ -222,24 +224,7 @@ function p50(samples: number[]): number {
   return sorted[Math.floor((sorted.length - 1) / 2)] ?? 0
 }
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((res) => setTimeout(res, ms))
-}
-
-function clampInt(v: number | undefined, min: number, max: number, fallback: number): number {
-  const n = typeof v === 'number' && Number.isFinite(v) ? Math.floor(v) : fallback
-  return Math.min(max, Math.max(min, n))
-}
-
-function positiveOr(v: number | undefined, fallback: number): number {
-  if (typeof v === 'number' && Number.isFinite(v) && v > 0) return v
-  return fallback
-}
-
-function nonNegativeOr(v: number | undefined, fallback: number): number {
-  if (typeof v === 'number' && Number.isFinite(v) && v >= 0) return v
-  return fallback
-}
+// sleep 收编 util/timer.js；clampInt/positiveOr/nonNegativeOr 收编 util/num.js
 
 function errMsg(e: unknown): string {
   if (e instanceof Error) return e.message

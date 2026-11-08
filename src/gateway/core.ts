@@ -51,10 +51,16 @@ import { HEALTH_PATH, PLUGIN_ID, SCHEDULED_PATH } from '../upstream/routes.js'
 import { resolveRetryPolicy, resolveRpmPolicy } from '../upstream/upstream-policy.js'
 import { resolvePoolPersistPaths } from '../upstream/pool-persist.js'
 import { DEFAULT_RETRYABLE_CODES } from '../kernel/retry.js'
+import { errText } from '../util/err.js'
+import { intOr } from '../util/num.js'
+import { sleep, sleepUnref } from '../util/timer.js'
+import { eqConstantTime } from '../util/http.js'
+import { PRIORITIES as SCHED_PRIORITIES } from '../kernel/scheduler.js'
 
 const HOST = '127.0.0.1' // 只绑回环（§12.3-7）
 const MAX_BODY_BYTES = 16 * 1024 * 1024
-const PRIORITIES: readonly string[] = ['high', 'normal', 'batch']
+/** 优先级档表单源在 kernel/scheduler.js；此处宽化为 string[] 以便 includes(string) 判定。 */
+const PRIORITIES: readonly string[] = SCHED_PRIORITIES
 const AUDIT_TIMER_MS = 250
 
 /** 契约错误码 → HTTP 状态（§5.12 错误语义映射，v1 精简表）。 */
@@ -91,11 +97,6 @@ function upstreamPathOf(upstream: UpstreamConfig, rest: string): string {
     return rw.to + rest.slice(rw.from.length)
   }
   return rest
-}
-
-function intOr(v: unknown, fallback: number, min = 1): number {
-  const n = typeof v === 'number' && Number.isFinite(v) ? Math.floor(v) : fallback
-  return n < min ? Math.max(fallback, min) : n
 }
 
 /**
@@ -475,18 +476,9 @@ async function probeExisting(port: number): Promise<{ kind: 'ours' | 'foreign'; 
   }
 }
 
-const delay = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
-
-/**
- * 不阻退出的 delay：兜底 race（准入超时 / watchdog）专用。普通 delay 的
- * setTimeout 会持有事件循环引用直到触发（默认 120s/600s）——每个已正常完成的
- * 调度请求都留一个悬挂计时器，高流量下堆积、standalone CLI 收尾被拖住最长
- * deadlineMs。unref 后进程活着照常触发、不拖退出，语义不变。
- */
-const delayUnref = (ms: number) => new Promise<void>((r) => {
-  const t = setTimeout(() => r(), ms)
-  t.unref?.()
-})
+// delay/delayUnref 收编进 util/timer.js（sleep / sleepUnref）：普通版持事件循环
+// 引用直到触发；unref 版供兜底 race（准入超时 / watchdog）落败方与退避窗，
+// 不拖进程退出（详见 util/timer.js 头注）。
 
 /**
  * §5.3 prefix 档身份源 + P2.5 池路由共用：请求体 messages 一次解析。
@@ -1002,12 +994,12 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
         if (!res.headersSent) {
           try {
             res.writeHead(500, { 'content-type': 'application/json' })
-            res.end(JSON.stringify({ error: { code: 'PRIMITIVE_BROKEN', detail: String((e as Error)?.message ?? e) } }))
+            res.end(JSON.stringify({ error: { code: 'PRIMITIVE_BROKEN', detail: errText(e) } }))
           } catch { /* 客户端已断 */ }
         } else {
           try { res.end() } catch { /* 同上 */ }
         }
-        audit.write({ event: 'HANDLER_ERROR', detail: String((e as Error)?.message ?? e) })
+        audit.write({ event: 'HANDLER_ERROR', detail: errText(e) })
       }
     })
   })
@@ -1025,7 +1017,7 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
     for (const u of Object.values(cfg.upstreams)) {
       if (u.drainMs !== undefined && u.drainMs > drainBudgetMs) drainBudgetMs = u.drainMs
     }
-    while (inFlight > 0 && Date.now() - t0 < drainBudgetMs) await delay(20)
+    while (inFlight > 0 && Date.now() - t0 < drainBudgetMs) await sleep(20)
     // AG-16：排水预算封顶——预算耗尽仍有活跃连接（SSE 长流可拖满 watchdogMs
     // 600s），server.close() 会继续等所有连接自然结束，§13.2「排水预算」实际
     // 不封顶停机时长。强制断开全部活动连接让 close 回调即刻兑现；预算内自然
@@ -1058,15 +1050,11 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
     const ra = req.socket.remoteAddress ?? ''
     const loopback = ra === '127.0.0.1' || ra === '::1' || ra === '::ffff:127.0.0.1'
     if (!loopback) return false // §12.3-7：admin 只回环
-    // AG-12：恒时比较（此前 `===` 逐字节短路，理论上可被计时侧信道逐位猜 token
-    // ——回环+UUID 下实际可利用性低，属零成本加固）。timingSafeEqual 要求两缓冲
-    // 等长否则 throw：先各自 sha256 成定长摘要再比，不泄漏原长度、对任意输入形状
-    // 安全（比「先比长度再逐字节」少一个长度侧信道口子，代价每侧一次哈希）。
+    // AG-12 恒时比较：实现收编 util/http.js eqConstantTime（sha256 定长摘要 +
+    // timingSafeEqual，不泄漏长度、对任意输入形状安全；与 taskmgr 路由同一实现）。
     const header = req.headers.authorization
     if (typeof header !== 'string') return false
-    const a = createHash('sha256').update(header).digest()
-    const b = createHash('sha256').update(`Bearer ${adminToken}`).digest()
-    return timingSafeEqual(a, b)
+    return eqConstantTime(header, `Bearer ${adminToken}`)
   }
 
   function writeJson(res: ServerResponse, status: number, body: unknown): void {
@@ -1148,7 +1136,7 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
         // 拒绝文案 = 注册表实时清单（内置四键 + 壳层 registerAdminApplier 扩展键），
         // 免得每加一个热切键这里再漂移一次（v0.9.0 文案漏 queueFullRatio 的教训）。
         if (fn === undefined) { rejected[k] = `not in whitelist or no applier registered（白名单：${[...adminConfigAppliers.keys()].sort().join('/') || '（空）'}）`; continue }
-        try { fn(v); applied.push(k) } catch (e) { rejected[k] = String((e as Error)?.message ?? e) }
+        try { fn(v); applied.push(k) } catch (e) { rejected[k] = errText(e) }
       }
       audit.write({ event: 'ADMIN_CONFIG', applied, rejected })
       writeJson(res, Object.keys(rejected).length > 0 ? 207 : 200, { applied, rejected })
@@ -1444,7 +1432,7 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
         dedupMerged++
         const shared = await Promise.race([
           verdict.result.then((v) => ({ kind: 'shared' as const, v })),
-          delayUnref(cfg.gateway.admissionTimeoutMs).then(() => ({ kind: 'slow-leader' as const })),
+          sleepUnref(cfg.gateway.admissionTimeoutMs).then(() => ({ kind: 'slow-leader' as const })),
         ]).catch(() => ({ kind: 'slow-leader' as const }))
         if (shared.kind === 'shared' && isObj(shared.v) && typeof (shared.v as { status?: unknown }).status === 'number') {
           const sv = shared.v as { status: number; headers: Record<string, string>; body: Buffer }
@@ -1627,7 +1615,7 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
           try {
             const winner = await Promise.race([
               fwdP.then((v) => ({ kind: 'result' as const, v })),
-              delayUnref(args.deadlineMs).then(() => ({ kind: 'watchdog' as const })),
+              sleepUnref(args.deadlineMs).then(() => ({ kind: 'watchdog' as const })),
             ])
             if (winner.kind === 'watchdog') {
               void fwdP.catch(() => { /* 后台转发结果丢弃 */ })
@@ -1838,7 +1826,7 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
           // fail-open（§12.4 模式一）：调度子系统异常 → 直通转发，宁超发不卡死。
           // borrow 已随上方 drop 归还（本分支先 drop 再转发，§5.8.2 离场即还）——
           // fail-open 绕过调度准入，不占用借用语义。
-          audit.write({ event: 'FAIL_OPEN', upstream: effectiveAlias, error: String((e as Error)?.message ?? e) })
+          audit.write({ event: 'FAIL_OPEN', upstream: effectiveAlias, error: errText(e) })
           await forwardFailOpen(res, effectiveUpstream, apiKeyOf(effectiveUpstream) ?? '', method, rest, body)
           return
         }
@@ -1878,7 +1866,7 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
       res.end(r.body)
     } catch (e) {
       if (res.headersSent || res.writableEnded) return
-      writeFrame(res, { status: 502, code: 'UPSTREAM_FAILED', detail: `fail-open forward failed: ${String((e as Error)?.message ?? e)}` })
+      writeFrame(res, { status: 502, code: 'UPSTREAM_FAILED', detail: `fail-open forward failed: ${errText(e)}` })
     }
   }
 
@@ -1887,7 +1875,7 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
     const onError = async (err: NodeJS.ErrnoException): Promise<void> => {
       if (err.code !== 'EADDRINUSE') { reject(err); return }
       for (let i = 0; i < 5; i++) {
-        await delay(100)
+        await sleep(100)
         const again = await probeExisting(cfg.port)
         if (again?.kind === 'ours') {
           server.close()
@@ -1959,7 +1947,7 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
           suggestedSem: result.suggestedSem,
           error: result.error ?? null,
         })
-        if (cfg.capacityProbe.intervalMs > 0) await delay(cfg.capacityProbe.intervalMs)
+        if (cfg.capacityProbe.intervalMs > 0) await sleep(cfg.capacityProbe.intervalMs)
       }
     })().catch(() => { /* 探测绝不反噬启动 */ })
   }
@@ -2004,7 +1992,7 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
       for (const [k, v] of Object.entries(entries)) {
         const fn = adminConfigAppliers.get(k)
         if (fn === undefined) { rejected[k] = `not in whitelist（白名单：${[...adminConfigAppliers.keys()].sort().join('/')}）`; continue }
-        try { fn(v); applied.push(k) } catch (e) { rejected[k] = String((e as Error)?.message ?? e) }
+        try { fn(v); applied.push(k) } catch (e) { rejected[k] = errText(e) }
       }
       audit.write({ event: 'ADMIN_CONFIG', applied, rejected, via: 'shell-bridge' })
       return { applied, rejected }
