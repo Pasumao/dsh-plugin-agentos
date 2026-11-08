@@ -1326,3 +1326,52 @@ test('semCap 恢复唤醒不误触发：持平/降低拍不动作、无重复派
     assert.equal(s.statsSnapshot().upstreams.u1.stats.admitted, 2, '降低拍无动作');
   } finally { s.dispose(); }
 });
+
+// ---------- P3-17 watchdog 副本迭代（同子队列 ≥2 件同拍到期齐结） ----------
+
+test('P3-17 watchdog 同子队列双件同拍越 T1：一次 onTick 双件齐结（副本迭代，不再延后一拍）', async () => {
+  const ck = makeClock();
+  // queueHardCapMs=12_000（T1 硬顶 > deadline 10_000）：一跳越过 T1 后 hardDeadline
+  // 分支先于豁免分支短路——双件都该 ADMISSION_TIMEOUT，豁免语义不参与本判定。
+  const s = makeSched(ck, { concurrency: 1, queueHardCapMs: 12_000 });
+  try {
+    // admissionTimeout 计数走 admission 事件（statsSnapshot().stats 不透出该键）。
+    let admissionTimeouts = 0;
+    s.events.on('admission', (e) => { if (e.code === 'ADMISSION_TIMEOUT') admissionTimeouts++; });
+    await warmServiceMs(s, ck, 0); // E=0：deadline 统一为到达+10_000（排除估计噪声）
+    const blocker = tracked(s.acquire('u1', { identity: 'hdr:a', priority: 'normal', enqueueTs: ck.now() }));
+    await blocker; // 占住唯一 slot（busy=1 满载），两件同身份排队
+    const pB1 = tracked(s.acquire('u1', { identity: 'hdr:b', priority: 'normal', enqueueTs: ck.now() }));
+    const pB2 = tracked(s.acquire('u1', { identity: 'hdr:b', priority: 'normal', enqueueTs: ck.now() }));
+    await flush();
+    ck.advance(12_001); // 一跳越过 T1（arrivedAt+12_000）——中间不插 onTick
+    s.onTick(); // 恰一次拍
+    await flush();
+    // 修复前：第一件 timeout → removeItem splice 数组 → for...of 第二件索引前移被
+    // 跳过 → 本拍不结、延后一拍 250ms（下拍自愈）；副本迭代后同拍齐结。
+    await assert.rejects(pB1, (e) => e.code === 'ADMISSION_TIMEOUT' && e.context.waitedMs === 12_001, '第一件本拍结算');
+    await assert.rejects(pB2, (e) => e.code === 'ADMISSION_TIMEOUT' && e.context.waitedMs === 12_001, '第二件同拍结算（修复前延后 250ms）');
+    assert.equal(admissionTimeouts, 2, '双件各计一次 ADMISSION_TIMEOUT（事件面）');
+  } finally { s.dispose(); }
+});
+
+test('P3-17 快照副本幂等：已移除件不在活队列时 timeout 双守卫不重复结算', async () => {
+  const ck = makeClock();
+  const s = makeSched(ck, { concurrency: 1, queueHardCapMs: 12_000 });
+  try {
+    let admissionTimeouts = 0;
+    s.events.on('admission', (e) => { if (e.code === 'ADMISSION_TIMEOUT') admissionTimeouts++; });
+    await warmServiceMs(s, ck, 0);
+    const blocker = tracked(s.acquire('u1', { identity: 'hdr:a', priority: 'normal', enqueueTs: ck.now() }));
+    await blocker;
+    const pB1 = tracked(s.acquire('u1', { identity: 'hdr:b', priority: 'normal', enqueueTs: ck.now() }));
+    const pB2 = tracked(s.acquire('u1', { identity: 'hdr:b', priority: 'normal', enqueueTs: ck.now() }));
+    await flush();
+    ck.advance(12_001);
+    s.onTick(); // 双件齐结（上一用例口径）
+    await flush();
+    s.onTick(); // 重复拍：子队列已空，副本快照无可结算件，计数不再增长
+    await flush();
+    assert.equal(admissionTimeouts, 2, '重复拍幂等（无重复结算）');
+  } finally { s.dispose(); }
+});

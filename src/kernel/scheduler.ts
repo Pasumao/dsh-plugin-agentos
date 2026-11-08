@@ -1229,7 +1229,12 @@ export class LlmScheduler {
         const qMap = unit.queues[prio];
         if (!qMap) continue;
         for (const items of [...qMap.values()]) {
-          for (const item of items) {
+          // P3-17（副本迭代）：timeout → removeItem 会 splice 本数组，正序直
+          // iterate 时同一身份子队列 ≥2 件同拍到期只有第一件被结算（第二件索引
+          // 前移被 for...of 跳过，延后一拍 250ms——下拍自愈但账面 waitedMs 虚高）。
+          // 快照副本后逐件结算；已移除件由 timeout 的 result/removeItem 双守卫
+          // 幂等吸收（与 aging 段的副本写法同风格）。
+          for (const item of [...items]) {
             if (item.notBefore !== undefined && item.notBefore <= now) gateExpired = true;
             const hardDeadline = item.arrivedAt + this.opts.queueHardCapMs;
             if (now > hardDeadline) { this.timeout(unit, item, 'ADMISSION_TIMEOUT'); continue; }
