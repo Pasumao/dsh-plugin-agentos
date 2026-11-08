@@ -33,10 +33,10 @@
 
 import http from 'node:http';
 import https from 'node:https';
-import type { ForwardOnceArgs, ForwardResult } from './types.js';
-import { GatewayError } from './errors.js';
-import { matchUsage, mergeUsage } from './gateway/usage-adapter.js';
-import type { CanonicalUsage, UsageVendor } from './gateway/usage-adapter.js';
+import type { ForwardOnceArgs, ForwardResult } from '../types.js';
+import { GatewayError } from '../errors.js';
+import { matchUsage, mergeUsage } from '../gateway/usage-adapter.js';
+import type { CanonicalUsage, UsageVendor } from '../gateway/usage-adapter.js';
 
 const HOP_BY_HOP = new Set([
   'connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization',
@@ -190,7 +190,7 @@ export interface ForwardResultDetail extends ForwardResult {
   oversize?: boolean;
   /** 高-1 专项批：网关错误码（KILLED_OVERSIZE / piped 中途断流 PRIMITIVE_BROKEN）；
    *  缓冲路径由协调器按契约出错误帧，piped 路径帧已附流内、协调器仅审计。 */
-  errorCode?: import('./types.js').ErrorCode | null;
+  errorCode?: import('../types.js').ErrorCode | null;
   /**
    * v0.20.1 BUG-2：传输层失败标记（本次尝试自始至终没有拿到完整上游响应——
    * 连接阶段失败 / 响应未提交前断流）。forwardWithRetry 据此在重试穷尽时抛

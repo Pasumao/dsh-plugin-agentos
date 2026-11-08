@@ -36,21 +36,21 @@ import type {
   ReleaseMeta,
   StartedGateway,
   UpstreamConfig,
-} from './types.js'
+} from '../types.js'
 
 // AG-32：VERSION 单一事实源 = package.json——scripts/gen-version.mjs 在 build 前
 // 生成 src/version.gen.ts（gitignore，勿手改），此后发版改 package.json 即可，
 // status/面板/CLI 横幅消费的常量不再可能漂移（此前停在 0.20.2 与 0.20.4 脱节）。
-import { VERSION } from './version.gen.js'
+import { VERSION } from '../version.gen.js'
 export { VERSION }
 // 常量单一事实来源 = routes.ts（避免各模块自持副本漂移——0.2.1 前 routes.ts
 // 的 PLUGIN_ID 曾停留旧插件名 'dsh-plugin-agentos'）。再导出维持 gateway 模块
 // 对外面（shell index.ts / CLI / selfcheck·smoke 从 gateway.js 取）。
-export { HEALTH_PATH, PLUGIN_ID } from './routes.js'
-import { HEALTH_PATH, PLUGIN_ID, SCHEDULED_PATH } from './routes.js'
-import { resolveRetryPolicy, resolveRpmPolicy } from './upstream-policy.js'
-import { resolvePoolPersistPaths } from './pool-persist.js'
-import { DEFAULT_RETRYABLE_CODES } from './retry.js'
+export { HEALTH_PATH, PLUGIN_ID } from '../upstream/routes.js'
+import { HEALTH_PATH, PLUGIN_ID, SCHEDULED_PATH } from '../upstream/routes.js'
+import { resolveRetryPolicy, resolveRpmPolicy } from '../upstream/upstream-policy.js'
+import { resolvePoolPersistPaths } from '../upstream/pool-persist.js'
+import { DEFAULT_RETRYABLE_CODES } from '../kernel/retry.js'
 
 const HOST = '127.0.0.1' // 只绑回环（§12.3-7）
 const MAX_BODY_BYTES = 16 * 1024 * 1024
@@ -154,7 +154,7 @@ export function normalizeConfig(partial: unknown): GatewayConfig {
       // 越界配置照样拒启，不满足「绝不静默钳制」的相反面。
       const ovRaw = isObj(u['retry']) ? u['retry'] : undefined
       if (ovRaw !== undefined) {
-        const ov: import('./types.js').UpstreamRetryOverride = {}
+        const ov: import('../types.js').UpstreamRetryOverride = {}
         const mr = ovRaw['maxRetries']
         if (typeof mr === 'number' && Number.isInteger(mr) && mr >= 0) ov.maxRetries = mr
         if (Array.isArray(ovRaw['retryableCodes'])) {
@@ -716,17 +716,17 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
   }
 
   // ---- 惰性加载并行模块（scheduler/proxy/stats/pool；契约见 types.ts）----
-  const schedulerMod = await import('./scheduler.js')
-  const proxyMod = await import('./proxy.js')
-  const statsMod = await import('./stats.js')
-  const poolMod = await import('./pool.js')
-  const keysMod = await import('./keys.js')
-  const ledgerMod = await import('./gateway/identity-ledger.js')
-  const cacheMod = await import('./gateway/cache-telemetry.js')
-  const shadowMod = await import('./gateway/shadow-telemetry.js')
-  const shadowReportMod = await import('./gateway/shadow-report.js')
-  const dedupMod = await import('./gateway/dedup.js')
-  const probeMod = await import('./gateway/capacity-probe.js')
+  const schedulerMod = await import('../kernel/scheduler.js')
+  const proxyMod = await import('../kernel/proxy.js')
+  const statsMod = await import('../governance/stats.js')
+  const poolMod = await import('../upstream/pool.js')
+  const keysMod = await import('../upstream/keys.js')
+  const ledgerMod = await import('./identity-ledger.js')
+  const cacheMod = await import('./cache-telemetry.js')
+  const shadowMod = await import('./shadow-telemetry.js')
+  const shadowReportMod = await import('./shadow-report.js')
+  const dedupMod = await import('./dedup.js')
+  const probeMod = await import('./capacity-probe.js')
 
   // §14 per-upstream RPM 覆盖：仅在 upstream 显式给出 rpm/rpmBurst 时逐池解析
   //（未列出的 upstream 回退全局 rpm/rpmBurst，§14）
@@ -804,7 +804,7 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
   //   KILLED_OVERSIZE，§6.4 原语异常终止——reconcile 头注钦点的 break 上游来源）
   //   / GATE1_EXHAUSTED（传输层耗尽，连接未成）；upstream-5xx 与 429 透传有终态
   //   响应交付，不 break（留 open→stale 候选，由 usage join 判定是否真计费）。
-  const reconcileMod = await import('./reconcile.js')
+  const reconcileMod = await import('../governance/reconcile.js')
   const ledgerBreak = new reconcileMod.DeliveryLedger({
     ...(cfg.logDir !== undefined ? { path: join(cfg.logDir, 'delivery.ndjson') } : {}),
     persistKinds: ['break'] as const,
@@ -881,7 +881,7 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
     : null
   let dedupMerged = 0
   /** §29.4-13 容量探测结果（/scheduler/stats 顶层 probes 视图）。 */
-  const probeResults = new Map<string, import('./gateway/capacity-probe.js').ProbeResult>()
+  const probeResults = new Map<string, import('./capacity-probe.js').ProbeResult>()
 
   // ---- §29.4-15 多 key 故障轮转（KeyPool）+ 有效并发 ≤ 可用 key 数（sem 上限，仅多 key）----
   // key 值经 keyEntriesOf 在网关启动时一次性解析（env 变化需重启；§14.2 语义）。
@@ -895,7 +895,7 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
   // AIMD 管），与 keys.ts 细则 3「单 key 时网关行为与无池现状完全一致」的本意对齐；
   // 多 key 档封顶语义原样保留（failover 粗保护；「每 key≈1 并发」假设偏紧 + per-key 429
   // 冷却会临时缩 cap，已登记 DESIGN §29.5-㉔ 待 P3 重审）。
-  const keyPools = new Map<string, import('./keys.js').KeyPool>()
+  const keyPools = new Map<string, import('../upstream/keys.js').KeyPool>()
   for (const [alias, u] of Object.entries(cfg.upstreams)) {
     const keys = keyEntriesOf(u)
     if (keys.length === 0) continue
@@ -916,8 +916,8 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
     if (keys.length > 1 && cfg.gateway.mode === 'enforce') scheduler.setSemCap(alias, () => kp.activeCount())
   }
   /** /scheduler/stats 的 keys 视图（§29.4-15）：仅多 key upstream 暴露（不含 value）。 */
-  const keysView = (): Record<string, import('./keys.js').KeySnapshot[]> => {
-    const out: Record<string, import('./keys.js').KeySnapshot[]> = {}
+  const keysView = (): Record<string, import('../upstream/keys.js').KeySnapshot[]> => {
+    const out: Record<string, import('../upstream/keys.js').KeySnapshot[]> = {}
     for (const [alias, kp] of keyPools) {
       const snap = kp.snapshot()
       if (snap.length > 1) out[alias] = snap
@@ -940,7 +940,7 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
   )) {
     if (e.path !== null) perPool[e.poolId] = e.path
   }
-  const poolPersist: import('./pool.js').PoolPersistOptions | undefined =
+  const poolPersist: import('../upstream/pool.js').PoolPersistOptions | undefined =
     Object.keys(perPool).length > 0 ? { perPool } : undefined
   const poolMgr = new poolMod.PoolManager({
     pools: poolEntries.map(([id, p]) => ({
@@ -1635,7 +1635,7 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
               return
             }
             r = winner.v
-            if ((r as import('./proxy.js').ForwardResultDetail).killed === true) {
+            if ((r as import('../kernel/proxy.js').ForwardResultDetail).killed === true) {
               // killTimer 微早于 race 定时器：result 形态到手但请求已被 destroy
               //（502/空体的 killed 载荷对客户端无意义）——按 WATCHDOG 同款收场，
               // 不走 5xx 透传/escalate（§6.3 kill 归因；请求已超 T2，重发无意义）。
@@ -1756,7 +1756,7 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
         }
 
         // ---- §5.5 通道二采样 + 正常回写（终态反馈按状态分类，§5.7）----
-        const fwdDetail = r as import('./proxy.js').ForwardResultDetail
+        const fwdDetail = r as import('../kernel/proxy.js').ForwardResultDetail
         scheduler.reportLatency(effectiveAlias, fwdDetail.isSse === true
           ? { ttftMs: fwdDetail.tap?.ttfbMs ?? null, streaming: true }
           : { ttftMs: typeof fwdDetail.serviceMs === 'number' ? fwdDetail.serviceMs : null, streaming: false })

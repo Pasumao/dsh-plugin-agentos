@@ -13,8 +13,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import http from 'node:http'
-import { forwardOnce } from '../../dist/proxy.js'
-import { normalizeConfig } from '../../dist/gateway.js'
+import { forwardOnce } from '../../dist/kernel/proxy.js'
+import { normalizeConfig } from '../../dist/gateway/core.js'
 
 /** 起一个一次性 http server，返回 { port, close }。handler 收 (req,res)。 */
 async function startServer(handler) {

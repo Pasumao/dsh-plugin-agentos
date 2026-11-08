@@ -21,7 +21,7 @@ import assert from 'node:assert/strict'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { normalizeConfig, startGateway } from '../../dist/gateway.js'
+import { normalizeConfig, startGateway } from '../../dist/gateway/core.js'
 
 function mkCfg(port, logDir, extra = {}) {
   return normalizeConfig({

@@ -16,7 +16,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, readFile, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { AuditLog } from '../../dist/stats.js';
+import { AuditLog } from '../../dist/governance/stats.js';
 
 /** 每用例独立 tmpdir。 */
 async function tmpRoot(tag) {

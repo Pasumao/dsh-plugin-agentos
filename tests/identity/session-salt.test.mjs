@@ -17,7 +17,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createHash } from 'node:crypto'
-import { normalizeConfig, startGateway } from '../../dist/gateway.js'
+import { normalizeConfig, startGateway } from '../../dist/gateway/core.js'
 import { waitForAuditRows } from '../helpers/audit-wait.mjs'
 
 process.env.DS_KEY ??= 'test-key'

@@ -26,7 +26,7 @@ import { mkdtemp, mkdir, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { GatewayEvents } from '../../dist/gateway/events.js';
-import { AuditLog } from '../../dist/stats.js';
+import { AuditLog } from '../../dist/governance/stats.js';
 
 /** 每用例独立 tmpdir（真实 appendFile 落盘）。 */
 async function tmpRoot(tag) {

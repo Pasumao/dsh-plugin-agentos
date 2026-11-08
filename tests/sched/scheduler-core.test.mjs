@@ -52,7 +52,7 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { LlmScheduler, Unit, waiveExtensionMs } from '../../dist/scheduler.js';
+import { LlmScheduler, Unit, waiveExtensionMs } from '../../dist/kernel/scheduler.js';
 
 // ---------- harness ----------
 

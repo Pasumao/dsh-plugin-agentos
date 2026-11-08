@@ -9,7 +9,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { normalizeConfig, startGateway } from '../../dist/gateway.js';
+import { normalizeConfig, startGateway } from '../../dist/gateway/core.js';
 
 // §14.2 key 纪律：env 缺失时 upstream 拒绝启用（503）——测试自备 key。
 process.env.DS_KEY ??= 'test-key'

@@ -27,7 +27,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, existsSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { DeliveryLedger, LEDGER_UNKNOWN_UPSTREAM } from '../../dist/reconcile.js';
+import { DeliveryLedger, LEDGER_UNKNOWN_UPSTREAM } from '../../dist/governance/reconcile.js';
 
 /** 注入时钟 harness。 */
 function harness(start = 9_000) {

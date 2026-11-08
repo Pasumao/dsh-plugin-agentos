@@ -21,7 +21,7 @@ import { join } from 'node:path';
 import {
   MODULE_NAMES, MODULE_LABELS, defaultModuleStates, isModuleName,
   parseModuleStates, loadModuleStates, saveModuleStates,
-} from '../../dist/modules.js';
+} from '../../dist/governance/modules.js';
 
 const tmp = mkdtempSync(join(tmpdir(), 'agentos-modules-test-'));
 const statePath = join(tmp, 'agentos-modules.json');

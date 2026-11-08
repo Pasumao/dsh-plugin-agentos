@@ -42,7 +42,7 @@ import {
   AIMD_ATTRIBUTION_CAP,
   RETRY_AFTER_CONCURRENCY_CEILING_MS,
   DEFAULT_LATENCY_TARGET_MS,
-} from '../../dist/aimd.js';
+} from '../../dist/kernel/aimd.js';
 
 /** 注入时钟 harness：t 手动推进；onApply/onEvent 录制到数组供断言。 */
 function harness(opts = {}) {

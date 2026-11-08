@@ -11,10 +11,10 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { AuditLog, SelfHealth } from '../../dist/stats.js';
+import { AuditLog, SelfHealth } from '../../dist/governance/stats.js';
 import { IdentityLedger } from '../../dist/gateway/identity-ledger.js';
 import { GatewayEvents } from '../../dist/gateway/events.js';
-import { SseTap } from '../../dist/proxy.js';
+import { SseTap } from '../../dist/kernel/proxy.js';
 
 // ---------- P3-4 AuditLog dropped 按行 ----------
 

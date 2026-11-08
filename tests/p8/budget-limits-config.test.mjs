@@ -36,7 +36,7 @@ import { createServer } from 'node:http'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { BudgetManager, localDayKey } from '../../dist/budget.js'
+import { BudgetManager, localDayKey } from '../../dist/governance/budget.js'
 import { apply, budgetAdminIo, createShadowBudgetCheck, parseBudgetLimits } from '../../dist/index.js'
 
 const delay = (ms) => new Promise((r) => setTimeout(r, ms))

@@ -19,9 +19,9 @@ import { join } from 'node:path'
 
 let gateway
 try {
-  gateway = await import('../dist/gateway.js')
+  gateway = await import('../dist/gateway/core.js')
 } catch {
-  console.error('smoke: 无法加载 ../dist/gateway.js — 请先 `npm run build`')
+  console.error('smoke: 无法加载 ../dist/gateway/core.js — 请先 `npm run build`')
   process.exit(1)
 }
 const { normalizeConfig, startGateway } = gateway

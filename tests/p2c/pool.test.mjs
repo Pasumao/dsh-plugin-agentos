@@ -15,13 +15,13 @@
  *   8. stats 视图定版形状（cacheMigrate 恒为数字）
  *   9. 类型路由（x-agentos-pool 合法才认、非法忽略走 alias、头优先）
  *
- * 运行：npm run build 后 `node --test tests/p2c/`（import 自 ../../dist/pool.js）。
+ * 运行：npm run build 后 `node --test tests/p2c/`（import 自 ../../dist/upstream/pool.js）。
  * 零依赖：node:test + node:assert/strict + node:crypto。
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { PoolManager } from '../../dist/pool.js';
+import { PoolManager } from '../../dist/upstream/pool.js';
 
 // ---------- 测试工具 ----------
 

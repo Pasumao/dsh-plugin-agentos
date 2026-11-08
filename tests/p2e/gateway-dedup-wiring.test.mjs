@@ -20,7 +20,7 @@ import { join } from 'node:path';
 import { readFile } from 'node:fs/promises';
 import { waitForAuditRows } from '../helpers/audit-wait.mjs';
 
-const { normalizeConfig, startGateway } = await import('../../dist/gateway.js');
+const { normalizeConfig, startGateway } = await import('../../dist/gateway/core.js');
 
 process.env['DS_KEY'] = 'test-key';
 

@@ -24,7 +24,7 @@ import { createServer } from 'node:http'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { normalizeConfig, startGateway } from '../../dist/gateway.js'
+import { normalizeConfig, startGateway } from '../../dist/gateway/core.js'
 
 process.env.DS_KEY ??= 'test-key'
 

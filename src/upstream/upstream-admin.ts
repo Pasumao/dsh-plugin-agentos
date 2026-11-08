@@ -19,7 +19,7 @@
 import { mkdir, rename, writeFile } from 'node:fs/promises'
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import type { GatewayConfig, UpstreamConfig } from './types.js'
+import type { GatewayConfig, UpstreamConfig } from '../types.js'
 import { isSafeUpstreamAlias } from './routes.js'
 
 /** 覆盖文件名（logDir 下；与 agentos-modules.json 同目录同先例）。 */

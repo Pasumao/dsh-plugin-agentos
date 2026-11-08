@@ -24,8 +24,8 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { resolveRetryPolicy, resolveRpmPolicy } from '../../dist/upstream-policy.js';
-import { DEFAULT_RETRYABLE_CODES, gate1DecideEx } from '../../dist/retry.js';
+import { resolveRetryPolicy, resolveRpmPolicy } from '../../dist/upstream/upstream-policy.js';
+import { DEFAULT_RETRYABLE_CODES, gate1DecideEx } from '../../dist/kernel/retry.js';
 
 /** 全局策略基准（§14 retry 全表：maxRetries=2、maxTotalAttempts=6、默认码集）。 */
 const GLOBAL = {

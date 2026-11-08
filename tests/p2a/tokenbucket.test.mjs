@@ -7,7 +7,7 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { TokenBucket } from '../../dist/tokenbucket.js';
+import { TokenBucket } from '../../dist/kernel/tokenbucket.js';
 
 function makeClock(start = 1_000_000) {
   let t = start;

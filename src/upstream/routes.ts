@@ -18,8 +18,8 @@
  *
  * 零依赖（仅引用同仓 errors.ts）。
  */
-import { UnknownRouteError } from './errors.js';
-import type { ParsedPath, UpstreamConfig } from './types.js';
+import { UnknownRouteError } from '../errors.js';
+import type { ParsedPath, UpstreamConfig } from '../types.js';
 
 /** 调度端点（相对 upstream 根路径）。 */
 export const SCHEDULED_PATH = '/v1/chat/completions';

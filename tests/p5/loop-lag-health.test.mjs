@@ -22,7 +22,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { normalizeConfig, startGateway } from '../../dist/gateway.js';
+import { normalizeConfig, startGateway } from '../../dist/gateway/core.js';
 import { LOOP_LAG_P95_MAX_MS, createLoopLagCheck } from '../../dist/index.js';
 
 /** health 假应答便捷构造。 */

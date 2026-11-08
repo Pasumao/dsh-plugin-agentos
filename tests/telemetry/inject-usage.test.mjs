@@ -22,7 +22,7 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { injectUsage } from '../../dist/proxy.js';
+import { injectUsage } from '../../dist/kernel/proxy.js';
 
 /** 标准命中形态（stream=true 的流式请求体）。 */
 function streamBody(over) {

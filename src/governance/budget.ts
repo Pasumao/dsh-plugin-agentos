@@ -31,7 +31,7 @@
  * 零运行时依赖：仅 node:fs / node:path（node: 内置）；CanonicalUsage 为
  * `import type`（编译期 only，契约见 gateway/usage-adapter.ts 头注）。
  */
-import type { CanonicalUsage } from './gateway/usage-adapter.js';
+import type { CanonicalUsage } from '../gateway/usage-adapter.js';
 import { mkdirSync as fsMkdirSync, existsSync as fsExistsSync, readFileSync as fsReadFileSync, renameSync as fsRenameSync, writeFileSync as fsWriteFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 

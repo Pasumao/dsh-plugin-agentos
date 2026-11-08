@@ -30,7 +30,7 @@
  *
  * 零依赖。
  */
-import type { Gate1Decision } from './types.js';
+import type { Gate1Decision } from '../types.js';
 
 /** Gate1 默认可重试码集（429 不在其中——它走吸收通道，见 §5.13）。 */
 export const DEFAULT_RETRYABLE_CODES: readonly number[] = Object.freeze([500, 502, 503, 504]);

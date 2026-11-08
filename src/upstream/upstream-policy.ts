@@ -19,7 +19,7 @@
  * 复用纪律：默认码集只从 `./retry.js` 只读 import `DEFAULT_RETRYABLE_CODES`
  * （§5.13 默认 500/502/503/504），不复制常量、不改 retry.ts。零依赖。
  */
-import { DEFAULT_RETRYABLE_CODES } from './retry.js';
+import { DEFAULT_RETRYABLE_CODES } from '../kernel/retry.js';
 
 // ---------- retry 覆盖（§14.1 upstreams[].retry / §5.13） ----------
 

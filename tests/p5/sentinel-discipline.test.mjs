@@ -22,8 +22,8 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { Sentinel } from '../../dist/sentinel.js';
-import { buildDisciplineSection } from '../../dist/discipline.js';
+import { Sentinel } from '../../dist/governance/sentinel.js';
+import { buildDisciplineSection } from '../../dist/governance/discipline.js';
 
 /** 五项 checks stub：okMap 控制各项结果，可按项注入抛错。 */
 function stubChecks(okMap = {}) {

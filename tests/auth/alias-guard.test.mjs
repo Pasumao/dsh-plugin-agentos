@@ -24,8 +24,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { EventEmitter } from 'node:events'
 import { apply } from '../../dist/index.js'
-import { normalizeConfig, startGateway, HEALTH_PATH } from '../../dist/gateway.js'
-import { loadUpstreamOverride, mergeUpstreamOverride, overridePath } from '../../dist/upstream-admin.js'
+import { normalizeConfig, startGateway, HEALTH_PATH } from '../../dist/gateway/core.js'
+import { loadUpstreamOverride, mergeUpstreamOverride, overridePath } from '../../dist/upstream/upstream-admin.js'
 
 const delay = (ms) => new Promise((r) => setTimeout(r, ms))
 

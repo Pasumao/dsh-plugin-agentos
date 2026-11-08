@@ -17,7 +17,7 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { Sentinel, checkInstanceCount } from '../../dist/sentinel.js';
+import { Sentinel, checkInstanceCount } from '../../dist/governance/sentinel.js';
 
 const PLUGIN = 'dsh-plugin-agentos';
 

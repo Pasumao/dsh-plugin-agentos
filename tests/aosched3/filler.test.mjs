@@ -15,8 +15,8 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { AimdController } from '../../dist/aimd.js';
-import { LlmScheduler } from '../../dist/scheduler.js';
+import { AimdController } from '../../dist/kernel/aimd.js';
+import { LlmScheduler } from '../../dist/kernel/scheduler.js';
 
 const nowSeq = () => { let t = 0; return () => (t += 1000); };
 
@@ -92,7 +92,7 @@ test('filler: concurrency-429 bookkeeping + streak reset (A-D4); streakNeed=4 in
 });
 
 test('Unit: classWeight / observeCompletion / reclassifyPrio hysteresis band', async () => {
-  const { Unit } = await import('../../dist/scheduler.js');
+  const { Unit } = await import('../../dist/kernel/scheduler.js');
   const u = Object.create(Unit.prototype);
   u.vruntime = new Map();
   u.identityEma = new Map();

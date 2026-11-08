@@ -23,9 +23,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { readFile, rm } from 'node:fs/promises';
 
-const { normalizeConfig, startGateway } = await import('../../dist/gateway.js');
-const { identityOf } = await import('../../dist/scheduler.js');
-const { injectUsage } = await import('../../dist/proxy.js');
+const { normalizeConfig, startGateway } = await import('../../dist/gateway/core.js');
+const { identityOf } = await import('../../dist/kernel/scheduler.js');
+const { injectUsage } = await import('../../dist/kernel/proxy.js');
 
 process.env['DS_KEY'] = 'test-key';
 

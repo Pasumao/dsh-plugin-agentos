@@ -41,9 +41,9 @@ async function imp(rel) {
   }
 }
 
-const gateway = await imp('../dist/gateway.js')
+const gateway = await imp('../dist/gateway/core.js')
 if (!gateway) {
-  console.error('selfcheck: 无法加载 ../dist/gateway.js — 请先 `npm run build`')
+  console.error('selfcheck: 无法加载 ../dist/gateway/core.js — 请先 `npm run build`')
   process.exit(1)
 }
 const { normalizeConfig } = gateway
@@ -145,9 +145,9 @@ section('shadow/enforce 双态 + 脏输入')
 // ---------- 4) 身份四档+会话盐 + §30-P2 调度核恢复件（§5.3/§5.2/§18/§29.4-16，依赖 scheduler.ts） ----------
 section('identityOf 四档+会话盐')
 {
-  const sched = await imp('../dist/scheduler.js')
+  const sched = await imp('../dist/kernel/scheduler.js')
   if (!sched || typeof sched.identityOf !== 'function') {
-    skip('显式/头档/前缀档 + 哈希摘要', 'dist/scheduler.js 未编译（子智能体 B 并行中）')
+    skip('显式/头档/前缀档 + 哈希摘要', 'dist/kernel/scheduler.js 未编译（子智能体 B 并行中）')
   } else {
     const a = sched.identityOf({ 'x-deepseek-harness-session-id': 'sess-1' }, {}, 'u1')
     const a2 = sched.identityOf({ 'x-deepseek-harness-session-id': 'sess-1' }, {}, 'u1')
@@ -223,9 +223,9 @@ section('identityOf 四档+会话盐')
 // ---------- 5) Gate1 决策（§5.13，依赖 retry.ts） ----------
 section('gate1Decide 决策')
 {
-  const retry = await imp('../dist/retry.js')
+  const retry = await imp('../dist/kernel/retry.js')
   if (!retry || typeof retry.gate1Decide !== 'function') {
-    skip('Gate1 码集/上限决策', 'dist/retry.js 未编译（子智能体 A 并行中）')
+    skip('Gate1 码集/上限决策', 'dist/kernel/retry.js 未编译（子智能体 A 并行中）')
   } else {
     const r500 = retry.gate1Decide(500, 1, 2)
     assert.equal(r500.action, 'retry', '500 可重试')
@@ -239,7 +239,7 @@ section('gate1Decide 决策')
     ok('Gate1：码集/上限/429 分流')
   }
   if (!retry || typeof retry.gate2TerminalFrame !== 'function') {
-    skip('Gate2 终态帧加工', 'dist/retry.js 未编译（子智能体 A 并行中）')
+    skip('Gate2 终态帧加工', 'dist/kernel/retry.js 未编译（子智能体 A 并行中）')
   } else {
     const f = retry.gate2TerminalFrame(503, { error: { message: 'x' } })
     assert.ok(f && 'status' in f && 'body' in f, '契约形状 {status, body}')
@@ -250,9 +250,9 @@ section('gate1Decide 决策')
 // ---------- 6) upstream 注册表（§14.2，依赖 routes.ts） ----------
 section('UpstreamRegistry 启用规则')
 {
-  const routes = await imp('../dist/routes.js')
+  const routes = await imp('../dist/upstream/routes.js')
   if (!routes || typeof routes.UpstreamRegistry !== 'function') {
-    skip('key 缺失/URL 非法 → 拒绝启用', 'dist/routes.js 未编译（子智能体 A 并行中）')
+    skip('key 缺失/URL 非法 → 拒绝启用', 'dist/upstream/routes.js 未编译（子智能体 A 并行中）')
   } else {
     process.env.AGENTOS_TEST_KEY_OK = 'sk-x'
     const reg = new routes.UpstreamRegistry({
@@ -271,9 +271,9 @@ section('UpstreamRegistry 启用规则')
 // ---------- 7) 自健康采样（§11，依赖 stats.ts） ----------
 section('SelfHealth 采样')
 {
-  const stats = await imp('../dist/stats.js')
+  const stats = await imp('../dist/governance/stats.js')
   if (!stats || typeof stats.SelfHealth !== 'function') {
-    skip('事件循环滞后 P50/95/99', 'dist/stats.js 未编译（子智能体 A 并行中）')
+    skip('事件循环滞后 P50/95/99', 'dist/governance/stats.js 未编译（子智能体 A 并行中）')
   } else {
     const h = new stats.SelfHealth()
     for (let i = 0; i < 5; i++) h.tick()

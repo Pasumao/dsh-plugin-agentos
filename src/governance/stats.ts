@@ -18,7 +18,7 @@
  */
 import { appendFile, mkdir, rename, rm, stat } from 'node:fs/promises';
 import { basename, join } from 'node:path';
-import type { GatewayEvents } from './gateway/events.js';
+import type { GatewayEvents } from '../gateway/events.js';
 
 /** 审计计数（/scheduler/self 快速查看；dropped/writeErrors 可见即纪律）。 */
 export interface AuditStats {

@@ -14,7 +14,7 @@ import {
   saveUpstreamOverride,
   upstreamDetails,
   overridePath,
-} from '../dist/upstream-admin.js';
+} from '../dist/upstream/upstream-admin.js';
 
 function baseUpstream() {
   return { baseUrl: 'https://open.bigmodel.cn', apiKeyEnv: 'ZAI_CODING_CN_API_KEY', defaultPriority: 'normal', class: 'big' };

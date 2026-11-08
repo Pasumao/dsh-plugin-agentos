@@ -58,11 +58,11 @@
 
 import { createHash } from 'node:crypto';
 // errors.ts 由并行模块实现（契约：IGatewayError，构造形如 new GatewayError(code, context)）。
-import { GatewayError } from './errors.js';
+import { GatewayError } from '../errors.js';
 import { CircuitBreaker } from './circuit.js';
 import { TokenBucket } from './tokenbucket.js';
 import { AimdController } from './aimd.js';
-import { GatewayEvents } from './gateway/events.js';
+import { GatewayEvents } from '../gateway/events.js';
 import type {
   Classify429Input,
   RatePenalty,
@@ -71,11 +71,11 @@ import type {
 } from './aimd.js';
 import type { CircuitSnapshot } from './circuit.js';
 import type { TokenBucketSnapshot } from './tokenbucket.js';
-import type { CacheSnapshot } from './gateway/cache-telemetry.js';
-import type { IdentitiesSnapshot } from './gateway/identity-ledger.js';
+import type { CacheSnapshot } from '../gateway/cache-telemetry.js';
+import type { IdentitiesSnapshot } from '../gateway/identity-ledger.js';
 import type {
   IdentityMode,
-} from './gateway/events.js';
+} from '../gateway/events.js';
 import type {
   Absorb429Decision,
   LatencyReport,
@@ -86,8 +86,8 @@ import type {
   SchedulableRequest,
   UpstreamUsageTotals,
   UsageRecentEntry,
-} from './types.js';
-import type { IdentityDispatchEntry, IdentityDispatchSnapshot } from './types.js';
+} from '../types.js';
+import type { IdentityDispatchEntry, IdentityDispatchSnapshot } from '../types.js';
 
 export const PRIORITIES: readonly Priority[] = ['high', 'normal', 'batch'];
 

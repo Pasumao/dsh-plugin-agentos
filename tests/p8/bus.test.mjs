@@ -23,11 +23,11 @@
  *  19  补放循环中 dispose：dead 守卫截停补放          补放 × dispose 守卫
  *
  * 运行：npm run build 后 `node --test "tests/p8/＊＊/＊.test.mjs"`（星号全角书写防块注释闭合，实跑可用半角）。
- * import 自 ../../dist/events.js；全部注入时钟，零真实等待、零网络，完全确定。
+ * import 自 ../../dist/governance/events.js；全部注入时钟，零真实等待、零网络，完全确定。
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { AgentosBus, BUS_CHANNELS, BUS_RING_CAPACITY } from '../../dist/events.js';
+import { AgentosBus, BUS_CHANNELS, BUS_RING_CAPACITY } from '../../dist/governance/events.js';
 
 /** 注入时钟 harness：t 手动推进。 */
 function harness(start = 1000) {

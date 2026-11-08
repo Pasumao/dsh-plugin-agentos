@@ -32,7 +32,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, existsSync, readFileSync, readdirSync, writeFileSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { BudgetManager, weightedTokens, DEFAULT_USAGE_WEIGHTS, localDayKey } from '../../dist/budget.js';
+import { BudgetManager, weightedTokens, DEFAULT_USAGE_WEIGHTS, localDayKey } from '../../dist/governance/budget.js';
 
 /** 注入时钟 harness：t 手动推进。 */
 function harness(start = 1_700_000_000_000) {

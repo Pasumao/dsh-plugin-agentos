@@ -29,12 +29,12 @@
  *   25  EXHAUSTED 事件形状：key=首选位、detail 计数     细则 1
  *   26  构造防御：入参数组后续变更不影响池              细则 7 引申
  *
- * 运行：npm run build 后 `node --test "tests/keys/*.test.mjs"`（import 自 ../../dist/keys.js）。
+ * 运行：npm run build 后 `node --test "tests/keys/*.test.mjs"`（import 自 ../../dist/upstream/keys.js）。
  * 全部经注入时钟，零真实等待，完全确定。
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { KeyPool } from '../../dist/keys.js';
+import { KeyPool } from '../../dist/upstream/keys.js';
 
 // ---------- 测试工具 ----------
 

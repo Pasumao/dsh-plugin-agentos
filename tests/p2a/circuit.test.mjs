@@ -8,7 +8,7 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { CircuitBreaker } from '../../dist/circuit.js';
+import { CircuitBreaker } from '../../dist/kernel/circuit.js';
 
 /** 假时钟：手动推进，now() 返回当前值。 */
 function makeClock(start = 1_000_000) {

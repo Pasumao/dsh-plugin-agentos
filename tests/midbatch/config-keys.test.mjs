@@ -24,8 +24,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { readFile } from 'node:fs/promises';
 
-const { normalizeConfig, startGateway } = await import('../../dist/gateway.js');
-const { LlmScheduler } = await import('../../dist/scheduler.js');
+const { normalizeConfig, startGateway } = await import('../../dist/gateway/core.js');
+const { LlmScheduler } = await import('../../dist/kernel/scheduler.js');
 
 process.env['DS_KEY'] = 'test-key';
 

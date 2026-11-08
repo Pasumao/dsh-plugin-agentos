@@ -27,8 +27,8 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { mkdtempSync, rmSync, existsSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { resolvePoolPersistPaths } from '../../dist/pool-persist.js';
-import { PoolManager } from '../../dist/pool.js';
+import { resolvePoolPersistPaths } from '../../dist/upstream/pool-persist.js';
+import { PoolManager } from '../../dist/upstream/pool.js';
 
 const NOW = 1_700_000_000_000;
 const nowConst = () => NOW;

@@ -15,7 +15,7 @@
 import { readFile, mkdir } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { normalizeConfig, startGateway, PLUGIN_ID, VERSION } from '../gateway.js'
+import { normalizeConfig, startGateway, PLUGIN_ID, VERSION } from './core.js'
 
 /** CLI 主流程（可测试入口；`node dist/gateway/index.js` 时自动执行）。 */
 export async function main(argv: string[] = process.argv.slice(2)): Promise<void> {
