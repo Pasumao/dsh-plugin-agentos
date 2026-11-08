@@ -119,19 +119,46 @@ try {
 
   const st = await httpJson(port, '/__agentos/health')
   check('M2a 网关 primary 健康可达', st.status === 200)
-  const status = await new Promise((resolve) => {
-    const res = { headersSent: false, writeHead(s) { this.s = s }, end(b) { resolve({ s: this.s, j: JSON.parse(b) }) } }
-    host.routes.get('/agentos/status').handler({}, res)
+
+  // AG-4（v0.20.7）三档闸：status 读面按请求凭据分档。假 req 必须带回环 Host 头
+  // （否则连 readonly 档的 Host 硬锚都过不去 → 401 无状态预言机）。生成态 token
+  // 获取通道 = <logDir>/gateway-token.txt（v0.20.1 D2b：listen 确认 primary 后
+  // 0600 落盘）；readonly 档剥 token 且拓扑降级（mixSummary），full 档（Bearer）
+  // 才披露完整 mix 段与 taskmgr.token——两档面都锁。
+  const statusReq = (bearer = '') => ({
+    method: 'GET',
+    headers: { host: `127.0.0.1:${port}`, ...(bearer !== '' ? { authorization: `Bearer ${bearer}` } : {}) },
   })
+  const callStatus = (bearer = '') => new Promise((resolve) => {
+    const res = { headersSent: false, writeHead(s) { this.s = s }, end(b) { resolve({ s: this.s, j: (() => { try { return JSON.parse(b) } catch { return null } })() }) } }
+    host.routes.get('/agentos/status').handler(statusReq(bearer), res)
+  })
+
+  // M2-pre：生成态 token 落盘（D2b 通道；轮询 ≤5s 防启动竞态）
+  let taskmgrToken = ''
+  for (let i = 0; i < 50 && taskmgrToken === ''; i++) {
+    try { taskmgrToken = (await readFile(join(dir, 'gateway-token.txt'), 'utf8')).trim() } catch { /* 未落盘 */ }
+    if (taskmgrToken === '') await new Promise((r) => setTimeout(r, 100))
+  }
+  check('M2-pre 生成态 token 已落盘（gateway-token.txt，D2b 0600）', taskmgrToken !== '')
+
+  // M2b-d（full 档，Bearer）：mix 段形状
+  const status = await callStatus(taskmgrToken)
   const mix = status.j?.gatewayConfig?.mix
-  check('M2b status.mix 段在场', mix !== undefined && typeof mix === 'object')
+  check('M2b status.mix 段在场（full 档）', mix !== undefined && typeof mix === 'object')
   check('M2c registered=true + sources 目录', mix?.registered === true && Array.isArray(mix?.sources) && mix.sources.length === 2, JSON.stringify(mix?.sources))
   check('M2d 导入前 upstreams 空', Array.isArray(mix?.upstreams) && mix.upstreams.length === 0)
 
+  // M2e（AG-4 readonly 降级面锁定）：无 Bearer 回环 GET → mixSummary 代 mix、
+  // taskmgr.token 剥除——裸 GET 拿不到 token、部署拓扑不出门。
+  const ro = await callStatus('')
+  check('M2e readonly 档降级：mixSummary 代 mix 且 token 剥除',
+    ro.j?.gatewayConfig?.mix === undefined && ro.j?.gatewayConfig?.mixSummary !== undefined
+      && ro.j?.subsystems?.taskmgr?.token === undefined,
+    JSON.stringify({ hasMix: ro.j?.gatewayConfig?.mix !== undefined, hasSummary: ro.j?.gatewayConfig?.mixSummary !== undefined, hasToken: ro.j?.subsystems?.taskmgr?.token !== undefined }))
+
   // 动作请求走假 webServer 的 tasks 路由（handler 直调；真实部署挂在 dsh webServer）。
-  // v0.20.1 C-1：生成态 admin token 回灌 taskmgr 三路由 ⇒ 动作调用须带 Bearer——
-  // 与面板同通道经 status 的 subsystems.taskmgr.token 自举。
-  let taskmgrToken = ''
+  // v0.20.1 C-1：生成态 admin token 回灌 taskmgr 三路由 ⇒ 动作调用须带 Bearer。
   const callAction = (body) => new Promise((resolve) => {
     const buf = Buffer.from(JSON.stringify(body))
     const headers = taskmgrToken !== '' ? { authorization: `Bearer ${taskmgrToken}` } : {}
@@ -140,25 +167,12 @@ try {
     host.routes.get('/agentos/tasks/action').handler(req, res)
   })
 
-  // ---- M3：mix-import 动作（经 taskmgr action 路由）----
-  // v0.20.1 C-1：先经 status 自举生成态回灌 token（startGateway 确认 primary 后
-  // started.then 回灌 → status auth:true + token 字段；轮询 ≤5s 防启动竞态）。
-  for (let i = 0; i < 50; i++) {
-    const stTok = await new Promise((resolve) => {
-      const res = { headersSent: false, writeHead(s) { this.s = s }, end(b) { resolve({ j: JSON.parse(b) }) } }
-      host.routes.get('/agentos/status').handler({}, res)
-    })
-    const t = stTok.j?.subsystems?.taskmgr?.token
-    if (typeof t === 'string' && t !== '') { taskmgrToken = t; break }
-    await new Promise((r) => setTimeout(r, 100))
-  }
-  check('M3-pre 生成态 token 已回灌（status 自举）', taskmgrToken !== '')
+  // M3-pre：full 档 status 披露生成态 token（C-1 面板自举通道仍活——宿主浏览器
+  // 会话同档；readonly 档剥除已由 M2e 锁定）。
+  check('M3-pre full 档 status 披露生成态 token（C-1 自举通道）', status.j?.subsystems?.taskmgr?.token === taskmgrToken && taskmgrToken !== '')
   const imported = await callAction({ action: 'mix-import', key: '' })
   check('M3a mix-import 动作 ok', imported.j?.ok === true, JSON.stringify(imported.j))
-  const st2 = await new Promise((resolve) => {
-    const res = { headersSent: false, writeHead(s) { this.s = s }, end(b) { resolve({ j: JSON.parse(b) }) } }
-    host.routes.get('/agentos/status').handler({}, res)
-  })
+  const st2 = await callStatus(taskmgrToken) // full 档（AG-4：空 req 落 readonly，mix 段不披露）
   const ups = st2.j?.gatewayConfig?.mix?.upstreams ?? []
   check('M3b 导入后 upstreams 两条（GLM/Qwen）', ups.length === 2 && ups.some((u) => u.provider === 'zai-coding-cn' && u.models.length === 2), JSON.stringify(ups.map((u) => u.provider)))
   check('M3c 缺省启用 + 并发默认 4', ups.length === 2 && ups.every((u) => u.enabled === true && u.concurrency === 4))

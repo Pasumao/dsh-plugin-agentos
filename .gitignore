@@ -14,3 +14,10 @@ agentos.config.glm.json
 reports/e11-runs/
 reports/e11-worksheet.md
 reports/m3-m8-pack/
+
+# docs/ 白名单制：内部实现笔记/史档/审计报告不入库（本地保留），门面件显式放行
+docs/*
+!docs/banner.svg
+!docs/host-differences.md
+!docs/screenshots/
+reports/*.md

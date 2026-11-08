@@ -24,7 +24,9 @@
     "README.md",
     "CHANGELOG.md",
     "agentos.config.json",
-    "docs"
+    "docs/banner.svg",
+    "docs/host-differences.md",
+    "docs/screenshots"
   ],
   "exports": {
     ".": "./dist/index.js",
