@@ -174,12 +174,13 @@ no hardcoded third-party endpoints** (grep the source to verify). Credential han
 All by GitHub user [Pasumao](https://github.com/Pasumao), all independent of this
 gateway, all safe to mount together:
 
-- [dsh-notify](https://github.com/Pasumao/dsh-notify) — native Windows toast when the agent stops running.
-- [dsh-plugin-dev-kb](https://github.com/Pasumao/dsh-plugin-dev-kb) — full Markdown mirror of the dsh docs site + repo references + search index.
-- [dsh-plugin-image-tools](https://github.com/Pasumao/dsh-plugin-image-tools) — image choice cards / inline images / blind model image intake.
-- [dsh-plugin-table-zoom](https://github.com/Pasumao/dsh-plugin-table-zoom) — floating window for long/wide markdown tables.
-- [dsh-plugin-windows-guard](https://github.com/Pasumao/dsh-plugin-windows-guard) — Windows encoding/path/process guard skills and defenses.
-- [dsh-plugin-context-trim](https://github.com/Pasumao/dsh-plugin-context-trim) — per-session gating of plugin-contributed skills, tools, and prompt sections.
+- [dsh-notify](https://www.npmjs.com/package/dsh-notify) · [GitHub](https://github.com/Pasumao/dsh-plugin-notify) — native Windows toast when the agent stops running.
+- [dsh-plugin-dev-kb](https://www.npmjs.com/package/dsh-plugin-dev-kb) · [GitHub](https://github.com/Pasumao/dsh-plugin-dev-kb) — full Markdown mirror of the dsh docs site + repo references + search index.
+- [dsh-plugin-image-tools](https://www.npmjs.com/package/dsh-plugin-image-tools) · [GitHub](https://github.com/Pasumao/dsh-plugin-image-tools) — image choice cards / inline images / blind model image intake.
+- [dsh-plugin-table-zoom](https://www.npmjs.com/package/dsh-plugin-table-zoom) · [GitHub](https://github.com/Pasumao/dsh-plugin-table-zoom) — floating window for long/wide markdown tables.
+- [dsh-plugin-windows-guard](https://www.npmjs.com/package/dsh-plugin-windows-guard) · [GitHub](https://github.com/Pasumao/dsh-plugin-windows-guard) — Windows encoding/path/process guard skills and defenses.
+- [dsh-plugin-context-trim](https://www.npmjs.com/package/dsh-plugin-context-trim) · [GitHub](https://github.com/Pasumao/dsh-plugin-context-trim) — per-session gating of plugin-contributed skills, tools, and prompt sections.
+- [dsh-plugin-future-session](https://www.npmjs.com/package/dsh-plugin-future-session) · [GitHub](https://github.com/Pasumao/dsh-plugin-future-session) — tool calls forked to a future session that inherits the full context, returning only distilled conclusions.
 
 ## AI-assisted declaration
 

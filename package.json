@@ -60,6 +60,14 @@
     "budget",
     "task-manager"
   ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Pasumao/dsh-plugin-agentos.git"
+  },
+  "homepage": "https://github.com/Pasumao/dsh-plugin-agentos",
+  "bugs": {
+    "url": "https://github.com/Pasumao/dsh-plugin-agentos/issues"
+  },
   "license": "MIT",
   "dependencies": {
     "@deepseek-ai/dsh-llm": "0.2.1-rc.5"
