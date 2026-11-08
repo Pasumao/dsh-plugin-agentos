@@ -134,7 +134,7 @@ test('AG-5 ③: upstream-set 动作对 __proto__/constructor 拒绝（invalid-up
     let token = ''
     for (let i = 0; i < 60; i++) {
       const res0 = stubRes()
-      await host.routes.get('/agentos/status')({ headers: {} }, res0)
+      await host.routes.get('/agentos/status')({ headers: {}, method: 'GET' }, res0) // P3-10 method 闸：桩请求须带真实 method
       const b0 = JSON.parse(res0.bodyText)
       if (b0.ok === true && typeof b0.shellMode === 'string') {
         try { token = (await readFile(join(dir, 'gateway-token.txt'), 'utf8')).trim() } catch { /* 下轮重试 */ }

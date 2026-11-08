@@ -108,7 +108,7 @@ console.log('shell-check（插件壳宿主接入）')
 
   const st = await new Promise((resolve) => {
     const res = { headersSent: false, writeHead(s, h) { this.s = s; this.h = h }, end(b) { resolve({ status: this.s, body: b }) } }
-    host.routes.get('/agentos/status').handler({}, res)
+    host.routes.get('/agentos/status').handler({ method: 'GET' }, res) // P3-10 method 闸：桩请求须带真实 method（非 GET/HEAD → 405）
   })
   const body = JSON.parse(st.body)
   check('S2a 网关 primary 起监听', st.status === 200 && body.ok === true && body.shellMode === 'primary', `status=${st.status}`)
@@ -170,7 +170,7 @@ console.log('shell-check（插件壳宿主接入）')
   check('S5a 异己端口 apply 不炸（§12.4）', threw === null)
   const st = await new Promise((resolve) => {
     const res = { headersSent: false, writeHead(s) { this.s = s }, end(b) { resolve({ status: this.s, body: b }) } }
-    host.routes.get('/agentos/status').handler({}, res)
+    host.routes.get('/agentos/status').handler({ method: 'GET' }, res) // P3-10 method 闸：桩请求须带真实 method（非 GET/HEAD → 405）
   })
   const body = JSON.parse(st.body)
   check('S5b status 报 degraded 503', st.status === 503 && body.degraded === true)

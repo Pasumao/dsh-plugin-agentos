@@ -742,6 +742,10 @@ export function apply(ctx: HostContext, config: unknown): void {
   // ctx.inject 等到场再挂、真缺席维持跳过（§12.4 fail-open 语义不变）。
   const agentsSvc = (): AgentsService | undefined => ctx.get('agents') as AgentsService | undefined
   const sessionQuerySvc = (): SessionQueryService | undefined => ctx.get('sessionQuery') as SessionQueryService | undefined
+  // P3-6 披露面：mountOnService 各急挂面的成功挂载标记（label → mounted）。
+  // 一次性挂载是注释明示的有意取舍（服务重建的再挂接交给宿主重载插件），但
+  // 「重建后功能消失」此前无从判读——status subsystems.mounts 段如实披露。
+  const mountFaces = new Map<string, boolean>()
   const mountOnService = (svcName: string, label: string, mount: (instance: unknown) => void): void => {
     let mounted = false
     const run = (): void => {
@@ -751,7 +755,7 @@ export function apply(ctx: HostContext, config: unknown): void {
       const s = ctx.get(svcName)
       if (s === undefined || s === null || mounted) return
       mounted = true // 一次性：服务重建的再挂接交给宿主重载插件（重复注册会撞具名路由契约）
-      try { mount(s) } catch (e: unknown) {
+      try { mount(s); mountFaces.set(label, true) } catch (e: unknown) {
         stderr(`${label} failed: ${errText(e)} (§12.4 fail-open)`)
       }
     }
@@ -1522,6 +1526,13 @@ export function apply(ctx: HostContext, config: unknown): void {
         writeJson(401, { ok: false, plugin: name, error: 'unauthorized (status requires loopback + browser session or admin Bearer)' })
         return
       }
+      // P3-10：method 闸（对齐动作口/网关 admin 口「鉴权后 405」的写法——防线
+      // 对称）。status 是只读端点：GET/HEAD 放行（HEAD 响应体由 node 自动剥），
+      // 其余 405。
+      if (req.method !== 'GET' && req.method !== 'HEAD') {
+        writeJson(405, { ok: false, plugin: name, error: 'method-not-allowed (status is GET/HEAD only)' })
+        return
+      }
       const g = gw ?? await started.catch(() => null)
       if (!g) {
         writeJson(503, { ok: false, plugin: name, version: VERSION, degraded: true, reason: 'gateway failed to start (§12.4 fail-open): provider 可直连上游' })
@@ -1616,6 +1627,16 @@ export function apply(ctx: HostContext, config: unknown): void {
           },
           sentinel: { mounted: sentinel !== null, active: sentinel?.activeItems() ?? [], alerts: sentinelAlerts.length },
           discipline: cfg.gateway.mode,
+          // P3-6（披露面）：mountOnService 一次性挂载取舍的实况（服务重建后不重挂
+          // 是注释明示的有意取舍，现网 dsh 不重建这些服务）——三急挂面当前挂载态
+          // 在此如实披露，服务重建后「功能消失」可从 status 直接判读而非靠猜。
+          // webServer 两条路由（taskmgr/status）取与：任一未挂即 false。
+          mounts: {
+            tools: mountFaces.get('tools registration') === true,
+            webServer: mountFaces.get('taskmgr route register') === true
+              && mountFaces.get('/agentos/status register') === true,
+            systemPrompt: mountFaces.get('discipline section') === true,
+          },
         },
       })
     },
@@ -1651,6 +1672,10 @@ export function apply(ctx: HostContext, config: unknown): void {
         try { admissionGateIo.uninstall(g) } catch { /* 尽力而为 */ }
         await g.close().catch(() => { /* 尽力而为 */ })
       }
+      // P3-5（卸载卫生）：壳层审计通道冲刷落盘——AuditLog.dispose 循环冲到缓冲
+      // 清空（网关侧 audit 在网关 disposeAll 有对称调用，唯独壳层实例此前漏挂）。
+      // 卸载瞬间缓冲尾行（BUDGET_WARN / MODULE_TOGGLE 等）不再丢；fail-open。
+      try { await shellAudit.dispose() } catch { /* 尽力而为 */ }
       try { bus.dispose() } catch { /* 忽略 */ }
     }
   })

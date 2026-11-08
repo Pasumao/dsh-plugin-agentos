@@ -15,6 +15,9 @@
  *     **拿不到 token**（本文件核心断言），Host 缺席的桩请求按无法核验落 readonly。
  *
  * 关联：AG-12 eqConstantTime 单元（长度不等不 throw——timingSafeEqual 直比会炸）。
+ * P3-6/P3-10 增补（2026-11-08）：AG-4 ③ 加 subsystems.mounts 披露断言（三急挂面
+ * 实况）；新增 P3-10 method 闸用例（GET/HEAD 放行、其余 405、denied-401 定序先行）
+ * ——桩请求自此须带真实 method（reqOf 默认 GET）。
  *
  * 运行：npm run build 后 `node --test tests/auth/status-auth.test.mjs`。
  */
@@ -64,14 +67,14 @@ function stubRes() {
   }
 }
 
-const reqOf = (headers) => ({ headers })
+const reqOf = (headers, method = 'GET') => ({ headers, method }) // P3-10 起 method 参与闸门（非 GET/HEAD → 405），桩请求须带真实 method
 
 /** 调 /agentos/status。返回 { status, body | null }（body 解析失败 = null）。 */
-async function statusOf(host, headers) {
+async function statusOf(host, headers, method = 'GET') {
   const handler = host.routes.get('/agentos/status')
   assert.ok(handler, 'status 路由已注册')
   const res = stubRes()
-  await handler(reqOf(headers), res)
+  await handler(reqOf(headers, method), res)
   try { return { status: res.status, body: JSON.parse(res.bodyText) } } catch { return { status: res.status, body: null } }
 }
 
@@ -178,6 +181,45 @@ test('AG-4 ③: 桩请求（headers 缺席）落 readonly——旧测试直调 h
     assert.equal(status, 200)
     assert.equal(body.ok, true)
     assert.equal(body.subsystems.taskmgr.token, undefined, '无 headers（无从核验）也不披露 token')
+    // P3-6 披露面：mountOnService 一次性挂载的三急挂面实况——假宿主 webServer
+    // 在场（两条路由注册面都真挂成）→ webServer 取与 true；tools/systemPrompt
+    // 服务缺席（inject 挂起不回调）→ false。
+    const mounts = body.subsystems.mounts
+    assert.ok(mounts, 'subsystems.mounts 披露段在场')
+    assert.equal(mounts.tools, false, '假宿主无 tools 服务 → tools 未挂（如实披露）')
+    assert.equal(mounts.webServer, true, 'webServer 在场：taskmgr + /agentos/status 两 label 全挂 → 取与 true')
+    assert.equal(mounts.systemPrompt, false, '假宿主无 systemPrompt 服务 → 未挂')
+  } finally {
+    for (const off of host.cleanups) await off().catch(() => {})
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('P3-10 status method 闸：GET/HEAD 放行、POST/PUT/DELETE → 405（防线与动作口对称）', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'agentos-auth-'))
+  const host = fakeHost()
+  host.services.set('webServer', {
+    register(route) { host.routes.set(route.path, route.handler); return () => host.routes.delete(route.path) },
+  })
+  try {
+    apply(host.ctx, { port: 0, upstreams: {}, logDir: dir })
+    assert.ok(await until(() => host.routes.has('/agentos/status')), 'status 路由就绪')
+    await delay(150)
+    for (const method of ['POST', 'PUT', 'DELETE', 'OPTIONS']) {
+      const r = await statusOf(host, { host: '127.0.0.1:52000' }, method)
+      assert.equal(r.status, 405, `${method} → 405（只读端点不收动作）`)
+      assert.equal(r.body && r.body.error && r.body.error.includes('method-not-allowed'), true, `${method} 错误体标 method-not-allowed`)
+    }
+    const get = await statusOf(host, { host: '127.0.0.1:52000' }, 'GET')
+    assert.equal(get.status, 200, 'GET 照常放行')
+    const head = await statusOf(host, { host: '127.0.0.1:52000' }, 'HEAD')
+    assert.equal(head.status, 200, 'HEAD 放行（响应体由 node 自动剥）')
+    // 定序（与实现一致）：denied-401（AG-4 Host 锚）→ method 405 → Bearer 核验。
+    // readonly 档无凭据 POST 也 405——status 只读与凭据无关；denied 仍 401 先行。
+    const noAuth = await statusOf(host, undefined, 'POST')
+    assert.equal(noAuth.status, 405, 'readonly 档（无凭据）POST → 405（method 闸先于 Bearer 核验）')
+    const denied = await statusOf(host, { host: 'attacker.example' }, 'POST')
+    assert.equal(denied.status, 401, 'denied（非回环 Host）POST → 401 先行（AG-4 锚不被 method 闸越权）')
   } finally {
     for (const off of host.cleanups) await off().catch(() => {})
     await rm(dir, { recursive: true, force: true })

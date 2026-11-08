@@ -1,8 +1,8 @@
 /**
  * budget-limits-config.test.mjs — 预算限额进配置 + admin 热切（§29.4-2/§29.4-16，v0.10.0 批）
  *
- * 测试 ↔ 交付规格对照（契约桩 src/index.ts parseBudgetLimits / budgetAdminIo /
- * createShadowBudgetCheck + src/budget.ts setLimits/persistPath；接线 = apply）：
+ * 测试 ↔ 交付规格对照（契约桩 src/shell/budget-gates.ts parseBudgetLimits / budgetAdminIo /
+ * createShadowBudgetCheck（src/index.ts 再导出）+ src/governance/budget.ts setLimits/persistPath；接线 = apply）：
  *   ①  parseBudgetLimits 表驱动：缺 budget/非对象(null/数组/标量)→invalid 空；
  *       正数 floor；显式 null→不限且不算 invalid；0/-1/NaN/Infinity/'2000000'/对象
  *       →invalid；weights 合法合并/非法与未知键→`weights.<key>`/非对象→'weights'
@@ -133,7 +133,7 @@ function stubRes() {
 async function statusOf(host) {
   const handler = host.routes.get('/agentos/status')
   const res = stubRes()
-  await handler({}, res)
+  await handler({ method: 'GET' }, res) // P3-10 method 闸：桩请求须带真实 method（非 GET/HEAD → 405）
   return { status: res.status, body: JSON.parse(res.bodyText) }
 }
 

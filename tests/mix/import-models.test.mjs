@@ -131,7 +131,8 @@ async function statusOf(host, token) {
   const handler = host.routes.get('/agentos/status')
   const res = stubRes()
   // P3-29：mix 拓扑段仅 full 档披露——带生成 token 作 Bearer（e14 D1 同口径）。
-  await handler({ headers: token !== undefined ? { authorization: `Bearer ${token}` } : {} }, res)
+  // P3-10 method 闸：桩请求须带真实 method（非 GET/HEAD → 405）。
+  await handler({ headers: token !== undefined ? { authorization: `Bearer ${token}` } : {}, method: 'GET' }, res)
   return JSON.parse(res.bodyText)
 }
 
