@@ -12,12 +12,15 @@
  *  8  throw 错误体（CONSOLE_POOL_BUSY）→ 结构化           §8.2 资源池
  *  9  status jobId+since 透传                             §8.2 增量读
  * 10  非法 mode 落 sync；缺省 consoleName 不落键          参数防御
+ * 11  P2-A 取消契约：exec.signal 原样转发进 run spec / 缺省不落键
+ * 12  P2-A 全链路：真实 ConsoleHost + 已 aborted 信号 → 不执行直接 killed
  *
  * 运行：npm run build 后 `node --test "tests/p5b/console-tools.test.mjs"`。零真实进程。
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createConsoleTools } from '../../dist/tools/console-tools.js';
+import { ConsoleHost } from '../../dist/console/host.js';
 
 const exec = (id = 's1') => (id === null ? {} : { agent: { session: { id, header: { cwd: 'D:\\ws' } } } });
 
@@ -128,4 +131,42 @@ test('非法 mode 落 sync；空 consoleName 不落键', async () => {
   assert.equal(calls[0][1].mode, 'sync');
   await run.execute({ command: 'x', consoleName: '' }, exec());
   assert.equal(calls[1][1].consoleName, undefined);
+});
+
+// ---------- P2-A 取消契约（2026-11-08）：exec.signal 观察/转发 ----------
+
+test('P2-A 取消契约：exec.signal 原样转发进 run spec（同引用）；exec 无 signal → spec 不落键', async () => {
+  const { host, calls } = fakeHost();
+  const [run] = toolsOf(host);
+  const ac = new AbortController();
+  const out = await run.execute({ command: 'x' }, { ...exec('s1'), signal: ac.signal });
+  assert.equal(out.ok, true);
+  assert.equal(calls[0][1].signal, ac.signal, '宿主信号原样转发（observe or forward exec.signal）');
+  await run.execute({ command: 'y' }, exec('s1'));
+  assert.equal('signal' in calls[1][1], false, 'exec 无 signal（测试/旧宿主桩）→ spec 不落键（exactOptionalPropertyTypes）');
+});
+
+test('P2-A 全链路：真实 ConsoleHost（fake spawn）+ 已 aborted 信号 → 不执行、工具结果 status=killed', async () => {
+  // 工具 → ConsoleHost 桥接零断点：取消的调用不 spawn（协作式静默），工具 Promise
+  // 即刻以结构化 killed 结果落定——回合收尾不被拖到命令自然完成/超时。
+  const spawned = [];
+  const host = new ConsoleHost({
+    now: () => 1_700_000_000_000,
+    spawn: (command, args) => { const p = { pid: 1, writes: [] }; spawned.push(p); return p; },
+    jobsDirOf: () => null,
+    fallbackRoot: 'D:\\nonexistent-agentos-test',
+    isWindows: true,
+  });
+  try {
+    const [run] = createConsoleTools({ consoleHost: host });
+    const ac = new AbortController();
+    ac.abort();
+    const out = await run.execute({ command: 'never-runs' }, { agent: { session: { id: 's1', header: { cwd: 'D:\\ws' } } }, signal: ac.signal });
+    assert.equal(out.ok, true);
+    assert.equal(out.status, 'killed');
+    assert.equal(spawned.length, 0, '取消的调用不 spawn');
+    assert.equal(out.error, undefined, 'killed 不携带 error 字段（取消 ≠ 工具错误）');
+  } finally {
+    host.dispose();
+  }
 });

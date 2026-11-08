@@ -11,6 +11,9 @@
  *
  * 结果纪律与 mem-tools 相同：结构化返回、绝不 throw；sessionId 从 exec 上下文
  * 解析（job 归属会话 = 级联 kill/归档互锁的单位），无会话报 CONSOLE_NO_SESSION。
+ * 取消契约（P2-A，2026-11-08）：exec.signal（宿主恒给，rc.5 实装核对）原样转发
+ * 进 ConsoleHost.run spec——回合中止时 sync 在途命令被两段杀收 killed，工具
+ * Promise 即刻落定（KB tools.md：「Async work must observe or forward exec.signal」）。
  *
  * 零依赖：不 import 内核实现（ConsoleHost 由壳层注入）。
  */
@@ -29,6 +32,8 @@ export interface ConsoleHostToolFace {
       mode?: 'sync' | 'async' | 'async-notify';
       timeoutMs?: number;
       tailLines?: number;
+      /** 回合级取消信号（P2-A）：宿主 exec.signal 透传；中止 → 两段杀收 killed。 */
+      signal?: AbortSignal;
     },
     onComplete?: (payload: unknown) => void,
   ): Promise<unknown> | unknown;
@@ -103,6 +108,10 @@ export function createConsoleTools(deps: ConsoleToolsDeps): RawToolDef[] {
         if (typeof args.consoleName === 'string' && args.consoleName !== '') spec.consoleName = args.consoleName;
         if (typeof args.timeoutMs === 'number' && Number.isFinite(args.timeoutMs)) spec.timeoutMs = args.timeoutMs;
         if (typeof args.tailLines === 'number' && Number.isFinite(args.tailLines)) spec.tailLines = args.tailLines;
+        // P2-A 取消契约（KB tools.md「Async work must observe or forward exec.signal」；
+        // rc.5 实装 exec 恒带 signal）：透传给 ConsoleHost.run——回合中止 → 在途命令
+        // 两段杀收 killed，sync 的工具 Promise 即刻落定，回合收尾不被拖到命令自然完成。
+        if (exec.signal !== undefined) spec.signal = exec.signal;
         const payload = deps.consoleHost.run(
           spec,
           mode === 'async-notify' ? (p) => deps.onNotify?.(p) : undefined,

@@ -25,6 +25,11 @@
  *                      终态 killed、exitCode=null。击杀落点是被托管的壳本身
  *                      （命令经 Invoke-Expression 在壳内执行），壳亡即命令亡；
  *                      下条命令重新拉壳（持久态随壳丢失，实测可接受的取舍）。
+ *   §8.1 回合级取消    spec.signal（P2-A，2026-11-08）：中止 → 同两段杀序收
+ *                      killed（提交时已 aborted = 不执行直接 killed；排队中 =
+ *                      出队收 killed）；终态语义同超时击杀。宿主 exec.signal
+ *                      经 console_run 工具透传——回合中止时在途命令可被取消
+ *                      级联（会话级有 killSession/dispose 补偿，本条补回合级）。
  *   §8.2 独立资源池    maxJobs（缺省 6）并发 + maxQueue（缺省 64）排队；池满且
  *                      队满 → 抛 ConsolePoolBusyError（.body = ConsoleErrorBody，
  *                      镜像网关错误 JSON 族，不进 ERROR_CONTRACT）。
@@ -43,10 +48,11 @@
  *                      退出注销 / dispose clear()。
  *   进程 seam          全部进程操作走 opts.spawn 注入（缺省 node:child_process
  *                      .spawn 真实包装）；单测以 fake 进程驱动确定性路径。
- *   状态映射约定       status 'killed' = 外力击杀（超时/会话级联/dispose）；
- *                      status 'downgraded' = F12 归档排水超窗强杀；downgraded
- *                      **字段**（status 保留 completed/failed）= 完成正常但回投
- *                      被抑制（会话已亡）——字段是「降级原因」，status 是「结局」。
+ *   状态映射约定       status 'killed' = 外力击杀（超时/会话级联/dispose/回合级
+ *                      取消 spec.signal）；status 'downgraded' = F12 归档排水超窗
+ *                      强杀；downgraded **字段**（status 保留 completed/failed）=
+ *                      完成正常但回投被抑制（会话已亡）——字段是「降级原因」，
+ *                      status 是「结局」。
  *
  * 定时器纪律：除 per-job 超时/宽限、归档排水等待与 init 握手守卫（全部临时、
  * 终态即清、不用 setInterval）外零常驻定时器；闲置回收与过期 GC 一律惰性。
@@ -188,6 +194,9 @@ interface JobInternal {
   /** 外力终态（killSession/dispose → killed；F12 排水超窗 → downgraded）。 */
   forceStatus: 'killed' | 'downgraded' | null;
   downgradeReason: 'archive-timeout' | 'session-gone' | null;
+  /** 回合级取消（P2-A，2026-11-08）：spec.signal 及其监听器（finalize 摘除防泄漏）。 */
+  abortSignal: AbortSignal | null;
+  abortListener: (() => void) | null;
   sentinelExit: number | null;
   shellExitCode: number | null;
   writeFailed: boolean;
@@ -378,6 +387,8 @@ export class ConsoleHost {
    *   async         立即返回受理回执 {jobId, accepted:true}，后台托管执行；
    *   async-notify  同 async；终态时 onComplete({job, output, truncated, expiresAt})
    *                 恰一次（降级/会话已亡/disposed 时抑制——steer 回投在壳层）。
+   *   spec.signal   回合级取消（P2-A）：中止/已中止 → 不执行或两段杀收 killed
+   *                 （见 onJobAbort）；缺省 = 无回合级取消（行为与 v0.20.7 一致）。
    * 池满且队满 → 抛 ConsolePoolBusyError（.body = ConsoleErrorBody）。
    */
   async run(spec: JobSpec, onComplete?: OnJobComplete): Promise<ConsoleRunResult> {
@@ -417,6 +428,8 @@ export class ConsoleHost {
       killPhase: null,
       forceStatus: null,
       downgradeReason: null,
+      abortSignal: null,
+      abortListener: null,
       sentinelExit: null,
       shellExitCode: null,
       writeFailed: false,
@@ -440,22 +453,40 @@ export class ConsoleHost {
     });
     this.jobs.set(id, j);
 
-    if (this.runningCount >= this.maxJobs) {
-      if (this.queue.length >= this.maxQueue) {
-        this.jobs.delete(id);
-        throw new ConsolePoolBusyError({
-          error: {
-            code: 'CONSOLE_POOL_BUSY',
-            message: 'console pool busy: ' + this.runningCount + '/' + this.maxJobs + ' running, ' + this.queue.length + '/' + this.maxQueue + ' queued',
-            busy: this.runningCount,
-            queued: this.queue.length,
-            maxJobs: this.maxJobs,
-          },
-        });
+    // P2-A 回合级取消（2026-11-08）：spec.signal 桥接。提交时已 aborted → 不执行、
+    // 不占池，直接 killed 收场（协作式静默：取消的调用不该再 spawn）；否则挂 once
+    // 监听，中止 → onJobAbort 两段杀。finalize 摘监听防泄漏。
+    const signal = spec.signal;
+    if (signal !== undefined) {
+      if (!(signal instanceof AbortSignal)) throw new TypeError('agentos console: spec.signal must be an AbortSignal');
+      if (signal.aborted) {
+        j.forceStatus = 'killed';
+        this.finalize(j);
+      } else {
+        j.abortSignal = signal;
+        j.abortListener = (): void => this.onJobAbort(j);
+        signal.addEventListener('abort', j.abortListener, { once: true });
       }
-      this.queue.push(j);
-    } else {
-      this.startJob(j);
+    }
+
+    if (!j.finalized) {
+      if (this.runningCount >= this.maxJobs) {
+        if (this.queue.length >= this.maxQueue) {
+          this.jobs.delete(id);
+          throw new ConsolePoolBusyError({
+            error: {
+              code: 'CONSOLE_POOL_BUSY',
+              message: 'console pool busy: ' + this.runningCount + '/' + this.maxJobs + ' running, ' + this.queue.length + '/' + this.maxQueue + ' queued',
+              busy: this.runningCount,
+              queued: this.queue.length,
+              maxJobs: this.maxJobs,
+            },
+          });
+        }
+        this.queue.push(j);
+      } else {
+        this.startJob(j);
+      }
     }
 
     if (mode === 'sync') {
@@ -470,7 +501,8 @@ export class ConsoleHost {
       logPath: record.logPath,
       expiresAt: this.expiresAtFrom(this.nowFn()),
     };
-    receipt.accepted = true;
+    // 已 aborted 收场的 job 从未受理执行——不标 accepted（sync 结果形态无此字段）。
+    if (!j.finalized) receipt.accepted = true;
     return receipt;
   }
 
@@ -684,12 +716,66 @@ export class ConsoleHost {
   }
 
   /**
+   * 回合级取消（P2-A，2026-11-08）：spec.signal 中止 → 两段杀（语义与两段超时
+   * 一致：grace → graceMs → force，终态 killed/exitCode=null）。三落点：
+   *   - 未上壳（排队/在建壳/壳级串行链等待）：无可杀命令在途，直接 killed 收场
+     （finalize 从队列摘除，坑位/队列槽即还）；
+   *   - 在途命令（sh.currentJob === j）：killGraceful → graceMs 后 killForce +
+     finalize（宽限期内自然退出则由 exit 路由先收，本定时器是兜底，finalize
+     幂等且 clearTimeout 防补刀）；
+   *   - 已 finalize：幂等直返（once 监听 + finalized 闸双保险）。
+   * 与超时同挂 j.timer2 槽：两者并发武装时后写覆盖句柄、先写的定时器仍会触发，
+     但其回调（killForce try/catch + finalize 幂等）无副作用，与既有双武装行为一致。
+   */
+  private onJobAbort(j: JobInternal): void {
+    if (j.finalized) return;
+    j.abortSignal = null;
+    j.abortListener = null;
+    if (!j.started) {
+      j.forceStatus = 'killed';
+      this.finalize(j);
+      return;
+    }
+    const sh = this.shells.get(shellKeyOf(j.record.sessionId, j.record.consoleName));
+    if (sh === undefined || sh.currentJob !== j) {
+      j.forceStatus = 'killed';
+      this.finalize(j);
+      return;
+    }
+    j.killPhase = 'grace';
+    try {
+      sh.proc.killGraceful();
+    } catch {
+      // 壳已亡：exit 路由会收场
+    }
+    j.timer2 = setTimeout(() => {
+      j.killPhase = 'force';
+      try {
+        sh.proc.killForce();
+      } catch {
+        // 同上
+      }
+      this.finalize(j);
+    }, this.graceMs);
+  }
+
+  /**
    * job 收终态（幂等闸，见 JobInternal.finalized）。状态映射见文件头「状态映射
    * 约定」；async-notify 恰一次；回投抑制条件 = downgraded 字段已置或 disposed。
    */
   private finalize(j: JobInternal): void {
     if (j.finalized) return;
     j.finalized = true;
+    // P2-A：回合级取消监听摘除（防信号长持 job 泄漏；已触发者 once 自摘，此为幂等兜底）。
+    if (j.abortListener !== null && j.abortSignal !== null) {
+      try {
+        j.abortSignal.removeEventListener('abort', j.abortListener);
+      } catch {
+        // 跨域/已失效信号：忽略
+      }
+      j.abortSignal = null;
+      j.abortListener = null;
+    }
     if (j.timer1 !== null) {
       clearTimeout(j.timer1);
       j.timer1 = null;

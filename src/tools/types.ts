@@ -52,6 +52,17 @@ export interface ToolExecFace {
       header?: { cwd?: string };
     };
   };
+  /**
+   * 回合级取消信号（P2-A，2026-11-08）：宿主 execute 收到的 exec 恒带
+   * `signal: AbortSignal`（0.2.1-rc.5 实装核对：@deepseek-ai/dsh-tools
+   * lib/types/index.d.ts `ToolExecutionInput.signal`——「Required caller-owned
+   * cancellation for this invocation」，经 ToolExecution/ToolRunContext 透传到
+   * execute 的 exec；KB tools.md「Async work must observe or forward exec.signal」
+   * 与实装一致）。本结构化最小面声明为可选：测试/旧宿主桩可缺省，桥接侧按
+   * undefined 防御。异步工具必须观察或转发本信号，使回合中止时在途工作可达
+   * 静默（console_run 桥进 ConsoleHost.run → 两段杀收 killed）。
+   */
+  signal?: AbortSignal;
 }
 
 /** 注册器面（ctx.tools.register 原始形状）。 */

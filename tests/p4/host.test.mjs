@@ -28,6 +28,9 @@
  *      在途 killed 不回投 + run/status 拒绝 + dispose 幂等
  *  18  进程 seam：spawn error 候选回退（pwsh→powershell）；候选全灭 → job failed 不炸池
  *  19  §9.4 jobsDirOf seam / fallback 路径（<root>/fallback/jobs）+ 目录自动建
+ *  20  §8.1 回合级取消（P2-A）：sync 在途 abort → 两段杀序 + killed + exitCode=null + 壳出池
+ *  21  §8.1 回合级取消：提交时已 aborted → 不 spawn 直接 killed 不占池；async 回执不标 accepted；signal 形状防呆
+ *  22  §8.1 回合级取消：排队中 abort → 出队收 killed、池坑/队列槽即还、串行链不被占
  *
  * 运行：npm run build 后 `node --test "tests/p4/host.test.mjs"`。fake 进程 + 注入
  * 时钟双驱动；sync 用例模式 = 先起 run promise → 等 fake 写入 → 应答 → 再 await
@@ -775,5 +778,94 @@ test('§9.4 咬合：jobsDirOf seam 供目录；null 回退 <fallbackRoot>/fallb
   } finally {
     host2.dispose();
     tmp2.cleanup();
+  }
+});
+
+// ---------- 20/21/22 §8.1 回合级取消（P2-A：spec.signal 桥接） ----------
+
+test('§8.1 回合级取消（P2-A）：sync 在途命令 abort → 两段杀序 + killed + exitCode=null + 壳出池', async () => {
+  const tmp = withTmp();
+  const f = fakeSpawnFactory({ pwsh: { forceExitCode: 137 } }); // 真实进程被强杀必发 exit → 壳出池
+  const host = new ConsoleHost({ now: makeClock().now, spawn: f.factory, jobsDirOf: () => tmp.jobsDir, isWindows: true, graceMs: 20 });
+  try {
+    const ac = new AbortController();
+    const resultPromise = host.run({ sessionId: 's1', command: 'hang-forever', mode: 'sync', signal: ac.signal });
+    const p = await waitFor(() => f.spawned[0], 'spawn');
+    await answerInit(p);
+    await waitWrites(p, 2); // 命令已提交、在途
+    ac.abort();             // 回合中止 → 取消级联（KB tools.md：observe or forward exec.signal）
+    const result = await resultPromise; // 工具 Promise 即刻落定（不等命令自然完成/超时）
+    assert.deepEqual(p.kills, ['graceful', 'force'], '两段杀调用序（语义同两段超时）');
+    assert.equal(result.status, 'killed');
+    assert.equal(result.exitCode, null);
+    // 壳已亡出池：下条命令新壳（持久态随壳丢失，同超时击杀口径）
+    const rp2 = host.run({ sessionId: 's1', command: 'after-abort' });
+    const p2 = await waitFor(() => f.spawned[1], 'respawn');
+    await answerInit(p2);
+    await answerCommand(p2, 1);
+    const r2 = await rp2;
+    assert.equal(r2.status, 'completed');
+  } finally {
+    host.dispose();
+    tmp.cleanup();
+  }
+});
+
+test('§8.1 回合级取消：提交时已 aborted → 不 spawn 直接 killed 不占池；async 回执不标 accepted；signal 形状防呆', async () => {
+  const tmp = withTmp();
+  const f = fakeSpawnFactory();
+  const host = new ConsoleHost({ now: makeClock().now, spawn: f.factory, jobsDirOf: () => tmp.jobsDir, isWindows: true });
+  try {
+    const ac = new AbortController();
+    ac.abort();
+    const r = await host.run({ sessionId: 's1', command: 'never-runs', signal: ac.signal });
+    assert.equal(f.spawned.length, 0, '取消的调用不再 spawn（协作式静默：不执行已取消的工作）');
+    assert.equal(r.status, 'killed');
+    assert.equal(r.exitCode, null);
+    assert.equal(r.accepted, undefined, 'sync 结果形态无 accepted 字段');
+    const receipt = await host.run({ sessionId: 's1', command: 'never-runs-async', mode: 'async', signal: ac.signal });
+    assert.equal(receipt.status, 'killed');
+    assert.equal(receipt.accepted, undefined, '从未受理执行 → 不标 accepted（受理语义诚实）');
+    assert.equal(f.spawned.length, 0);
+    await assert.rejects(() => host.run({ sessionId: 's1', command: 'x', signal: 'nope' }), /AbortSignal/, 'signal 非信号形状 → TypeError 防呆（run 是 async，拒绝走 rejects）');
+  } finally {
+    host.dispose();
+    tmp.cleanup();
+  }
+});
+
+test('§8.1 回合级取消：排队中 abort → 出队收 killed、池坑/队列槽即还、串行链不被占', async () => {
+  const tmp = withTmp();
+  const f = fakeSpawnFactory();
+  const host = new ConsoleHost({ now: makeClock().now, spawn: f.factory, jobsDirOf: () => tmp.jobsDir, isWindows: true, maxJobs: 1 });
+  try {
+    const r1 = await host.run({ sessionId: 's1', command: 'first', mode: 'async' });
+    const p = await waitFor(() => f.spawned[0], 'spawn');
+    await answerInit(p);
+    await waitWrites(p, 2);
+    const ac = new AbortController();
+    const r2 = await host.run({ sessionId: 's1', command: 'queued-doomed', mode: 'async', signal: ac.signal });
+    assert.equal(r2.status, 'queued');
+    assert.equal(r2.accepted, true, '排队受理（此刻尚未中止，正常受理语义）');
+    ac.abort(); // 排队中中止 → 出队收 killed
+    await settle(10);
+    const st = host.status(r2.jobId, 0);
+    assert.equal(st.done, true);
+    assert.equal(st.job.status, 'killed');
+    assert.equal(st.job.exitCode, null);
+    assert.equal(p.writes.length, 2, '被取消件未提交过命令（writes=init+first 命令）');
+    // 队列槽已还：新命令照常受理，且不排在被取消件之后
+    const r3 = await host.run({ sessionId: 's1', command: 'third', mode: 'async' });
+    assert.equal(r3.accepted, true);
+    p.emitOut(SENT(0)); // first 完成 → 队首放行
+    await waitWrites(p, 3);
+    assert.equal(b64Of(p.writes[2]), 'third', '串行链不被已取消件占用');
+    p.emitOut(SENT(0));
+    await settle(20);
+    assert.equal(host.status(r3.jobId, 0).job.status, 'completed');
+    assert.notEqual(r1.jobId, r2.jobId);
+  } finally {
+    host.dispose();
+    tmp.cleanup();
   }
 });

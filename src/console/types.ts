@@ -58,6 +58,10 @@ export interface JobSpec {
   /** 超时 ms（两段：前段优雅杀/POSIX SIGTERM，宽限期后 kill -9。Windows 优雅段
    *  实况 = taskkill /pid 不带 /F——对无头 pwsh 实为 no-op，宽限期后恒靠强杀收场）。 */
   timeoutMs?: number;
+  /** 回合级取消信号（P2-A，2026-11-08）：中止 → 两段杀收 killed（终态语义同超时
+   *  路径）；提交时已 aborted → 不执行直接 killed；排队中中止 → 出队收 killed。
+   *  缺省 = 无回合级取消（行为与 v0.20.7 逐位一致）。 */
+  signal?: AbortSignal;
   /** 工具返回的尾部行数（缺省 40）。 */
   tailLines?: number;
   /** async-notify 模式的完成回调载荷由内核组装，本字段仅供壳层透传关联回 id。 */
