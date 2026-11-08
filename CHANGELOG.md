@@ -1,5 +1,93 @@
 # Changelog
 
+## 0.20.8（全量审计 2026-11-08 修复批：P2×4 调度可用性/契约 + P3 修 12 项 + 收口）
+
+> 2026-11-08。审计报告 `reports/全量审计-2026-11-08-v0.20.7.md`（入库 af9917d）
+> 的修复批：P2 四项全修 + P3 修 12 项跳 4 项（#7/#18/#15/发布前置，理由见报告
+> 「六、修复回写」）+ 版本收口。终验：908/908（P2 批后）→ 916/916 全绿、build/
+> selfcheck 15 项、smoke 29/29、shellcheck 21 项。
+
+### P2（调度可用性硬伤 + 两契约，四笔独立提交）
+
+- **P2-C 令牌桶校准窗宽钳上限（1f98082）**：calibrateWindow 两形态（Retry-After
+  头源 / 观察间隔估计源）统一钳 [·, 600000]（对齐 aimd `OBSERVED_INTERVAL_MAX_MS`，
+  两处互指注释、桶内零依赖就地常量）——此前 429 + `Retry-After: 86400`（每日配额
+  型）把补币纪元钉到次日，setRate/tick 均不重置纪元、admin 热调救不回，该 upstream
+  全部请求排队到 deadline 被杀且无进程内恢复路径。回归 3 例（钳位恢复/两形态一致/
+  短窗不缩）。
+- **P2-D 多 key 冷却恢复唤醒（379d9fb）**：onTick 每 unit 采样 effectiveSemLimit
+  存快照，较上拍升高即 pump（幂等）——多 key 全冷却 semCap=0 时 pump 不进循环，
+  KeyPool 复活惰性无事件驱动 pump，恢复后队列存货仍被 QUEUE_TIMEOUT 全灭；与 §19
+  park 门兜底唤醒同拍两面互不干扰。回归 2 例（恢复拍齐泵出/持平降低拍不误触发）。
+- **P2-B budgetEnforce 非法值响亮忽略（3c7efea）**：parseBudgetEnforce 此前仅认
+  true/'true' 其余静默 false（`"on"`/1 配了开关真拦不了一点且零告警），违反自家
+  DESIGN §14.1 响亮忽略契约——现非法值恰一行 stderr 后仍按 false；false/'false'/
+  显式 null = 合法显式关、键缺失静默。回归 1 例（6 非法值告警 + 7 合法输入零告警）。
+- **P2-A 工具取消契约（15e3957）**：ToolExecFace 增 `signal?: AbortSignal` 并经
+  console_run 桥进 ConsoleHost.run——回合中止时 sync 在途命令两段杀收 killed，工具
+  Promise 即刻落定（此前被拖到命令自然完成/超时）。rc.5 实装核对：dsh-tools
+  `ToolExecutionInput.signal`「Required caller-owned cancellation」，恒存在，与 KB
+  文档一致。三落点：提交时已 aborted=不执行直接 killed（不 spawn 不占池）；排队中
+  中止=出队收 killed；在途中止=两段杀（终态语义同超时击杀）。回归 5 例（host 3 +
+  工具桥 2）。
+
+### P3（修 12 项，按域分组提交）
+
+- **#8 taskmgr GET/SSE 无 token 读面 Host 回环硬锚**：token===null 时非 loopback
+  Host 一律 401（GET 快照 + SSE 持流双路由）——堵 DNS rebinding 跨源读任务快照
+  （简单请求无 CORS 预检无 Origin 可锚）；带 token 的鉴权路径不受影响。回归：
+  rebinding 401/回环放行/带 token 正交三段。
+- **#9 client.js SSE 重建竞态**：rebuild() 先清 reopenTimer 再开新连接——token
+  自举落在退避窗内时挂起定时器到点会漏出第二条 EventSource（双连接双帧、close 只
+  关最新一条）。回归：mock 时钟下退避窗内自举→无双连接→重建后退避照常自续。
+- **#16 work-steal/escalate 混合大小写别名静默 no-op**：pool 侧成员 id 恒小写归一，
+  两路对 cfg.upstreams 裸查 miss → 特性失效；提成 `upstreamKeyOfMember` 回映射
+  （先精确后小写、大小写保持）三路统一（池路由/work-steal/escalate），审计 from/to
+  记实键。回归：mixedCase 拓扑两条端到端（改派真实生效 + 升级 key/baseUrl 不错位）。
+- **#17 watchdog 迭代中 splice**：watchdog 扫描改快照副本迭代——同身份子队列 ≥2
+  件同拍到期双件齐结（此前第二件索引前移被跳过、延后一拍 250ms）。回归 2 例
+  （双件齐结/重复拍幂等）。
+- **#5 壳层审计卸载卫生**：dispose 体 bus.dispose() 前补 `shellAudit.dispose()`
+  （循环冲到缓冲清空）——卸载瞬间缓冲尾行（BUDGET_WARN/MODULE_TOGGLE 等）不再丢，
+  与网关侧 audit 的 disposeAll 对称。
+- **#10 status 路由 method 闸**：GET/HEAD 放行、其余 405（鉴权后、Bearer 核验前；
+  denied-401 仍先行）——与动作口/admin 口「鉴权后 405」防线对称。桩请求测试面
+  随之带真实 method。
+- **#19 isDumpShaped 形状防呆**：`timestamps: null` / `profile: {}` / 深层缺件
+  （typeof null === 'object' 过掉首道 null 闸后直接下钻会 TypeError 经 filter
+  逃逸）一律安全判 false（宁缺不错）。回归 1 例（6 种畸形形态 + 好拍不毒化）。
+- **#6 status subsystems.mounts 披露面**：mountOnService 一次性挂载取舍的实况——
+  tools/webServer（两路由注册面取与）/systemPrompt 三急挂面挂载态进 status 载荷，
+  服务重建后「功能消失」可从 status 直接判读。
+- **#12 lock 版本漂移**：gen-version.mjs 顺手同步 package-lock.json 顶版本
+  （build 必经路径、幂等、lock 缺席/损坏不阻断），`npm install --package-lock-only`
+  实测 reconcile 与手改结果逐字节一致。
+- **#13 @types/node ^22**：engines node>=21 的类型面覆盖（devDeps；build 零错）。
+- **#14 cordis.patch.yml usageInjection 随包值 'off'**：收敛「中性缺省」声明与
+  实值的自相矛盾（此前 auto 等于替所有用户上游开启 include_usage 注入）；auto 留
+  给 profile 层覆盖条目。
+- **漂移批（#1/#2/#3/#4/#11）**：aimd.ts:89 头解析注释、gateway core/index 头注
+  旧 gateway.js、tests 十处头注旧路径（upstream-admin/p8×4/p5×2/stats×2/e-gates）、
+  docs 四件（INTEGRATION 分工表/budget-limits-notes/telemetry-notes×2/rt3-notes
+  落点表）+ DESIGN.md 三处（§14 表头注/B7 载体/发版纪律）——一律「当时实录 + 括注
+  现行」口径；gateway/config.ts 响亮忽略头注措辞对齐实况（§14.1 清单内 9+预算组逐键
+  告警、其余键宽解析静默回缺省系有意收窄）。
+- **明确不修（备案）**：#7（MixAdapter.resolveModel signal 参数——纯内存查表无可
+  取消窗口）、#18（DeliveryLedger 驱逐后迟到计 unattributed——方向保守）、#15
+  （engines.dsh 0.2.2-rc.x 覆盖——桌面升 0.2.2 时抬下界，已固化 version-contract
+  测试）、发布前置（repository.url/homepage/README npm 链接——阻塞于无 git 远程）。
+
+### 收口
+
+- package.json/VERSION → 0.20.8（gen-version 同步 package-lock 顶版本）；README
+  对齐（usageInjection 随包值/budgetEnforce 解析口径/status 路由新面）；审计报告
+  追加「六、修复回写」逐项 fixed(hash)/skipped(理由)。
+- 测试面修复记录：taskmgr-route 新用例原写法 await SSE 流 `end`（持流永不 end →
+  整测挂死）改响应头即收 + destroy 断流；P3-10 上线后四处直调 status handler 的
+  桩请求补 method；scheduler/watchdog 计数断言改走 admission 事件
+  （statsSnapshot 不透出 admissionTimeout）；client mock timers enable 只认
+  'setTimeout'（clearTimeout 连带 mock）且退避时长按指数翻倍实况取 2000ms。
+
 ## 0.20.7（结构优化批：目录域化重排 + util 共享层 + 死代码清除——零功能变更）
 
 > 2026-11-08。纯重构批：删冗余、共享化重复实现、拆巨型文件、目录按域重排。

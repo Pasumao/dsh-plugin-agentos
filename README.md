@@ -156,7 +156,7 @@ dsh 用户的默认姿势就是让 agent 装插件——下面这段可直接复
 | 键 | 预置/缺省 | 说明 |
 |---|---|---|
 | `port` | 8391 | 网关监听端口 |
-| `usageInjection`（顶层键） | 内建缺省 off，随包预置 auto | `auto` = 流式请求注入 `stream_options.include_usage`（上游须支持，否则身份台账 tokens 恒 0、面板 tok/s 全零）；⚠️ 放 `gateway:` 块内会被静默忽略 |
+| `usageInjection`（顶层键） | 内建缺省 off，随包预置 off（v0.20.8 起） | `auto` = 流式请求注入 `stream_options.include_usage`（上游须支持，否则身份台账 tokens 恒 0、面板 tok/s 全零）；⚠️ 放 `gateway:` 块内会被静默忽略。随包值收敛回 'off'（中性缺省），确需注入在 profile 层 config 覆盖条目写 `usageInjection: 'auto'` |
 | `upstreams.<alias>.baseUrl` | — | 上游端点 origin |
 | `upstreams.<alias>.apiKeyEnv` | — | 凭据引用名（`ctx.credentials` ref 或同名环境变量），**推荐**；经 credentials 按请求解析，插件不经手明文 |
 | `upstreams.<alias>.apiKey` | — | 内联明文，仅本地测试便捷，⚠️ 随配置落盘 |
@@ -170,7 +170,7 @@ dsh 用户的默认姿势就是让 agent 装插件——下面这段可直接复
 | `gateway.watchdogMs` / `drainMs` | 随包预置 60000 / 5000 | watchdog 判 504 窗 / 优雅停机排水窗 |
 | `retry.gate1MaxAttempts` / `maxTotalAttempts` / `absorb429Max` | 随包预置 3 / 6 / 3 | 重试三层上限 |
 | `budget.dayLimitTokens` / `taskLimitTokens` / `weights` | 不限 | 日/任务限额与记账权重；热调 `POST /scheduler/admin/config`（免重启，重启后回配置值；weights 刻意不可热切） |
-| `budgetEnforce` | false | true = 超限真拦（503 `BUDGET_BLOCKED`）；false = 影子告警不拦。超限唯一恢复路径 = 本地时区日切 |
+| `budgetEnforce` | false | true/'true' = 超限真拦（503 `BUDGET_BLOCKED`）；false/'false' = 影子告警不拦；其余值响亮忽略（stderr 一行告警后按 false，v0.20.8 起）。超限唯一恢复路径 = 本地时区日切 |
 | `logDir` | 不配 = 纯内存 | 落盘目录（scheduler.ndjson / budget-day.json / agentos-mix.json / agentos-upstreams.json / agentos-modules.json / gateway-token.txt） |
 
 **单账号纪律**：单 upstream = 单账号一个插槽——并发是 per-upstream 信号量，同账号开两个
@@ -224,7 +224,7 @@ gateway 网关 / taskmgr·console·mem·mix·tools 功能域 / util 共享叶子
 | `src/gateway/index.ts` | standalone CLI |
 | `src/shell/` | 壳层件（拆自 index.ts）：budget-gates（§29.4-2 预算闸门全套）/ task-actions（面板 11 动作派发链，显式 deps 注入） |
 | `src/util/` | 共享叶子层：num（数值归一族）/ err（errText）/ timer（sleep/sleepUnref）/ http（eqConstantTime）/ atomic-fs（FsIo + temp+rename 原子写） |
-| `src/index.ts` | dsh 插件壳：webServer 可选探测（`ctx.get('webServer')`，无服务得 undefined）+ `/agentos/status` 诊断路由 + effect 优雅停机 + §12.4 降级（`npm run shellcheck` 21 项） |
+| `src/index.ts` | dsh 插件壳：webServer 可选探测（`ctx.get('webServer')`，无服务得 undefined）+ `/agentos/status` 诊断路由（GET/HEAD 之外的 method 405；`subsystems.mounts` 披露 tools/webServer/systemPrompt 三急挂面挂载态）+ effect 优雅停机 + §12.4 降级（`npm run shellcheck` 21 项） |
 
 ## 出网透明表
 
