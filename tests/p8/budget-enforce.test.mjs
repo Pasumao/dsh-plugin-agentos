@@ -144,6 +144,34 @@ test('①d 开关解析从宽：true/\'true\' → on，其余（缺失/false/\'f
   assert.equal(parseBudgetEnforce({ budgetEnforce: 'true' }), true)
 })
 
+test('①e P2-B 响亮忽略：键存在但值非法（\'on\'/1/\'1\'/[]/{}/NaN）→ 恰一行 stderr 告警且仍按 off；合法值/缺省零告警', () => {
+  const orig = process.stderr.write.bind(process.stderr)
+  const lines = []
+  process.stderr.write = (chunk) => { lines.push(String(chunk)); return true }
+  try {
+    // 非法值：行为不变（off）+ 每值恰一行告警（含键名，可定位配置手滑）
+    for (const v of ['on', 1, '1', [], {}, Number.NaN]) {
+      const before = lines.length
+      assert.equal(parseBudgetEnforce({ budgetEnforce: v }), false, `非法值 ${String(v)} 仍按 off（宁可不拦、不可误拦）`)
+      assert.equal(lines.length, before + 1, `非法值 ${String(v)} 恰一条告警（修复前静默）`)
+      assert.ok(lines[before].includes('budgetEnforce'), '告警含键名')
+      assert.ok(lines[before].includes('ignored'), '告警标明响亮忽略')
+    }
+    // 合法值（true/'true'/false/'false'/显式 null）与键缺失：零告警
+    const before = lines.length
+    assert.equal(parseBudgetEnforce({ budgetEnforce: true }), true)
+    assert.equal(parseBudgetEnforce({ budgetEnforce: 'true' }), true)
+    assert.equal(parseBudgetEnforce({ budgetEnforce: false }), false)
+    assert.equal(parseBudgetEnforce({ budgetEnforce: 'false' }), false)
+    assert.equal(parseBudgetEnforce({ budgetEnforce: null }), false, '显式 null = 合法显式关（同 parseBudgetLimits 口径）')
+    assert.equal(parseBudgetEnforce({ budgetEnforce: undefined }), false, '键缺失 = 缺省，静默')
+    assert.equal(parseBudgetEnforce(undefined), false, 'config 非对象 = 缺省，静默')
+    assert.equal(lines.length, before, '合法值/缺省零告警（不刷屏）')
+  } finally {
+    process.stderr.write = orig
+  }
+})
+
 // ================= ②③④⑤ 闸门本体（工厂直驱，注入时钟） =================
 
 test('② 超限（day-limit）：allowed:false + retryAfterMs=到本地午夜（整数、≥1000）；每次拦截一行 BUDGET_BLOCK', () => {

@@ -17,8 +17,12 @@ const stderr = (line: string): void => { process.stderr.write(`[agentos] ${line}
 
 /**
  * budgetEnforce 开关解析（缺省 false = 影子只告警，行为零变化）。布尔解析从宽
- * （queueDeadlineMode 三元先例的布尔版）：`true` / `'true'` → on，其余——含
- * 键缺失、false、'false'、'1'、1——一律 off（宁可不拦，不可误拦）。客户端配置
+ * （queueDeadlineMode 三元先例的布尔版）：`true` / `'true'` → on；合法显式关 =
+ * false / 'false' / 显式 null（同 parseBudgetLimits 的显式 null 口径）；键缺失 =
+ * 缺省静默。其余（'on'、1、'1'、对象、数组等）= 非法值 → **响亮忽略**（P2-B，
+ * 2026-11-08，DESIGN §14.1 响亮忽略清单明文含 budgetEnforce 非法值）：行为仍按
+ * off 处理（宁可不拦，不可误拦），但必出一行 stderr 告警——此前静默回 false，
+ * `budgetEnforce: "on"` 配了限额却真拦不了一点且零告警。客户端配置
  * 表单说明：`budgetEnforce`（boolean，缺省 false）——「预算准入拦截开关：开启后
  * token 预算用尽的身份在网关准入前被拒（503 BUDGET_BLOCKED，Retry-After=到当日
  * 预算窗重置）；关闭则只告警不拦截（影子闸门）」。
@@ -26,7 +30,13 @@ const stderr = (line: string): void => { process.stderr.write(`[agentos] ${line}
 export function parseBudgetEnforce(raw: unknown): boolean {
   if (raw === null || typeof raw !== 'object') return false
   const v = (raw as Record<string, unknown>)['budgetEnforce']
-  return v === true || v === 'true'
+  if (v === true || v === 'true') return true
+  if (v === undefined) return false // 键缺失 = 缺省，静默（缺省零告警口径不变）
+  if (v === false || v === 'false' || v === null) return false // 合法显式关
+  // P2-B 响亮忽略：非法值一行告警后按 false 处理（行为不变、必出告警）。
+  const shown = typeof v === 'string' ? `'${v}'` : String(v)
+  stderr(`budgetEnforce: invalid value ${shown}, ignored (§14.1 loud-ignore) — treated as false (shadow warn-only)`)
+  return false
 }
 
 /** parseBudgetLimits 解析结果：invalid 非空 = 有键被「响亮忽略」（apply 侧统一落 stderr）。 */
