@@ -233,3 +233,41 @@ test('H2-d 指纹回声：QUEUE_TIMEOUT（调度核 timeout 路径）记 echo �
     assert.equal(ry.status, 200, '对照件 Y 随后放行（不参与回声提级）')
   } finally { await env.stop(); await env.cleanup() }
 })
+
+// ---------- AG-7/AG-16 回归（全量审计 2026-11-07 调度内核批） ----------
+
+test('H2-AG7 watchdog 504 竞速后：后台转发不再向上游发第二发（killed 终止 Gate1 重试）', async () => {
+  // watchdog race 落败的 fwdP：首发在 killTimer destroy 时以 killed=true 收场。
+  // 修复前 killed 不参与可重试判定 → Gate1 退避后第二发照打上游（hold mock
+  // total=2，实测跑满时长、token 照计）；修复后 killed 终止 → 上游恒 1 发。
+  const env = await startEnv({ gateway: { admissionTimeoutMs: 30000, watchdogMs: 300 } })
+  try {
+    const r = await env.call() // 空载直达 slot → hold → watchdog 504
+    assert.equal(r.status, 504, 'WATCHDOG 504（竞速前置）')
+    await env.mock.release().catch(() => {}) // 不管用：hold 队列已空也无害
+    await wait(1200) // 覆盖 Gate1 首档退避（500ms±抖动）+ 第二发到达窗口
+    assert.equal(env.mock.st.total, 1, `上游只收到 1 发（收到 ${env.mock.st.total} 发 = 修复后仍有泄漏）`)
+  } finally { await env.stop(); await env.cleanup() }
+})
+
+test('H2-AG16 排水封顶：drain 预算耗尽仍有活跃连接 → 强制断连，停机时长不越过预算量级', async () => {
+  // 在途请求挂在上游（watchdogMs 缺省 600s 不会击杀）→ drain 预算 300ms 内等不到
+  // 归零。修复前 server.close() 继续等所有活跃连接（§13.2 排水预算不封顶，实测
+  // 可拖满 watchdogMs 600s）；修复后 closeAllConnections 强制断连，close 即刻兑现。
+  const env = await startEnv({ gateway: { admissionTimeoutMs: 30000, drainMs: 300 } })
+  try {
+    const abort = new AbortController()
+    const h = env.call({ signal: abort.signal }).catch(() => undefined) // 在途挂住（hold）
+    await wait(150)
+    assert.equal(env.mock.st.total, 1, '前置：请求已到上游并 hold')
+    const t0 = Date.now()
+    await env.gw.close()
+    const elapsed = Date.now() - t0
+    assert.ok(elapsed < 5000, `close 在预算量级完成（elapsed=${elapsed}ms；修复前被活跃连接拖死）`)
+    abort.abort()
+    await env.stop()
+    const rows = await env.audit()
+    assert.ok(rows.some((e) => e.event === 'drain-force'), 'drain-force 审计行在场（§13.2 封顶语义成立）')
+    assert.ok(rows.some((e) => e.event === 'drain-end' && e.forced === true), 'drain-end 行携带 forced 标记')
+  } finally { await env.stop(); await env.cleanup() }
+})

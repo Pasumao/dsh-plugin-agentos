@@ -58,28 +58,34 @@ async function startFakeUpstream(name, { delayMs = 0, plan = {} } = {}) {
   return { name, port: server.address().port, seen, close }
 }
 
-/** 每用例自起一套：3 个 mock upstream + 随机端口网关 + 审计/统计读取面。 */
-async function startEnv({ littleDelayMs = 300, big1DelayMs = 80, big2DelayMs = 0, big1Plan = {} } = {}) {
-  const little1 = await startFakeUpstream('little1', { delayMs: littleDelayMs })
+/** 每用例自起一套：3 个 mock upstream + 随机端口网关 + 审计/统计读取面。
+ * distinctKeys：每 upstream 独立 apiKeyEnv（KEY_<NAME>）——验证「key 发给了
+ * 正确的 baseUrl」（AG-3）；little1Plan / gate1MaxAttempts：escalate 用例定制。 */
+async function startEnv({ littleDelayMs = 300, big1DelayMs = 80, big2DelayMs = 0, big1Plan = {}, little1Plan = {}, distinctKeys = false, gate1MaxAttempts = 1 } = {}) {
+  const little1 = await startFakeUpstream('little1', { delayMs: littleDelayMs, plan: little1Plan })
   const big1 = await startFakeUpstream('big1', { delayMs: big1DelayMs, plan: big1Plan })
   const big2 = await startFakeUpstream('big2', { delayMs: big2DelayMs })
   const logDir = await mkdtemp(join(tmpdir(), 'agentos-wsgw-'))
+  if (distinctKeys) {
+    for (const n of ['little1', 'big1', 'big2']) process.env[`KEY_${n.toUpperCase()}`] ??= `key-${n}`
+  }
+  const envOf = (name) => (distinctKeys ? `KEY_${name.toUpperCase()}` : 'DS_KEY')
   const gw = await startGateway(normalizeConfig({
     port: 0, // 随机端口（从返回的 started.port 取实际值）
     adminToken: 'wsgw-test-admin',
     logDir,
     rpm: null, // 停用令牌桶：排队语义全部由 sem/queue 驱动，排除桶节奏噪声
     upstreams: {
-      little1: { baseUrl: `http://127.0.0.1:${little1.port}`, apiKeyEnv: 'DS_KEY' },
-      big1: { baseUrl: `http://127.0.0.1:${big1.port}`, apiKeyEnv: 'DS_KEY' },
-      big2: { baseUrl: `http://127.0.0.1:${big2.port}`, apiKeyEnv: 'DS_KEY' },
+      little1: { baseUrl: `http://127.0.0.1:${little1.port}`, apiKeyEnv: envOf('little1') },
+      big1: { baseUrl: `http://127.0.0.1:${big1.port}`, apiKeyEnv: envOf('big1') },
+      big2: { baseUrl: `http://127.0.0.1:${big2.port}`, apiKeyEnv: envOf('big2') },
     },
     pools: {
       little: { members: ['little1'], class: 'little' },
       big: { members: ['big1', 'big2'], class: 'big' },
     },
     gateway: { mode: 'enforce', concurrency: 1, admissionTimeoutMs: 5000, deadlineMs: 15000, drainMs: 2000 },
-    retry: { gate1MaxAttempts: 1, maxTotalAttempts: 2, absorb429Max: 2 },
+    retry: { gate1MaxAttempts, maxTotalAttempts: Math.max(2, gate1MaxAttempts + 1), absorb429Max: 2 },
   }))
   const base = `http://127.0.0.1:${gw.port}`
   const call = (alias, marker, opts = {}) => fetch(`${base}/${alias}/v1/chat/completions`, {
@@ -376,6 +382,54 @@ test('work-steal g: borrowed 请求 429 吸收重试仍在 big 上、borrow 全�
     assert.equal(absorbs.length, 1)
     assert.equal(absorbs[0].upstream, 'big1') // 吸收记账在被借成员上
     assert.equal(events.some((e) => e.event === 'cache_migrate'), false)
+  } finally {
+    await env.stop()
+    await env.cleanup()
+  }
+})
+
+test('AG-3 escalate: 5xx 升级后记账落在坑位实际持有的旧 alias、big 的 key 发给 big 的 baseUrl', async () => {
+  // little1 对 e1 两发都 500（gate1=2 穷尽，返回形态）→ escalate → big1 200。
+  // 修复前三重错位：① drop 在 tryEscalate 改写 effectiveAlias 之后 → release 记到
+  // big1（little busy 永漏 1、big busy 计负）；② effectiveUpstream 不同步 → 下一轮
+  // 转发把 big1 的 key 发给 little1 的 baseUrl（审计 upstream 也错记）。
+  const env = await startEnv({
+    distinctKeys: true,
+    gate1MaxAttempts: 2,
+    little1Plan: { e1: [{ status: 500 }, { status: 500 }] },
+    big1DelayMs: 20,
+  })
+  try {
+    // 池路由需先成立（多池下成员路径须带 x-agentos-pool 头，pickPool 才命中）——
+    // 与 work-steal a-g 同口径；escalate 在池路由（routedPoolId）之上触发。
+    const r = await env.call('little1', 'e1', { pool: true })
+    assert.equal(r.status, 200)
+    assert.equal(await contentOf(r), 'ok:big1:e1') // 升级后落在 big1 成员
+    // key/baseUrl 一致性：little1 两发都是自己的 key；big1 一发是 big 的 key
+    const littleHits = env.little1.seen.filter((s) => s.marker === 'e1')
+    assert.equal(littleHits.length, 2, 'Gate1 两发都打 little1（修复前第二发改发 little 的 baseUrl 却带 big 的 key）')
+    for (const h of littleHits) assert.equal(h.auth, 'Bearer key-little1')
+    const bigHits = env.big1.seen.filter((s) => s.marker === 'e1')
+    assert.equal(bigHits.length, 1)
+    assert.equal(bigHits[0].auth, 'Bearer key-big1', '升级后 big 的 key 发给 big 的 baseUrl')
+
+    const st = await env.stats()
+    assert.equal(st.scheduler.upstreams.little1.busy, 0, 'little1 busy 归零（drop 先于 alias 切换，释放落在旧 alias）')
+    assert.equal(st.scheduler.upstreams.big1.busy, 0, 'big1 busy 归零（修复前被错记 release → 计负）')
+    assert.equal(st.affinity.pools.big.bindings, 1, '绑定随迁到 big 池（applyEscalation）')
+
+    await env.stop()
+    const events = await env.audit()
+    const esc = events.filter((e) => e.event === 'escalate')
+    assert.equal(esc.length, 1)
+    assert.equal(esc[0].from, 'little1')
+    assert.equal(esc[0].to, 'big1')
+    const migrates = events.filter((e) => e.event === 'cache_migrate')
+    assert.equal(migrates.length, 1) // 绑定随迁恰一次
+    assert.equal(migrates[0].why, 'escalate')
+    const reqLine = events.filter((e) => e.event === 'REQUEST' && e.outcome === 'ok')
+    assert.equal(reqLine.length, 1)
+    assert.equal(reqLine[0].upstream, 'big1', '终态 REQUEST 行记升级后的成员')
   } finally {
     await env.stop()
     await env.cleanup()

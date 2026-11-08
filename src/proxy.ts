@@ -492,6 +492,14 @@ export async function forwardWithRetry(
   for (;;) {
     attempt++;
     const r = (await forwardOnce(args)) as ForwardResultDetail;
+    // AG-7：killed（killTimer 已 destroy 请求）→ 终止重试、立即返回。watchdog
+    // 竞速落败的后台转发（协调器侧 504 已交付、本 Promise 结果被丢弃）由此不再
+    // 向上游发起下一发——旧逻辑 killed 只作归因标记不参与可重试判定，第二发
+    // 照发（计费泄漏）。返回形态（而非抛 GATE1_EXHAUSTED）：killTimer 与协调器
+    // 的 watchdog race 同刻（同用 args.deadlineMs），若在此抛出会以微任务时序
+    // 抢跑 race，把协调器已定的 504 WATCHDOG 翻成 502 帧（H2-b 竞速回归）；
+    // 终态归 WATCHDOG 由协调器按 r.killed 判定收口。
+    if (r.killed === true) return r;
     const transport = r.transportError === true;
     // 429 一律立即返回（§5.13「429 不走重试通道」）：吸收/透传由协调器决定。
     // 0.2.1 前写成 `r.status !== 429 && !r.retryable` ——429 落进重试分支，

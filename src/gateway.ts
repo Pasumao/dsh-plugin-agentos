@@ -640,7 +640,18 @@ function rawPassthrough(
         },
       )
       up.on('error', () => {
-        try { res.writeHead(502, { 'content-type': 'application/json' }); res.end('{"error":{"code":"UPSTREAM_FAILED"}}') } catch { /* 忽略 */ }
+        // AG-17：中途上游错误时响应头可能已随 upRes 首块转发（headersSent）——
+        // 此时 writeHead 抛 ERR_HTTP_HEADERS_SENT 被吞，客户端悬挂到超时。
+        // 头未出 → 正常出 502 错误帧；头已出 → 就地收尾（无法再改状态码，
+        // 只能结束响应防悬挂）。
+        try {
+          if (!res.headersSent) {
+            res.writeHead(502, { 'content-type': 'application/json' })
+            res.end('{"error":{"code":"UPSTREAM_FAILED"}}')
+          } else if (!res.writableEnded) {
+            res.end()
+          }
+        } catch { /* 忽略 */ }
         finish()
       })
       req.pipe(up)
@@ -968,8 +979,17 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
       if (u.drainMs !== undefined && u.drainMs > drainBudgetMs) drainBudgetMs = u.drainMs
     }
     while (inFlight > 0 && Date.now() - t0 < drainBudgetMs) await delay(20)
+    // AG-16：排水预算封顶——预算耗尽仍有活跃连接（SSE 长流可拖满 watchdogMs
+    // 600s），server.close() 会继续等所有连接自然结束，§13.2「排水预算」实际
+    // 不封顶停机时长。强制断开全部活动连接让 close 回调即刻兑现；预算内自然
+    // 归零则不惊动任何在途（行为与原实现逐位一致）。
+    const forced = inFlight > 0
+    if (forced) {
+      audit.write({ event: 'drain-force', inFlight })
+      try { server.closeAllConnections() } catch { /* Node <18.2 无此 API：退回等待 close 回调 */ }
+    }
     await new Promise<void>((resolve) => { server.close(() => resolve()) })
-    audit.write({ event: 'drain-end', inFlight, elapsedMs: Date.now() - t0 })
+    audit.write({ event: 'drain-end', inFlight, elapsedMs: Date.now() - t0, ...(forced ? { forced: true } : {}) })
   }
 
   const disposeAll = async (): Promise<void> => {
@@ -1290,30 +1310,47 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
      * 与 work-steal 的交互（设计内，无需特判，§5.8.2「单向升级不做降级」）：
      * 改派后 currentMemberClass 已是 big → decideEscalation 以 current-not-little
      * 自然拒绝——被借到 big 的请求不再降级、也不再二次升级/二次借用。
+     *
+     * AG-3 拆分：决策（escalateTarget，无副作用）与生效（commitEscalate，改写
+     * alias/upstream/绑定）两步——返回形态的调用点必须「先 drop 旧 alias 的坑位
+     * 记账、再 commit 切 alias」（对齐 Gate1 抛出形态的正确顺序）；反序会把
+     * drop 的 release 记到新 alias（big busy 计负、little busy 永漏）。
      */
-    const tryEscalate = (): boolean => {
-      if (poolEntries.length === 0 || escalated || routedPoolId === null) return false
+    const escalateTarget = (): { memberId: string; poolId: string; fromPool: string; upstream: UpstreamConfig; priorityAfter: 'high' } | null => {
+      if (poolEntries.length === 0 || escalated || routedPoolId === null) return null
       const decision = poolMgr.decideEscalation({
         attempt: cfg.retry.gate1MaxAttempts,
         currentMemberClass: memberClassOf(effectiveAlias),
         bigAvailable: true,
       })
-      if (!decision.escalate) return false
+      if (!decision.escalate) return null
       const target = poolMgr.pickEscalateTarget(routedPoolId)
       const targetUpstream = target !== null ? cfg.upstreams[target.memberId] : undefined
-      if (target === null || targetUpstream === undefined || apiKeyOf(targetUpstream) === undefined) return false
+      if (target === null || targetUpstream === undefined || apiKeyOf(targetUpstream) === undefined) return null
+      return { memberId: target.memberId, poolId: target.poolId, fromPool: routedPoolId, upstream: targetUpstream, priorityAfter: decision.priorityAfter }
+    }
+    const commitEscalate = (t: NonNullable<ReturnType<typeof escalateTarget>>): void => {
       const migration = poolMgr.applyEscalation({
         key: bindingKey,
-        fromPool: routedPoolId,
+        fromPool: t.fromPool,
         fromMember: effectiveAlias,
-        toPool: target.poolId,
-        toMember: target.memberId,
+        toPool: t.poolId,
+        toMember: t.memberId,
       })
       if (migration !== null) audit.write({ event: 'cache_migrate', ...migration })
-      audit.write({ event: 'escalate', from: effectiveAlias, to: target.memberId, attempt: cfg.retry.gate1MaxAttempts })
-      effectiveAlias = target.memberId
-      priority = decision.priorityAfter
+      audit.write({ event: 'escalate', from: effectiveAlias, to: t.memberId, attempt: cfg.retry.gate1MaxAttempts })
+      effectiveAlias = t.memberId
+      // AG-3：同步换 upstream——下一轮转发按 effectiveUpstream.baseUrl 拼 URL、
+      // 按 effectiveAlias 挑 KeyPool；只改 alias 不改 upstream 会把新池的 key
+      // 发给旧池的 baseUrl（且 per-upstream retry/killAfterMs 全部错读旧池）。
+      effectiveUpstream = t.upstream
+      priority = t.priorityAfter
       escalated = true
+    }
+    const tryEscalate = (): boolean => {
+      const t = escalateTarget()
+      if (t === null) return false
+      commitEscalate(t)
       return true
     }
 
@@ -1499,6 +1536,15 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
         // 内层循环 = §29.4-15 auth failover：401/403 → 停用该 key、换下一可用
         // key 于同一 slot 内重发（Gate1 之外、不重新排队；有界 = 可用 key 数，
         // 全部换尽则把 401/403 照常透传给客户端）。
+        // AG-7 终态收口：killTimer（proxy 侧，同用 args.deadlineMs）与 watchdog
+        // race 同刻竞速，killed=true = 请求已被 destroy——无论 race 谁先出结果，
+        // 终态统一按 §6.3 WATCHDOG 504 收场（finishWatchdog）；fwdP 已由 proxy
+        // killed 终止 Gate1 重试，不再有第二发（计费泄漏闭合）。
+        const finishWatchdog = (): void => {
+          drop('timeout-kill')
+          audit.write({ event: 'REQUEST', outcome: 'WATCHDOG', upstream: effectiveAlias, identity, priority, queuedMs, deadlineMs: args.deadlineMs, ...roleField })
+          writeFrame(res, { status: 504, code: 'WATCHDOG', detail: `request exceeded watchdogMs=${args.deadlineMs} (T2${effectiveUpstream.killAfterMs !== undefined ? ', per-upstream killAfterMs' : ''})` })
+        }
         let r
         for (;;) {
           args.apiKey = keyPick?.value ?? ''
@@ -1510,12 +1556,17 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
             ])
             if (winner.kind === 'watchdog') {
               void fwdP.catch(() => { /* 后台转发结果丢弃 */ })
-              drop('timeout-kill')
-              audit.write({ event: 'REQUEST', outcome: 'WATCHDOG', upstream: effectiveAlias, identity, priority, queuedMs, deadlineMs: args.deadlineMs, ...roleField })
-              writeFrame(res, { status: 504, code: 'WATCHDOG', detail: `request exceeded watchdogMs=${args.deadlineMs} (T2${effectiveUpstream.killAfterMs !== undefined ? ', per-upstream killAfterMs' : ''})` })
+              finishWatchdog()
               return
             }
             r = winner.v
+            if ((r as import('./proxy.js').ForwardResultDetail).killed === true) {
+              // killTimer 微早于 race 定时器：result 形态到手但请求已被 destroy
+              //（502/空体的 killed 载荷对客户端无意义）——按 WATCHDOG 同款收场，
+              // 不走 5xx 透传/escalate（§6.3 kill 归因；请求已超 T2，重发无意义）。
+              finishWatchdog()
+              return
+            }
           } catch (e) {
             const frame = frameOf(e)
             drop(frame ? outcomeOfCode(frame.code) : 'rate-limited')
@@ -1611,9 +1662,18 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
         }
 
         // ---- P2.5 反馈升级：Gate1 终态 5xx（返回形态）→ 换 big 重发一次 ----
-        if (r.status >= 500 && tryEscalate()) {
-          drop('upstream-5xx')
-          continue
+        // AG-3：drop 必须先于升级生效（对齐 Gate1 抛出形态的正确顺序）——
+        // commitEscalate 会改写 effectiveAlias，drop 若在其后会把本轮坑位的
+        // release 记到新 alias（big busy 计负、little busy 永漏）。决策先行
+        // 保证「确定升级才提前释放」：升级不可行时不提前 drop，落回正常回写
+        // 路径按 fwdDetail 补终态记账（行为与原实现逐位一致，不重复释放）。
+        if (r.status >= 500) {
+          const esc = escalateTarget()
+          if (esc !== null) {
+            drop('upstream-5xx')
+            commitEscalate(esc)
+            continue
+          }
         }
 
         // ---- §5.5 通道二采样 + 正常回写（终态反馈按状态分类，§5.7）----

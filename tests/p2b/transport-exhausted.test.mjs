@@ -159,3 +159,37 @@ test('BUG-2 ⑥: 网关层 e2e——dead upstream → 502 + x-agentos-error: GAT
     }
   }
 })
+
+test('AG-7: killed（killAfterMs destroy）→ 终止重试不发第二发（watchdog 竞速后台转发计费泄漏回归）', async () => {
+  // 上游挂起不响应 → killTimer（deadlineMs=200ms）destroy → killed=true。
+  // 修复前：killed 只作归因标记不参与可重试判定 → Gate1 退避后第二发照发
+  //（watchdog 竞速落败的后台转发由此多打一发、跑满时长、token 照计）。
+  let hits = 0
+  const srv = createServer((req, res) => {
+    hits++
+    req.resume() // 挂起：永不 writeHead
+  })
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r))
+  try {
+    const port = srv.address().port
+    // 返回形态（非抛 GATE1_EXHAUSTED）：killTimer 与协调器 watchdog race 同刻，
+    // 抛出会以微任务时序抢跑 race 翻转 504（H2-b 竞速）——终态 WATCHDOG 由协调器
+    // 按 r.killed 收口（gateway 侧 finishWatchdog）。
+    const r = await forwardWithRetry({
+      upstream: { baseUrl: `http://127.0.0.1:${port}`, apiKeyEnv: 'DS_KEY' },
+      apiKey: 'k',
+      method: 'POST',
+      targetUrl: `http://127.0.0.1:${port}/v1/chat/completions`,
+      headers: { 'content-type': 'application/json' },
+      body: Buffer.from('{}'),
+      deadlineMs: 200,
+    }, 3)
+    assert.equal(r.killed, true, 'killTimer destroy 归因标记在场')
+    assert.equal(r.status, 502, 'killed 载荷 = 被destroy 的合成 502（协调器不透传，改出 504 WATCHDOG）')
+    await new Promise((r) => setTimeout(r, 600)) // 覆盖 Gate1 首档退避窗（base 500ms ± 抖动）
+    assert.equal(hits, 1, '上游只收到 1 发（修复前第二发照发）')
+  } finally {
+    srv.closeAllConnections?.()
+    await new Promise((r) => srv.close(() => r()))
+  }
+})

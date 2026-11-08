@@ -139,3 +139,48 @@ test('A-D2: 池 id 路径寻址 /<poolId>/v1/chat/completions 走池；非调度
     }
   })
 })
+
+test('AG-17: 直通（§5.10）中途上游错误 → 头已出时就地收尾，客户端不悬挂', async () => {
+  // 上游先回 200 头 + 部分 body，随后毁 socket——此时 rawPassthrough 的 res 已
+  // headersSent（upRes.pipe 已开始），up 'error' 里 writeHead(502) 抛
+  // ERR_HTTP_HEADERS_SENT 被吞 → 客户端悬挂到超时（修复前）。修复后：头已出 →
+  // res.end() 就地终结 chunked 流，客户端拿到确定性流尾。
+  await withTmp(async (logDir) => {
+    const upstream = createServer((req, res) => {
+      req.resume()
+      req.on('end', () => {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.write('{"partial":')
+        setTimeout(() => { res.socket?.destroy() }, 50) // 中途毁上游响应
+      })
+    })
+    await new Promise((r) => upstream.listen(0, '127.0.0.1', r))
+    try {
+      const cfg = normalizeConfig({
+        port: 0, adminToken: 'ag17-admin', logDir, rpm: null,
+        upstreams: { mock: { baseUrl: `http://127.0.0.1:${upstream.address().port}`, apiKeyEnv: 'DS_KEY' } },
+        gateway: { mode: 'enforce', concurrency: 2, admissionTimeoutMs: 5000, watchdogMs: 10000, drainMs: 500 },
+      })
+      const gw = await startGateway(cfg)
+      try {
+        // /v1/embeddings 非 scheduled 端点 → §5.10 直通
+        const res = await fetch(`http://127.0.0.1:${gw.port}/mock/v1/embeddings`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ input: 'x' }),
+        })
+        assert.equal(res.status, 200, '部分响应头已透出（headersSent 前置成立）')
+        const body = await Promise.race([
+          res.text(),
+          new Promise((_, rej) => setTimeout(() => rej(new Error('AG-17: 客户端悬挂——中途上游错误后响应流未终结')), 3000)),
+        ])
+        assert.equal(body, '{"partial":', '已透出的部分 body 原样到达，流正常终结（不悬挂）')
+      } finally {
+        await gw.close()
+      }
+    } finally {
+      upstream.closeAllConnections?.()
+      await new Promise((r) => upstream.close(() => r()))
+    }
+  })
+})
