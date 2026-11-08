@@ -332,3 +332,57 @@ test('mix adapter: 外层零重试策略 + providerInfo 命名', () => {
   assert.equal(info.id, MIX_PROVIDER_ID)
   assert.equal(info.name, 'AgentOS 混合通道')
 })
+
+// ================= P3-19：cache 字段计账 + aborted 独立桶 =================
+
+test('P3-19 markDone：cacheRead/cacheWrite 累计 + aborted 不计 ok/errors；signal 中止不再计入 ok', async () => {
+  const upstreams = new Map([
+    ['glm-main', {
+      provider: 'glm-main', displayName: 'GLM', baseUrl: 'https://x',
+      models: [{ id: 'glm-5.3', name: 'GLM-5.3' }],
+      autoModel: 'glm-5.3', concurrency: 2, enabled: true,
+    }],
+  ]);
+  const scheduler = new MixScheduler();
+  scheduler.setLimit('glm-main', 2);
+
+  // 正常完成 + cache 字段（usage chunk 带 cacheReadTokens/cacheWriteTokens）
+  {
+    const adapter = createMixAdapter({
+      upstreams: () => upstreams,
+      scheduler,
+      llmStream: () => (async function* () {
+        yield { type: 'usage', usage: { inputTokens: 10, outputTokens: 5, cacheReadTokens: 100, cacheWriteTokens: 7 } };
+        yield { type: 'finish', reason: { kind: 'stop' } };
+      })(),
+      stderr: () => {},
+    }, RT);
+    await collect(adapter, { ...BASE_OPTIONS, sessionId: 'sess-c1' });
+  }
+  // 用户中止：signal aborted（生成器被 .return() 正常收尾的形态）——此前计入 ok
+  {
+    const ac = new AbortController();
+    const adapter = createMixAdapter({
+      upstreams: () => upstreams,
+      scheduler,
+      llmStream: () => (async function* () {
+        yield { type: 'usage', usage: { inputTokens: 3, outputTokens: 1 } };
+        ac.abort();
+        yield { type: 'finish', reason: { kind: 'stop' } };
+      })(),
+      stderr: () => {},
+    }, RT);
+    try {
+      for await (const c of adapter.stream({ ...BASE_OPTIONS, sessionId: 'sess-c2', signal: ac.signal })) void c;
+    } catch { /* 中止形态可能是 throw，两种都合法 */ }
+  }
+  const s = scheduler.snapshot()['glm-main'];
+  assert.equal(s.requests, 2);
+  assert.equal(s.ok, 1, '只有正常完成计 ok');
+  assert.equal(s.aborted, 1, 'P3-19：中止独立计（此前静默计入 ok）');
+  assert.equal(s.errors, 0);
+  assert.equal(s.cacheReadTokens, 100, 'P3-19：cacheRead 计账（计费输入三字段口径）');
+  assert.equal(s.cacheWriteTokens, 7, 'P3-19：cacheWrite 计账');
+  assert.equal(s.inputTokens, 13);
+  assert.equal(s.outputTokens, 6);
+});

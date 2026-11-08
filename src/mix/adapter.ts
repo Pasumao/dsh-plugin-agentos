@@ -41,8 +41,9 @@ export interface MixAdapterDeps {
   stderr: (line: string) => void;
 }
 
-/** usage chunk 的宽松视图（字段缺失按 0 记）。 */
-function usageOf(chunk: unknown): { inputTokens: number; outputTokens: number } | null {
+/** usage chunk 的宽松视图（字段缺失按 0 记；P3-19 补 cache 两字段——计费输入
+ * 三字段口径 input+cacheRead+cacheWrite，漏计即少报）。 */
+function usageOf(chunk: unknown): { inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheWriteTokens: number } | null {
   if (chunk === null || typeof chunk !== 'object') return null
   const u = (chunk as Record<string, unknown>)['usage']
   if (u === null || typeof u !== 'object') return null
@@ -50,8 +51,10 @@ function usageOf(chunk: unknown): { inputTokens: number; outputTokens: number } 
   const num = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? Math.round(v) : 0)
   const inputTokens = num(e['inputTokens'])
   const outputTokens = num(e['outputTokens'])
-  if (inputTokens === 0 && outputTokens === 0) return null
-  return { inputTokens, outputTokens }
+  const cacheReadTokens = num(e['cacheReadTokens'])
+  const cacheWriteTokens = num(e['cacheWriteTokens'])
+  if (inputTokens === 0 && outputTokens === 0 && cacheReadTokens === 0 && cacheWriteTokens === 0) return null
+  return { inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens }
 }
 
 function isFinishError(chunk: unknown): boolean {
@@ -67,11 +70,18 @@ function zeroRetryPolicy(): ResolvedRetryPolicy {
   return { mode: 'normal', maxRetries: 0, retryableCodes: [], initialDelayMs: 0, maxDelayMs: 0, jitterRatio: 0 }
 }
 
-/** auto 模型在单上游上的落点（autoModel 优先，回退首个模型；无模型 = 不可执行）。 */
-function autoModelOf(u: MixUpstream, LlmErrorCtor: DshLlmRuntime['LlmError']): string {
+/** auto 模型在单上游上的落点（autoModel 优先，回退首个模型；无模型 = 不可执行）。
+ *  P3-26：autoModel 失配（导入刷新后模型表不含它）回退首模型改为 **响亮**——
+ *  stderr 告警一行，执行照常（不因陈旧决策炸 turn），但不再静默。 */
+function autoModelOf(u: MixUpstream, LlmErrorCtor: DshLlmRuntime['LlmError'], stderr: (line: string) => void): string {
   if (u.autoModel !== null && u.models.some((m) => m.id === u.autoModel)) return u.autoModel
   const first = u.models[0]
-  if (first !== undefined) return first.id
+  if (first !== undefined) {
+    if (u.autoModel !== null) {
+      stderr(`mix autoModel "${u.autoModel}" 不在 "${u.provider}" 当前模型表内——回退首个模型 "${first.id}"（面板重新设置 autoModel 或重新导入）`)
+    }
+    return first.id
+  }
   throw new LlmErrorCtor(`混合上游 "${u.provider}" 没有可用模型（导入为空），无法执行智能调度请求`, 'MIX_NO_MODEL')
 }
 
@@ -181,7 +191,7 @@ export function createMixAdapter(
         if (chosen === undefined) {
           throw new LlmError('混合通道选源失败（无可用上游）', 'MIX_NO_UPSTREAM')
         }
-        target = { provider: chosen.provider, model: autoModelOf(chosen, LlmError) }
+        target = { provider: chosen.provider, model: autoModelOf(chosen, LlmError, deps.stderr) }
       }
       if (target.provider === MIX_PROVIDER_ID) {
         // 自引用防护：混合上游目录永不收录 agentos-mix 自身（导入侧已滤）。
@@ -192,7 +202,14 @@ export function createMixAdapter(
       if (aborted()) {
         throw new LlmError('分发前已中止', 'ABORTED')
       }
-      await deps.scheduler.acquire(target.provider)
+      try {
+        await deps.scheduler.acquire(target.provider)
+      } catch (e: unknown) {
+        // P3-16：等位 flush（dropProvider）拒绝此前用普通 Error——llm 归一化按
+        // code 映射，普通 Error 落 UNKNOWN。此处翻成契约码 MIX_NO_UPSTREAM 上抛
+        // （调度器保持 dsh-llm 零依赖，翻译在本层做）。
+        throw new LlmError((e as Error)?.message ?? '混合上游已移除，排队中的请求中止', 'MIX_NO_UPSTREAM')
+      }
       if (aborted()) {
         deps.scheduler.release(target.provider)
         throw new LlmError('排队中已中止', 'ABORTED')
@@ -201,6 +218,8 @@ export function createMixAdapter(
       let ok = true
       let inputTokens = 0
       let outputTokens = 0
+      let cacheReadTokens = 0
+      let cacheWriteTokens = 0
       try {
         const delegated: Record<string, unknown> = { ...options, provider: target.provider, model: target.model }
         for await (const raw of deps.llmStream(delegated)) {
@@ -209,6 +228,8 @@ export function createMixAdapter(
           if (usage !== null) {
             inputTokens += usage.inputTokens
             outputTokens += usage.outputTokens
+            cacheReadTokens += usage.cacheReadTokens
+            cacheWriteTokens += usage.cacheWriteTokens
           }
           if (isFinishError(chunk)) ok = false
           yield chunk
@@ -217,7 +238,10 @@ export function createMixAdapter(
         ok = false
         throw e
       } finally {
-        deps.scheduler.markDone(target.provider, ok, inputTokens, outputTokens)
+        // P3-19：用户中止（signal 已 abort——生成器被 .return() 正常收尾或迭代
+        // 中抛 AbortError 两形态都落这里）独立计 aborted，不再静默计入 ok。
+        const wasAborted = aborted()
+        deps.scheduler.markDone(target.provider, ok && !wasAborted, wasAborted, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens)
         deps.scheduler.release(target.provider)
       }
     }

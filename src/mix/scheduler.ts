@@ -22,7 +22,7 @@ interface Slot {
 }
 
 function emptyStats(): MixUpstreamStats {
-  return { busy: 0, requests: 0, ok: 0, errors: 0, inputTokens: 0, outputTokens: 0, lastUsedAt: 0 }
+  return { busy: 0, requests: 0, ok: 0, errors: 0, aborted: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, lastUsedAt: 0 }
 }
 
 export class MixScheduler {
@@ -170,15 +170,19 @@ export class MixScheduler {
     c.lastUsedAt = Date.now()
   }
 
-  markDone(provider: string, ok: boolean, inputTokens: number, outputTokens: number): void {
+  /** P3-19：aborted 独立计（不计 ok 不计 errors）；cache 字段照 TokenUsage 三字段口径。 */
+  markDone(provider: string, ok: boolean, aborted: boolean, inputTokens: number, outputTokens: number, cacheReadTokens = 0, cacheWriteTokens = 0): void {
     // 在途期间上游被 dropProvider 清退：记账跳过，不复活幽灵条目（counter 若
     // 在此重建，清退上游的统计会残留在 snapshot 里直到进程结束）。
     if (!this.slots.has(provider)) return
     const c = this.counter(provider)
-    if (ok) c.ok += 1
+    if (aborted) c.aborted += 1
+    else if (ok) c.ok += 1
     else c.errors += 1
     c.inputTokens += inputTokens
     c.outputTokens += outputTokens
+    c.cacheReadTokens += cacheReadTokens
+    c.cacheWriteTokens += cacheWriteTokens
   }
 
   /** 统计快照（busy 从信号量槽位取——名额占用的单一事实源）。 */
@@ -195,9 +199,16 @@ export class MixScheduler {
     return out
   }
 
+  /** 该上游的在绑会话数（面板「上游」页；P3-15：过期绑定不入数并顺手清除——
+   *  TTL 过期条目要等 resolveBinding 触碰才删，此前 boundCount 恒计入虚高）。 */
   boundCount(provider: string): number {
+    const now = Date.now()
     let n = 0
-    for (const hit of this.bindings.values()) {
+    for (const [session, hit] of this.bindings) {
+      if (now - hit.at > BIND_TTL_MS) {
+        this.bindings.delete(session)
+        continue
+      }
       if (hit.provider === provider) n += 1
     }
     return n

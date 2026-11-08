@@ -42,8 +42,13 @@ export interface MixUpstreamStats {
   requests: number;
   ok: number;
   errors: number;
+  /** P3-19：被用户中止的请求数（不计 ok 也不计 errors——此前静默计入 ok）。 */
+  aborted: number;
   inputTokens: number;
   outputTokens: number;
+  /** P3-19：缓存读/写字段（dsh-llm TokenUsage 计费输入三字段口径，漏计少报）。 */
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
   /** 最近一次被选中执行的时刻 ms（0 = 从未）。 */
   lastUsedAt: number;
 }
@@ -72,8 +77,10 @@ export interface MixStatusView {
   upstreams: MixViewEntry[];
 }
 
-/** mix-upstream-set 动作的面板 patch（白名单逐键）。 */
+/** mix-upstream-set 动作的面板 patch（白名单逐键；P3-26：补 autoModel——类型
+ * 此前与 index.ts 实际白名单漂移，客户端类型面少一键）。 */
 export interface MixUpstreamPatch {
   enabled?: boolean;
   concurrency?: number;
+  autoModel?: string | null;
 }

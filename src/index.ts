@@ -509,11 +509,23 @@ export function apply(ctx: HostContext, config: unknown): void {
   const mixUpstreams = mixLoaded.upstreams
   const mixScheduler = new MixScheduler()
   for (const [p, u] of mixUpstreams) mixScheduler.setLimit(p, u.concurrency)
-  const mixFace: { registered: boolean; note: string; replace: (() => void) | null } = {
+  // AG-29/P3-27：注册态绑定 llm 实例身份 + 在刷护栏——mixFace.registered 此前是
+  // 一次性标志，llm 服务重建（cordis inject「服务变化即重跑回调」）后旧注册随旧
+  // 服务消亡、新注册永不发生（面板 registered:true 与真值翻转，replace 静默吃
+  // REGISTRATION_DISPOSED）。registeredOnLlm 记注册所挂实例，实例变了才重挂；
+  // registering 挡探测+inject 同 tick 双入口竞态（输家此前会覆盖 note 残留）。
+  // AG-30：release = registerAdapter 的 disposer——注册 effect 挂在 **llm 服务
+  // 自己的 ctx**（dsh-llm lib/index.js registerAdapter = this.ctx.effect(...)，
+  // 实证），不随本插件卸载——插件重载后旧闭包实例继续接单、重注册恒
+  // DUPLICATE_ADAPTER。清理面显式释放。
+  const mixFace: { registered: boolean; note: string; replace: (() => void) | null; release: (() => void) | null } = {
     registered: false,
     note: 'llm-absent',
     replace: null,
+    release: null,
   }
+  let mixRegisteredOnLlm: unknown = null
+  let mixRegistering = false
   /**
    * dsh provider 目录现读。AG-6：`listProviders()` 实况只回 `{id,name}`
    * （dsh-llm lib/index.js listProviders = adapters.map(({provider}) => ({...provider}))，
@@ -526,7 +538,7 @@ export function apply(ctx: HostContext, config: unknown): void {
    */
   const mixProvidersOf = async (): Promise<Array<{ provider: string; displayName: string; baseUrl: string | null; models: number }>> => {
     try {
-      const llm = ctx.get('llm') as { listProviders?: () => unknown; listModels?: (provider: string) => Promise<unknown> } | null | undefined
+      const llm = ctx.get('llm') as { listProviders?: () => unknown; listModels?: (provider: string) => Promise<unknown>; listConfigurableProviders?: () => unknown } | null | undefined
       const list = llm !== null && typeof llm === 'object' && typeof llm.listProviders === 'function'
         ? llm.listProviders()
         : null
@@ -565,7 +577,7 @@ export function apply(ctx: HostContext, config: unknown): void {
    *  手工增量。合并逻辑抽为纯函数 mergeMixImport（mix/store.ts，单测锁定）。 */
   const mixImport = async (): Promise<{ ok: boolean; imported?: number; reason?: string; warning?: string }> => {
     try {
-      const llm = ctx.get('llm') as { listProviders?: () => unknown; listModels?: (provider: string) => Promise<unknown> } | null | undefined
+      const llm = ctx.get('llm') as { listProviders?: () => unknown; listModels?: (provider: string) => Promise<unknown>; listConfigurableProviders?: () => unknown } | null | undefined
       if (llm === null || typeof llm !== 'object' || typeof llm.listProviders !== 'function') {
         return { ok: false, reason: 'llm service absent (dsh llm 未挂载)' }
       }
@@ -589,12 +601,48 @@ export function apply(ctx: HostContext, config: unknown): void {
         }
       }))
       const { imported, entries, retired } = mergeMixImport(enriched, mixUpstreams)
+      // AG-31：清退交叉核对——「适配器路由瞬时缺席」（llm 服务重建/适配器重挂
+      // 窗口）不等于「目录删除」，直接清退会把用户决策字段（concurrency/
+      // autoModel）一并冲掉并落盘。被清退者再查 listConfigurableProviders（第二
+      // 目录源），在场者保留旧条目；两个目录都查不到才真清退。目录查询面缺席
+      // （旧宿主形态）时退一步：listProviders 整表为空 = 疑似瞬时视图，跳过清退。
+      let retiredFinal = retired
+      const confIds = new Set<string>()
+      let confReadable = false
+      if (retired.length > 0 && typeof llm.listConfigurableProviders === 'function') {
+        try {
+          const conf = llm.listConfigurableProviders() as unknown
+          if (Array.isArray(conf)) {
+            confReadable = true
+            for (const c of conf) {
+              if (c === null || typeof c !== 'object') continue
+              const ce = c as Record<string, unknown>
+              const id = typeof ce['id'] === 'string' ? ce['id'] : typeof ce['provider'] === 'string' ? ce['provider'] : null
+              if (id !== null) confIds.add(id)
+            }
+          }
+        } catch { confReadable = false }
+      }
+      if (retired.length > 0) {
+        if (confReadable) {
+          const rescued = retired.filter((p) => confIds.has(p)) // 第二目录仍在场 = 瞬时缺席，保留旧条目
+          retiredFinal = retired.filter((p) => !confIds.has(p)) // 两目录都缺席 = 真删除
+          for (const p of rescued) {
+            const prev = mixUpstreams.get(p)
+            if (prev !== undefined) entries.set(p, prev)
+          }
+        } else if (list.length === 0) {
+          retiredFinal = []
+          for (const [p, u] of mixUpstreams) entries.set(p, u)
+          stderr('mix-import: directory returned empty view — retirement skipped (transient? AG-31)')
+        }
+      }
       mixUpstreams.clear()
       for (const [p, u] of entries) {
         mixUpstreams.set(p, u)
         mixScheduler.setLimit(p, u.concurrency)
       }
-      for (const p of retired) mixScheduler.dropProvider(p)
+      for (const p of retiredFinal) mixScheduler.dropProvider(p)
       let persisted = true
       try {
         await saveMixState(mixOverride, mixUpstreams)
@@ -609,7 +657,7 @@ export function apply(ctx: HostContext, config: unknown): void {
         warning = '全部导入上游的模型目录为空（llm.listModels 缺席或返回空）——auto 将无法选模'
         stderr(`mix-import WARNING: ${warning}`)
       }
-      stderr(`mix-import: ${imported} provider(s) from dsh llm directory${retired.length > 0 ? `, ${retired.length} retired` : ''}${persisted ? '' : ' (persist FAILED)'}`)
+      stderr(`mix-import: ${imported} provider(s) from dsh llm directory${retiredFinal.length > 0 ? `, ${retiredFinal.length} retired` : ''}${persisted ? '' : ' (persist FAILED)'}`)
       return { ok: true, imported, ...(warning !== undefined ? { warning } : {}) }
     } catch (e: unknown) {
       return { ok: false, reason: String((e as Error)?.message ?? e) }
@@ -617,12 +665,18 @@ export function apply(ctx: HostContext, config: unknown): void {
   }
   /** 虚拟 provider 注册（llm 服务在/晚挂均可；动态 import dsh-llm，包缺席 fail-open 禁用）。 */
   const tryRegisterMixAdapter = async (): Promise<void> => {
-    if (mixFace.registered || disposed) return
+    if (disposed) return
+    const llm = ctx.get('llm') as Partial<LlmRuntimeFace> | null | undefined
+    if (llm === null || typeof llm !== 'object' || typeof llm.registerAdapter !== 'function' || typeof llm.stream !== 'function') {
+      return // 还没挂：等 ctx.inject 急挂或下次探测
+    }
+    // AG-29：同一 llm 实例已注册 = 幂等返回；实例身份变了（服务重建）才重挂。
+    if (mixFace.registered && mixRegisteredOnLlm === llm) return
+    // P3-27：启动探测 + ctx.inject 同 tick 双入口——在刷期间后到者直接让路
+    //（此前输家会把 note 覆盖成 DUPLICATE_ADAPTER 残留）。
+    if (mixRegistering) return
+    mixRegistering = true
     try {
-      const llm = ctx.get('llm') as Partial<LlmRuntimeFace> | null | undefined
-      if (llm === null || typeof llm !== 'object' || typeof llm.registerAdapter !== 'function' || typeof llm.stream !== 'function') {
-        return // 还没挂：等 ctx.inject 急挂或下次探测
-      }
       const rt: DshLlmRuntime | null = await import('@deepseek-ai/dsh-llm').catch(() => null)
       if (rt === null) {
         mixFace.note = 'dsh-llm-unresolvable (@deepseek-ai/dsh-llm 未安装?)'
@@ -636,14 +690,31 @@ export function apply(ctx: HostContext, config: unknown): void {
       )
       const handle = (llm as LlmRuntimeFace).registerAdapter([MIX_PROVIDER_ID], adapter)
       mixFace.registered = true
+      mixRegisteredOnLlm = llm
       mixFace.note = 'registered'
       mixFace.replace = () => {
-        try { handle.replace([MIX_PROVIDER_ID]) } catch { /* 注册表竞争：模型目录本就动态现读，忽略 */ }
+        try { handle.replace([MIX_PROVIDER_ID]) } catch {
+          // AG-29：注册已随旧 llm 实例消亡——翻回未注册态，下一轮探测/inject 重挂
+          //（模型目录本就动态现读，replace 失败不另外告警）。
+          if (mixRegisteredOnLlm === llm) {
+            mixFace.registered = false
+            mixRegisteredOnLlm = null
+          }
+        }
+      }
+      mixFace.release = () => {
+        // AG-30：显式释放注册（handle 即 disposer）——插件卸载路径调用，防止
+        // 注册 effect 挂在 llm 服务 ctx 上跨插件重载存续（旧闭包继续接单）。
+        mixFace.registered = false
+        mixRegisteredOnLlm = null
+        try { (handle as unknown as () => void)() } catch { /* 已随旧实例释放 */ }
       }
       stderr('mix adapter registered: provider "agentos-mix"（会话右下角出现「AgentOS 混合通道」）')
     } catch (e: unknown) {
       mixFace.note = `register-failed: ${String((e as Error)?.message ?? e)}`
       stderr(`mix adapter register failed: ${mixFace.note}`)
+    } finally {
+      mixRegistering = false
     }
   }
   void tryRegisterMixAdapter()
@@ -660,7 +731,7 @@ export function apply(ctx: HostContext, config: unknown): void {
     upstreams: [...mixUpstreams.values()].map((u) => ({
       ...u,
       stats: mixScheduler.snapshot()[u.provider] ?? {
-        busy: 0, requests: 0, ok: 0, errors: 0, inputTokens: 0, outputTokens: 0, lastUsedAt: 0,
+        busy: 0, requests: 0, ok: 0, errors: 0, aborted: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, lastUsedAt: 0,
       },
       bound: mixScheduler.boundCount(u.provider),
     })),
@@ -1460,6 +1531,11 @@ export function apply(ctx: HostContext, config: unknown): void {
               return { ok: false, action: req.action, key: provider, reason: 'autoModel must be a string or null' }
             }
             autoModel = v['autoModel'] === null || v['autoModel'] === '' ? null : v['autoModel']
+            // P3-26：autoModel 须在当前模型表内（此前无校验 + 执行期静默回退首
+            // 模型——写坏决策无感知）。null = 清除（恢复纯首模型语义，放行）。
+            if (autoModel !== null && !u.models.some((m) => m.id === autoModel)) {
+              return { ok: false, action: req.action, key: provider, reason: `autoModel "${autoModel}" not in models（先重新导入刷新模型表）` }
+            }
           }
           if (enabled !== undefined) u.enabled = enabled
           if (concurrency !== undefined) {
@@ -1907,6 +1983,9 @@ export function apply(ctx: HostContext, config: unknown): void {
     return async () => {
       // AG-9：清理闸置位——晚到的 started.then / ctx.inject 回调全部短路。
       disposed = true
+      // AG-30：显式释放 mix 适配器注册（effect 挂在 llm 服务 ctx，不随本插件
+      // 卸载——不释放则旧闭包实例跨重载继续接单，重注册恒 DUPLICATE_ADAPTER）。
+      mixFace.release?.()
       for (const off of [offActivity, offStop, offDisposed]) {
         if (typeof off === 'function') { try { off() } catch { /* 已被宿主先行卸载 */ } }
       }

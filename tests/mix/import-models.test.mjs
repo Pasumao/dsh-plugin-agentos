@@ -19,7 +19,7 @@
  */
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { EventEmitter } from 'node:events'
@@ -32,10 +32,13 @@ const RT = { LlmAdapter, LlmError }
 const delay = (ms) => new Promise((r) => setTimeout(r, ms))
 
 /** 假宿主：webServer 捕获路由 + services 表（llm 形状 = dsh-llm 实况）。 */
-function fakeHost({ providers, modelsByProvider }) {
+function fakeHost({ providers, modelsByProvider, configurable = null }) {
   const cleanups = []
   const routes = new Map()
   const services = new Map()
+  let regCalls = 0
+  let released = 0
+  const injected = []
   services.set('webServer', {
     register(route) { routes.set(route.path, route.handler); return () => routes.delete(route.path) },
   })
@@ -43,18 +46,29 @@ function fakeHost({ providers, modelsByProvider }) {
     // 实况形状：listProviders 只回 {id,name}（无 baseUrl/models/getModels）。
     listProviders: () => providers.map(({ id, name }) => ({ id, name })),
     listModels: async (provider) => modelsByProvider.get(provider) ?? [],
-    registerAdapter: () => ({ replace() {} }),
+    // AG-31：第二目录源（可配置 provider 注册表）——缺省缺席（旧宿主形态）。
+    ...(configurable !== null ? { listConfigurableProviders: () => configurable } : {}),
+    // AG-29/30：注册间谍——handle 即 disposer（released 计数），replace 空转。
+    registerAdapter: () => {
+      regCalls += 1
+      const h = () => { released += 1 }
+      h.replace = () => {}
+      return h
+    },
     stream: () => { throw new Error('not used in this test') },
   })
   return {
     cleanups,
     routes,
     services,
+    regCalls: () => regCalls,
+    released: () => released,
+    injected,
     ctx: {
       effect(cb) { const r = cb(); if (typeof r === 'function') cleanups.push(r) },
       get: (name) => services.get(name),
       on: () => () => {},
-      inject() {},
+      inject(deps, cb) { injected.push({ deps, cb }) },
     },
   }
 }
@@ -113,10 +127,11 @@ async function actionOf(host, body, token) {
   return { status: res.statusCode, body: JSON.parse(res.bodyText) }
 }
 
-async function statusOf(host) {
+async function statusOf(host, token) {
   const handler = host.routes.get('/agentos/status')
   const res = stubRes()
-  await handler({ headers: {} }, res) // 无 headers 桩 → readonly 档（payload 照常，token 剥离）
+  // P3-29：mix 拓扑段仅 full 档披露——带生成 token 作 Bearer（e14 D1 同口径）。
+  await handler({ headers: token !== undefined ? { authorization: `Bearer ${token}` } : {} }, res)
   return JSON.parse(res.bodyText)
 }
 
@@ -136,7 +151,7 @@ test('AG-6 ①: mix-import 经 llm.listModels 填充模型目录（面板 source
     assert.equal(r.status, 200)
     assert.equal(r.body.ok, true, '导入成功')
     assert.equal(r.body.warning, undefined, 'glm 目录非空 → 无全空警告')
-    const mix = (await statusOf(host)).gatewayConfig.mix
+    const mix = (await statusOf(host, token)).gatewayConfig.mix
     const glm = mix.upstreams.find((u) => u.provider === 'glm')
     assert.ok(glm, 'glm 已入混合上游表')
     assert.deepEqual(glm.models.map((m) => m.id), ['glm-4', 'glm-4-flash'], 'listModels 目录进表')
@@ -199,4 +214,98 @@ test('AG-6 ②: 导入产出的目录喂 adapter，auto 可选到模型（此前
   assert.equal(calls.length, 1, 'auto 落到委托')
   assert.equal(calls[0].provider, 'glm')
   assert.equal(calls[0].model, 'glm-4', 'autoModel null → 回退首个模型（不再 MIX_NO_MODEL）')
+})
+
+// ================= AG-31：清退交叉核对（瞬时缺席 ≠ 目录删除） =================
+
+const prevMixFile = (entries) => JSON.stringify({ kind: 'agentos-mix', upstreams: entries }, null, 2) + '\n'
+
+test('AG-31 ①: listProviders 瞬时空表 + 可配置目录在场 → 保留旧条目（决策字段不丢）', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'agentos-ag31-'))
+  const host = fakeHost({ providers: [], modelsByProvider: new Map(), configurable: [{ id: 'glm' }] })
+  try {
+    await writeFile(join(dir, 'agentos-mix.json'), prevMixFile({
+      glm: { provider: 'glm', displayName: 'GLM', baseUrl: null, models: [{ id: 'glm-4', name: 'GLM-4' }], autoModel: 'glm-4', concurrency: 9, enabled: true },
+    }), 'utf8')
+    const token = await bootApply(host, dir)
+    const r = await actionOf(host, { action: 'mix-import', key: '' }, token)
+    assert.equal(r.status, 200)
+    assert.equal(r.body.ok, true)
+    const mix = (await statusOf(host, token)).gatewayConfig.mix
+    const glm = mix.upstreams.find((u) => u.provider === 'glm')
+    assert.ok(glm, '瞬时空表不清退（适配器重挂窗口）')
+    assert.equal(glm.concurrency, 9, '用户决策字段 concurrency 保留')
+    assert.equal(glm.autoModel, 'glm-4', '用户决策字段 autoModel 保留')
+  } finally {
+    for (const off of host.cleanups) await off().catch(() => {})
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('AG-31 ②: 两个目录都查不到 → 真清退；listConfigurableProviders 缺席 + 空表 → 保守跳过清退', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'agentos-ag31-'))
+  const host = fakeHost({ providers: [], modelsByProvider: new Map(), configurable: [] })
+  try {
+    await writeFile(join(dir, 'agentos-mix.json'), prevMixFile({
+      gone: { provider: 'gone', displayName: 'G', baseUrl: null, models: [], autoModel: null, concurrency: 2, enabled: true },
+    }), 'utf8')
+    const token = await bootApply(host, dir)
+    const r = await actionOf(host, { action: 'mix-import', key: '' }, token)
+    assert.equal(r.body.ok, true)
+    const mix = (await statusOf(host, token)).gatewayConfig.mix
+    assert.ok(!mix.upstreams.some((u) => u.provider === 'gone'), '双目录都缺席 = 真删除，清退')
+  } finally {
+    for (const off of host.cleanups) await off().catch(() => {})
+    await rm(dir, { recursive: true, force: true })
+  }
+
+  const dir2 = await mkdtemp(join(tmpdir(), 'agentos-ag31-'))
+  const host2 = fakeHost({ providers: [], modelsByProvider: new Map(), configurable: null })
+  try {
+    await writeFile(join(dir2, 'agentos-mix.json'), prevMixFile({
+      stay: { provider: 'stay', displayName: 'S', baseUrl: null, models: [], autoModel: null, concurrency: 3, enabled: true },
+    }), 'utf8')
+    const token = await bootApply(host2, dir2)
+    const r = await actionOf(host2, { action: 'mix-import', key: '' }, token)
+    assert.equal(r.body.ok, true)
+    const mix = (await statusOf(host2, token)).gatewayConfig.mix
+    assert.ok(mix.upstreams.some((u) => u.provider === 'stay'), '旧宿主形态（无第二目录源）+ 空表 = 保守跳过清退')
+    assert.equal(mix.upstreams.find((u) => u.provider === 'stay')?.concurrency, 3)
+  } finally {
+    for (const off of host2.cleanups) await off().catch(() => {})
+    await rm(dir2, { recursive: true, force: true })
+  }
+})
+
+// ================= AG-29/30：注册绑定 llm 实例身份 + 卸载显式释放 =================
+
+test('AG-29/30: 实例身份重挂 + 同实例幂等 + dispose 显式释放注册', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'agentos-reg-'))
+  const host = fakeHost({ providers: [{ id: 'glm', name: 'GLM' }], modelsByProvider: new Map([['glm', []]]) })
+  try {
+    const token = await bootApply(host, dir)
+    assert.equal(host.regCalls(), 1, 'apply 时注册恰一次')
+    // cordis inject「服务变化即重跑回调」：同实例重跑 = 幂等（不再注册）
+    for (const { deps, cb } of host.injected) {
+      if (deps[0] === 'llm') cb(host.services.get('llm'))
+    }
+    assert.equal(host.regCalls(), 1, 'AG-29：同一 llm 实例不重注册（一次性标志的病不再犯）')
+    // llm 服务重建（新实例）→ 重挂新注册
+    host.services.set('llm', {
+      ...host.services.get('llm'),
+      listProviders: () => [{ id: 'glm', name: 'GLM' }],
+    })
+    for (const { deps, cb } of host.injected) {
+      if (deps[0] === 'llm') cb(host.services.get('llm'))
+    }
+    await new Promise((r) => setTimeout(r, 80)) // 注册链含动态 import，让微任务落地
+    assert.equal(host.regCalls(), 2, 'AG-29：实例变更后重挂（旧标志不再挡新服务）')
+    // AG-30：插件卸载 → mixFace.release 显式释放（注册 effect 挂 llm 服务 ctx，
+    // 不随本插件卸载——不释放则旧闭包跨重载继续接单）
+    for (const off of host.cleanups) await off().catch(() => {})
+    assert.equal(host.released(), 1, 'dispose 显式释放注册')
+  } finally {
+    for (const off of host.cleanups) await off().catch(() => {})
+    await rm(dir, { recursive: true, force: true })
+  }
 })
