@@ -419,3 +419,36 @@ test('C-P3-6 rotateBytes=null 关闭轮转；注入 fake 无 renameSync 时轮�
   assert.equal(led.snapshot().appendErrors, 0, '关闭轮转：零错误');
   assert.equal(lines.length, 500);
 });
+
+// ---------- P3-17 跨 boot 重放（全量审计最后一条收尾，2026-11-08） ----------
+
+test('P3-17 跨 boot 重放：无主事实 loadExisting 不再累计 unattributed（活路径语义不变）', () => {
+  // boot 1（事发）：活路径无主 deliver/break → 计数 + 落盘（既有语义不变）
+  const f1 = fakeFs();
+  const led1 = new DeliveryLedger({ path: 'fake.ndjson', fs: f1.io, clock: () => 1 });
+  led1.deliver('ghost-1');
+  led1.break('ghost-2', 'left-broken');
+  assert.equal(led1.snapshot().unattributed, 2, '事发 boot 活路径计数语义不变');
+  const file = f1.lines.slice(); // 重启后磁盘上的事实流水
+
+  // boot 2：同一份文件 loadExisting 重放——旧实现每次 boot 重复 +2（persistKinds
+  // 补账实例只有 break 事实时无主率 100%，膨胀随重启次数线性）
+  const f2 = fakeFs();
+  f2.seed(file);
+  const led2 = new DeliveryLedger({ path: 'fake.ndjson', fs: f2.io, clock: () => 2 });
+  led2.loadExisting();
+  assert.equal(led2.snapshot().unattributed, 0, 'P3-17：重放不计数（旧实现此处为 2）');
+
+  // boot 3：再来一次（长驻多重启形态）——恒 0，信号不随 boot 数失真
+  const f3 = fakeFs();
+  f3.seed(file);
+  const led3 = new DeliveryLedger({ path: 'fake.ndjson', fs: f3.io, clock: () => 3 });
+  led3.loadExisting();
+  assert.equal(led3.snapshot().unattributed, 0, '跨 boot 恒定');
+
+  // 单 boot 内活路径计数语义不变：重放后新到的无主事实照计恰一次
+  led2.deliver('ghost-3');
+  assert.equal(led2.snapshot().unattributed, 1, '重放 0 + 活到账 1');
+  // 注：无主事实不入视图（无从幂等）——同一 ghost id 的重复活投递每次照计，
+  // 属既有「按事实计」语义，不在本条收口范围。
+});

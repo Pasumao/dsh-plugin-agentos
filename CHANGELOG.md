@@ -63,6 +63,12 @@
   persistKinds=['break']，DESIGN.md §29.4-4 口径同步修正）+ 台账有界化/轮转；
   P3 内核项：审计 dropped 按行计数/哨兵睡眠唤醒恢复/identityLedger 驱逐纪律/
   Unit 时钟贯通/selfcheck 口径等。
+- **P3-17（全量审计最后一条，本波追补）**：DeliveryLedger 无主事实的
+  unattributed 计数改**只在活记账路径**（deliver/break API）发生——
+  loadExisting 重放路径跳过（同一无主事实事发 boot 已计过一次，每次 boot
+  重放累加 = 跨 boot 重复计数；persistKinds 补账实例只有 break 事实时无主率
+  100%，膨胀随重启次数线性）。事实流水照重放（视图/落盘/join 面不变），
+  单 boot 内活路径计数语义不变。
 - **工程与文档（P3-28/30/31/32/33/34）**：?token= 查询参数折衷理由备案（SSE
   无头通道行业标准 + 回环单机 + 每启动轮换缓解）；engines.node 升 >=21
   （node --test glob 需 Node≥21，与 >=18 口径矛盾收口；桌面捆绑 Node 满足）；

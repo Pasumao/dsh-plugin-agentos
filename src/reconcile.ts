@@ -23,7 +23,9 @@
  *  - 重复 deliver/break 幂等（首次生效——终态不重复落行，重放安全）；
  *    重复 commit 同 id 同理（幂等吸收，duplicates 计数）；
  *  - 无 commit 在案的 deliver/break：事实照落（对账 log 是事实流水），
- *    归入 unattributed 计数（数据质量信号，进 snapshot 不进 perUpstream）；
+ *    活记账路径归入 unattributed 计数（数据质量信号，进 snapshot 不进
+ *    perUpstream）；loadExisting 重放不计数（P3-17：同一无主事实事发 boot
+ *    已计过，每次 boot 重放累加 = 跨 boot 重复计数）；
  *  - fs 可注入（契约面 Pick<typeof import('node:fs'), ...>），缺省真 fs；
  *    path 缺省 = 纯内存模式（不落盘，测试/观测两用）。
  *
@@ -358,9 +360,11 @@ export class DeliveryLedger {
     } else {
       const e = this.view.get(fact.id);
       if (e === undefined) {
-        // load 重放路径撞上无主事实：同样归 unattributed（与 API 路径同口径）。
-        this.unattributedCount++;
-        if (appendAfter) this.appendFact(fact);
+        // P3-17：本分支只有 loadExisting 重放可达（deliver/break API 撞无主事实
+        // 在各自入口内联计数+落盘，不经 applyFact）。无主事实已在事发 boot 计过
+        // 一次 unattributed——重放（每次 boot 一次；persistKinds 补账实例只有
+        // break 事实时无主率 100%）反复累加 = 跨 boot 重复计数、信号失真，跳过
+        // 计数。事实流水照重放（视图/落盘面不变，join 可解释性不受影响）。
         return;
       }
       e.status = fact.kind === 'deliver' ? 'delivered' : 'broken';
