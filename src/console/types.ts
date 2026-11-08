@@ -9,9 +9,11 @@
  *                        async-notify 完成回调 onComplete——steer 回投在壳层，
  *                        内核零 dsh 依赖）
  *   §8.2 持久壳池        每（会话×控制台名）常驻 shell，闲置回收；cwd/环境跨命令保持
- *   §8.2 输出捕获        全量落盘 jobs/<id>.log（轮转）；工具返回只带尾部 N 行 + 路径；
+ *   §8.2 输出捕获        全量落盘 jobs/<id>.log（每 job 独立 append 文件；保留期
+ *                        由 F11 结果 GC 与 scratch TTL 管——不是同文件轮转）；工具
+ *                        返回只带尾部 N 行 + 路径；
  *                        status(jobId, since) 增量读取
- *   §8.2 编码/退出码     Windows UTF-8 输出管道；超时先优雅（Ctrl+C）再 kill；
+ *   §8.2 编码/退出码     Windows UTF-8 输出管道；超时先优雅（§8.2 两段，见下）再 kill；
  *                        PS 命令 Base64(ASCII) 经 Invoke-Expression 提交（CP936 免疫）；
  *                        退出码哨兵读壳自身变量
  *   §8.2 生命周期        结果保留期 23h（F11：严格短于 scratch TTL 24h——同为 24h 会
@@ -53,7 +55,8 @@ export interface JobSpec {
   command: string;
   /** 执行模式，缺省 'sync'。 */
   mode?: ConsoleMode;
-  /** 超时 ms（两段：前段发 Ctrl+C/POSIX SIGTERM 优雅，宽限期后 kill -9）。 */
+  /** 超时 ms（两段：前段优雅杀/POSIX SIGTERM，宽限期后 kill -9。Windows 优雅段
+   *  实况 = taskkill /pid 不带 /F——对无头 pwsh 实为 no-op，宽限期后恒靠强杀收场）。 */
   timeoutMs?: number;
   /** 工具返回的尾部行数（缺省 40）。 */
   tailLines?: number;
@@ -110,9 +113,10 @@ export interface ConsoleStatusResult {
 
 /** §8.2 F12 归档互锁：workspace/session-activity waterfall 上报的在途项。 */
 export interface ArchiveProbeItem {
-  jobId: string;
-  /** 在途时长 ms。 */
-  elapsedMs: number;
+  /** AG-21：对齐 dsh-workspace SessionActivityItem 契约 {id, label?}——jobId 改名 id。 */
+  id: string;
+  /** 人读条目（console 名 + 命令 + 已运行时长；归档拒绝详情渲染用）。 */
+  label: string;
 }
 
 /** §8.2 async-notify 完成回调载荷（壳层据此组装 steer 文本）。 */
@@ -143,7 +147,7 @@ export interface ConsoleHostOptions {
   resultRetentionH?: number;
   /** F12 归档互锁最大阻塞窗 ms（缺省 600_000 = 10min）。 */
   archiveBlockMaxMs?: number;
-  /** 优雅宽限期 ms（发 Ctrl+C/SIGTERM 后等这么久才 kill -9；缺省 3000）。 */
+  /** 优雅宽限期 ms（发优雅杀/SIGTERM 后等这么久才 kill -9；缺省 3000）。 */
   graceMs?: number;
   /** 注入时钟（缺省 Date.now）。 */
   now?: () => number;
@@ -167,7 +171,8 @@ export interface ConsoleProcess {
   stdout: { on(event: 'data', cb: (chunk: Buffer) => void): void };
   stderr: { on(event: 'data', cb: (chunk: Buffer) => void): void };
   stdin: { write(chunk: string): void; end(): void };
-  /** 优雅杀（Windows Ctrl+C 等价：内核用 taskkill /pid（不加 /F）或注入实现）。 */
+  /** 优雅杀（Windows = taskkill /pid 不带 /F 或注入实现；对无头 pwsh 实为 no-op，
+   *  实际收场靠 graceMs 后的强杀——诚实口径，勿再写成「Ctrl+C 等价」）。 */
   killGraceful(): void;
   /** 强杀（kill -9 / taskkill /F）。 */
   killForce(): void;

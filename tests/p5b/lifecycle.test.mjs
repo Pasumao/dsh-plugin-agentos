@@ -90,7 +90,7 @@ test('activity：在途 job 非空 → blocked + jobs 透传（F12 互锁）', (
   const calls = [];
   const wiring = createArchiveWiring({
     consoleHost: {
-      sessionActivityProbe: (sid) => { calls.push(['probe', sid]); return [{ jobId: 'j1', elapsedMs: 50 }]; },
+      sessionActivityProbe: (sid) => { calls.push(['probe', sid]); return [{ id: 'j1', label: 'console:pwsh「x」已运行 0s' }]; },
       beginArchiveDrain: (sid) => calls.push(['drain', sid]),
       killSession: (sid) => calls.push(['kill', sid]),
     },
@@ -98,7 +98,7 @@ test('activity：在途 job 非空 → blocked + jobs 透传（F12 互锁）', (
   });
   const out = wiring.onSessionActivity('s1');
   assert.equal(out.blocked, true);
-  assert.deepEqual(out.jobs, [{ jobId: 'j1', elapsedMs: 50 }]);
+  assert.deepEqual(out.jobs, [{ id: 'j1', label: 'console:pwsh「x」已运行 0s' }], 'AG-21：契约形状 {id,label} 原样透传');
   assert.deepEqual(calls, [['probe', 's1']]);
 });
 

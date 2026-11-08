@@ -896,8 +896,17 @@ export function apply(ctx: HostContext, config: unknown): void {
   // sessionId→cwd 学习表：console 日志落 mem scratch（§9.4 咬合）需会话 cwd；
   // 两个工具族的 execute 都会回报（onSessionSeen），首用后 jobsDirOf 即可桥接；
   // 未学习到的会话回退 fallbackRoot（host 契约：null → fallback）。
+  // P3-21：学习表有界（LRU 512）——此前永不淘汰，长驻进程随会话数线性涨。
   const sessionCwd = new Map<string, string>()
-  const onSessionSeen = (sessionId: string, cwd: string): void => { sessionCwd.set(sessionId, cwd) }
+  const onSessionSeen = (sessionId: string, cwd: string): void => {
+    if (sessionCwd.has(sessionId)) sessionCwd.delete(sessionId)
+    sessionCwd.set(sessionId, cwd)
+    while (sessionCwd.size > 512) {
+      const oldest = sessionCwd.keys().next()
+      if (oldest.done === true) break
+      sessionCwd.delete(oldest.value)
+    }
+  }
   let consoleHost: ConsoleHost | null = null
   let consoleLedger: ShellLedger | null = null
   try {
@@ -939,7 +948,15 @@ export function apply(ctx: HostContext, config: unknown): void {
       return res
     },
     status: (jobId: string, since?: number) => {
-      const r = consoleHost!.status(jobId, since)
+      // AG-22 ③：console_status 对过期 job 直接 throw——走不到 done 分支，索引条目
+      // 幽灵残留。throw 前先除名（该 job 已不在 host 表 = 不可能在途）。
+      let r: ReturnType<NonNullable<typeof consoleHost>['status']>
+      try {
+        r = consoleHost!.status(jobId, since)
+      } catch (e) {
+        consoleJobIndex.delete(jobId)
+        throw e
+      }
       if (r.done) consoleJobIndex.delete(jobId)
       return r
     },
@@ -1060,6 +1077,9 @@ export function apply(ctx: HostContext, config: unknown): void {
     const titleCache = new Map<string, { title: string | null; at: number }>()
     const TITLE_TTL_MS = 60_000
     const TITLE_BATCH = 32
+    // P3-21：标题缓存有界——条目带 TTL 但 Map 本体此前永不收缩（每个出现过的
+    // 会话一条，长驻进程线性涨）。超 256 条先清过期，仍超则按插入序丢最旧。
+    const TITLE_CACHE_CAP = 256
     let titleApiWarned = false
     const fillTitles = async (rows: TaskSessionSeed[], candidates: ReadonlySet<string>): Promise<void> => {
       const q = sessionQuerySvc()
@@ -1098,6 +1118,17 @@ export function apply(ctx: HostContext, config: unknown): void {
           const cached: { title: string | null; at: number } = { title: byId.get(row.sessionId) ?? null, at: now }
           titleCache.set(row.sessionId, cached)
           if (cached.title !== null) row.title = cached.title
+        }
+        if (titleCache.size > TITLE_CACHE_CAP) {
+          for (const [k, v] of titleCache) {
+            if (titleCache.size <= TITLE_CACHE_CAP) break
+            if (now - v.at >= TITLE_TTL_MS) titleCache.delete(k)
+          }
+          while (titleCache.size > TITLE_CACHE_CAP) {
+            const oldest = titleCache.keys().next()
+            if (oldest.done === true) break
+            titleCache.delete(oldest.value)
+          }
         }
       } catch (e: unknown) {
         stderr(`session titles fold failed (fail-open, 回退 #短id): ${String((e as Error)?.message ?? e)}`)
@@ -1479,8 +1510,23 @@ export function apply(ctx: HostContext, config: unknown): void {
     // AG-8：句柄提升作用域（taskmgrTick）——dispose 体 clearInterval（此前永不
     // 清理：HMR/重挂载一次漏一条常驻聚合循环，每 1s listSessions 全语料 + fetchJson）。
     let tickCount = 0
+    // AG-22 ①②：在途 console job 每 tick 对账——终态（含被归档降级、无人轮询的
+    // plain async）与已过期（status throw）一律除名。offset 取 MAX_SAFE_INTEGER =
+    // 只 open+fstat+close 不读内容（零拷贝对账）。面板「在途」列不再虚高。
+    const sweepConsoleIndex = (): void => {
+      if (consoleHost === null) return
+      for (const jobId of [...consoleJobIndex.keys()]) {
+        try {
+          const r = consoleHost!.status(jobId, Number.MAX_SAFE_INTEGER)
+          if (r.done) consoleJobIndex.delete(jobId)
+        } catch {
+          consoleJobIndex.delete(jobId)
+        }
+      }
+    }
     const tick = setInterval(() => {
       tickCount += 1
+      sweepConsoleIndex()
       if (modEnabled('taskmgr') && (publisher.subscriberCount() > 0 || tickCount % 5 === 0)) {
         void publisher.refresh().catch(() => { /* 六源抖动吸收，下一 tick 重试 */ })
       }

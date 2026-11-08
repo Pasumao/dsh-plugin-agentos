@@ -109,8 +109,19 @@ const DEFAULT_RESULT_RETENTION_H = 23;
 const DEFAULT_ARCHIVE_BLOCK_MAX_MS = 600_000;
 const DEFAULT_GRACE_MS = 3000;
 const DEFAULT_TAIL_LINES = 40;
+/**
+ * AG-27：tailLines 与输出环形缓冲的硬上界。此前 tailLines 无上界（tailLines=1e9
+ * = 全量驻内存）且 outputText 恒全量累积——无 timeout 的长跑命令内存线性涨。
+ * 缓冲容量 = MAX_TAIL_LINES，超过即逐出最旧行（outputDropped 置位）；结果语义
+ * 与旧实现一致（truncated = 总行数 > tailLinesN，由逐出位 + 尾窗行数联合判定）。
+ */
+const MAX_TAIL_LINES = 500;
+/** AG-27：待落盘批冲刷阈值（字节）——攒批写，替代每行一次 fsWriteSync。 */
+const LOG_FLUSH_THRESHOLD_BYTES = 8 * 1024;
 /** init 握手守卫（真实时间；壳无响应/极慢的兜底，终态即清）。 */
 const INIT_HANDSHAKE_TIMEOUT_MS = 10_000;
+/** P3-21：gone 集上界（finalize 时刻消费，最旧批早已收场，FIFO 逐出无实害）。 */
+const GONE_CAP = 256;
 
 /**
  * 组装单条提交行（§8.2 提交纪律）。Windows：Base64 包装 + $LASTEXITCODE 哨兵——
@@ -185,7 +196,12 @@ interface JobInternal {
   timer1: ReturnType<typeof setTimeout> | null;
   timer2: ReturnType<typeof setTimeout> | null;
   logFd: number | null;
-  outputText: string;
+  /** AG-27：尾部环形缓冲（≤ MAX_TAIL_LINES 行）——outputText 全量驻内存改有界尾窗。 */
+  outputRing: string[];
+  /** 环形缓冲发生过逐出（行数超上界）——truncated 判定的独立信号（保真语义）。 */
+  outputDropped: boolean;
+  /** AG-27：待落盘行批（攒批写：一次 fsWriteSync 冲一批，替代逐行 syscall）。 */
+  outputPending: string[];
   logBytes: number;
   expiresAt: number;
   notified: boolean;
@@ -223,8 +239,9 @@ interface ShellInternal {
 
 /**
  * 真实进程包装（缺省 spawn）：child_process.ChildProcess → ConsoleProcess 最小面。
- * 两段杀（§8.2）：Windows 优雅 = taskkill /pid（不带 /F）、强杀 = taskkill /F /T
- * （连树）；POSIX 优雅 = SIGTERM、强杀 = SIGKILL。
+ * 两段杀（§8.2）：Windows 优雅 = taskkill /pid（不带 /F——对无头 pwsh 实为
+ * no-op，宽限期后恒靠强杀收场）、强杀 = taskkill /F /T（连树）；POSIX 优雅 =
+ * SIGTERM、强杀 = SIGKILL。
  */
 function defaultSpawn(command: string, args: readonly string[], opts: { cwd: string; env: Record<string, string> }): ConsoleProcess {
   const isWin = process.platform === 'win32';
@@ -306,6 +323,8 @@ export class ConsoleHost {
   private readonly pendingShells = new Map<string, Promise<ShellInternal | null>>();
   private readonly queue: JobInternal[] = [];
   /** 已亡/排水中的会话（async-notify 完成一律降级不回投）。 */
+  // P3-21：gone 集有界（256 FIFO）——归档/杀会话历史此前永不淘汰。entries 仅
+  // 在 finalize 时刻消费（抑制回投），最旧一批早已全部 finalize，逐出无实害。
   private readonly gone = new Set<string>();
   private runningCount = 0;
   private jobSeq = 0;
@@ -388,7 +407,8 @@ export class ConsoleHost {
     const j: JobInternal = {
       record,
       timeoutMs: typeof spec.timeoutMs === 'number' && Number.isFinite(spec.timeoutMs) && spec.timeoutMs > 0 ? spec.timeoutMs : undefined,
-      tailLinesN: positiveOr(spec.tailLines, DEFAULT_TAIL_LINES),
+      // AG-27：tailLines 钳到 MAX_TAIL_LINES（用户传 1e9 不再等于全量驻内存）。
+      tailLinesN: Math.min(positiveOr(spec.tailLines, DEFAULT_TAIL_LINES), MAX_TAIL_LINES),
       onComplete: mode === 'async-notify' && typeof onComplete === 'function' ? onComplete : null,
       done: Promise.resolve(),
       doneResolve: (): void => undefined,
@@ -405,7 +425,9 @@ export class ConsoleHost {
       timer1: null,
       timer2: null,
       logFd: null,
-      outputText: '',
+      outputRing: [],
+      outputDropped: false,
+      outputPending: [],
       logBytes: 0,
       expiresAt: 0,
       notified: false,
@@ -467,6 +489,9 @@ export class ConsoleHost {
     this.sweepIdleShells();
     const j = this.jobs.get(jobId);
     if (j === undefined) throw new Error('agentos console: job not found: ' + jobId);
+    // AG-27：读前冲批——攒批写在两次轮询之间落盘，status 读文件前先冲，
+    // 「newOutput = 自 since 起新增」语义与逐行写版逐位一致（读时恒最新）。
+    this.flushLog(j);
     const read = this.readLogFrom(j.record.logPath, sinceOffset);
     return {
       job: { ...j.record },
@@ -487,7 +512,13 @@ export class ConsoleHost {
     const out: ArchiveProbeItem[] = [];
     for (const j of this.jobs.values()) {
       if (j.record.sessionId === sessionId && !isTerminal(j.record.status)) {
-        out.push({ jobId: j.record.id, elapsedMs: Math.max(0, t - j.record.t0) });
+        const elapsedMs = Math.max(0, t - j.record.t0);
+        // AG-21：对齐 dsh-workspace SessionActivityItem 契约 {id, label?}——
+        // 此前上报 {jobId, elapsedMs}，互锁有效但拒绝详情渲染不出条目。
+        out.push({
+          id: j.record.id,
+          label: `console:${j.record.consoleName}「${j.record.command}」已运行 ${Math.floor(elapsedMs / 1000)}s`,
+        });
       }
     }
     return out;
@@ -503,7 +534,8 @@ export class ConsoleHost {
     this.assertNotDisposed();
     this.gcExpired();
     this.sweepIdleShells();
-    this.gone.add(sessionId);
+    this.gone.add(sessionId)
+    while (this.gone.size > GONE_CAP) this.gone.delete(this.gone.values().next().value as string);
     const inflight = this.inflightOf(sessionId);
     if (inflight.length === 0) return;
     const waitMs = Math.max(0, this.archiveBlockMaxMs);
@@ -530,7 +562,8 @@ export class ConsoleHost {
     this.assertNotDisposed();
     this.gcExpired();
     this.sweepIdleShells();
-    this.gone.add(sessionId);
+    this.gone.add(sessionId)
+    while (this.gone.size > GONE_CAP) this.gone.delete(this.gone.values().next().value as string);
     for (const sh of [...this.shells.values()]) {
       if (sh.sessionId === sessionId) this.destroyShell(sh);
     }
@@ -552,7 +585,18 @@ export class ConsoleHost {
     this.runningCount++;
     j.record.status = 'running';
     j.record.startedAt = this.nowFn();
-    void this.execJob(j);
+    // AG-19：执行链兜底 catch——execJob 内 acquireShell/openLog 等意外异常此前
+    // 以 unhandledRejection 收场（`void this.execJob`），job 永停在 running、
+    // runningCount 永不归还。落 failed 终态（finalize 幂等，重复调用无害）。
+    void this.execJob(j).catch((e: unknown) => {
+      try {
+        this.appendJobLine(j, '[agentos] console: exec failed: ' + (e instanceof Error && e.message !== '' ? e.message : String(e)));
+        j.writeFailed = true;
+        this.finalize(j);
+      } catch {
+        // 兜底自身失败不反噬（尽力而为）
+      }
+    })
   }
 
   /** 领壳 → 壳级串行链上跑命令（领壳失败 = job failed，不炸池）。 */
@@ -594,6 +638,7 @@ export class ConsoleHost {
       if (restOut !== null) this.appendJobLine(j, restOut);
       const restErr = sh.errSplit.flush();
       if (restErr !== null) this.appendJobLine(j, restErr);
+      this.flushLog(j); // AG-27：半行冲洗后连批一起落盘（壳交还下一 job 前）
     };
     const line = submissionLine(j.record.command, sh.win);
     let wrote = true;
@@ -780,10 +825,18 @@ export class ConsoleHost {
   private handshake(sh: ShellInternal): Promise<boolean> {
     return new Promise<boolean>((resolve) => {
       let settled = false;
+      // AG-19：guard 提前声明——done 闭包引用它，而 `!wrote` 路径（壳秒亡，
+      // stdin.write 抛错）在 `const guard = setTimeout(...)` 执行**之前**就调
+      // done：TDZ ReferenceError → 握手 Promise 永不 resolve → sync job 永挂
+      // + 池位泄漏（maxJobs 次后全部 CONSOLE_POOL_BUSY）。
+      let guard: ReturnType<typeof setTimeout> | null = null;
       const done = (ok: boolean): void => {
         if (settled) return;
         settled = true;
-        clearTimeout(guard);
+        if (guard !== null) {
+          clearTimeout(guard);
+          guard = null;
+        }
         sh.initResolve = null;
         resolve(ok && !sh.dead);
       };
@@ -798,11 +851,16 @@ export class ConsoleHost {
         done(false);
         return;
       }
-      const guard = setTimeout(() => done(false), INIT_HANDSHAKE_TIMEOUT_MS);
+      guard = setTimeout(() => done(false), INIT_HANDSHAKE_TIMEOUT_MS);
     });
   }
 
   private wireShell(sh: ShellInternal): void {
+    // AG-20：stdin 无 'error' 监听时，进程死亡到 exit 事件之间写 stdin 的 EPIPE
+    // 会以异步 'error' 冒出 = uncaughtException 窗口。监听置空即免疫——壳死亡
+    // 的收场语义已由 exit/error 事件路由（写失败在 runCommandOn 落 writeFailed）。
+    // `?.` 防测试假件 stdin 形状收窄。
+    (sh.proc.stdin as { on?: (event: string, cb: () => void) => unknown } | null)?.on?.('error', () => {});
     sh.proc.stdout.on('data', (chunk: Buffer) => {
       const text = sh.outDec.push(chunk);
       for (const line of sh.outSplit.push(text)) this.routeLine(sh, line, false);
@@ -925,19 +983,44 @@ export class ConsoleHost {
     }
   }
 
+  /**
+   * 输出行捕获（AG-27 双通道改有界/攒批）：
+   *   内存态 = 尾部环形缓冲（≤ MAX_TAIL_LINES 行，逐出置 outputDropped）——
+   *   buildResult/buildNotifyPayload 的 tailLines 语义与全量版一致（见缓冲注释）；
+   *   盘面 = 待落盘批攒到 LOG_FLUSH_THRESHOLD_BYTES 一次 fsWriteSync 冲刷（替代
+   *   逐行 syscall 卡事件循环），closeLog 前强制冲——文件全量性不变（status 增量
+   *   以文件为准）。注：批冲刷保持同步写——异步写与 sync finalize 的 fd 生命周期
+   *   竞态（close 后写 EBADF = 丢尾行）风险大于收益，攒批已达成 syscall 收敛目标。
+   */
   private appendJobLine(j: JobInternal, line: string): void {
-    j.outputText += line + '\n';
+    j.outputRing.push(line);
+    if (j.outputRing.length > MAX_TAIL_LINES) {
+      j.outputRing.shift();
+      j.outputDropped = true;
+    }
+    j.outputPending.push(line + '\n');
     if (j.logFd !== null) {
-      try {
-        j.logBytes += fsWriteSync(j.logFd, line + '\n', null, 'utf8');
-      } catch {
-        // 单次写失败容忍：内存态仍完整（status 增量以文件为准）
-      }
+      let pendingBytes = 0;
+      for (const s of j.outputPending) pendingBytes += Buffer.byteLength(s, 'utf8');
+      if (pendingBytes >= LOG_FLUSH_THRESHOLD_BYTES) this.flushLog(j);
+    }
+  }
+
+  /** 冲刷待落盘批（单次 write；logFd 缺席/写失败容忍——批已出队，内存尾窗仍完整）。 */
+  private flushLog(j: JobInternal): void {
+    if (j.outputPending.length === 0 || j.logFd === null) return;
+    const batch = j.outputPending.join('');
+    j.outputPending.length = 0;
+    try {
+      j.logBytes += fsWriteSync(j.logFd, batch, null, 'utf8');
+    } catch {
+      // 单次写失败容忍：内存尾窗完整（status 增量以文件为准）
     }
   }
 
   private closeLog(j: JobInternal): void {
     if (j.logFd !== null) {
+      this.flushLog(j); // AG-27：关前强制冲——批内尾行绝不丢
       try {
         fsCloseSync(j.logFd);
       } catch {
@@ -990,24 +1073,25 @@ export class ConsoleHost {
   // ---------- 内部：结果组装 ----------
 
   private buildResult(j: JobInternal): ConsoleRunResult {
-    const crop = tailLines(j.outputText, j.tailLinesN);
+    // AG-27：尾窗行数 + 逐出位联合判定——truncated 语义与全量版逐字一致。
+    const crop = tailLines(j.outputRing.join('\n'), j.tailLinesN);
     return {
       jobId: j.record.id,
       status: j.record.status,
       exitCode: j.record.exitCode !== undefined ? j.record.exitCode : null,
       output: crop.output,
-      truncated: crop.truncated,
+      truncated: crop.truncated || j.outputDropped,
       logPath: j.record.logPath,
       expiresAt: j.expiresAt,
     };
   }
 
   private buildNotifyPayload(j: JobInternal): ConsoleNotifyPayload {
-    const crop = tailLines(j.outputText, j.tailLinesN);
+    const crop = tailLines(j.outputRing.join('\n'), j.tailLinesN);
     return {
       job: { ...j.record },
       output: crop.output,
-      truncated: crop.truncated,
+      truncated: crop.truncated || j.outputDropped,
       expiresAt: j.expiresAt,
     };
   }

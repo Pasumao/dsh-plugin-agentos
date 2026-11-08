@@ -78,8 +78,8 @@ export function steerCompletion(payload: SteerPayload, agents: AgentsRegistryFac
 /** 壳层注入的互锁依赖面。 */
 export interface ArchiveWiringDeps {
   consoleHost: {
-    /** F12 在途 job 清单（§8.2 sessionActivityProbe）。 */
-    sessionActivityProbe(sessionId: string): Array<{ jobId: string; elapsedMs: number }>;
+    /** F12 在途 job 清单（§8.2 sessionActivityProbe；AG-21 起为契约形状 {id, label}）。 */
+    sessionActivityProbe(sessionId: string): Array<{ id: string; label: string }>;
     /** F12 归档收尾：超窗强杀 + 结果保留 + downgraded 降级不回投。 */
     beginArchiveDrain(sessionId: string): unknown;
     /** 兜底级联杀壳（§8.2 生命周期：会话销毁 → 托管 shell 级联 kill）。 */
@@ -92,7 +92,7 @@ export interface ArchiveWiringDeps {
 /** 归档互锁/GC 接线件（壳层挂 workspace/session-activity 与 workspace/session-stop）。 */
 export function createArchiveWiring(deps: ArchiveWiringDeps): {
   /** session-activity waterfall 消费：blocked=true 表示有在途 job，请求归档方等待。 */
-  onSessionActivity(sessionId: string): { blocked: boolean; jobs: Array<{ jobId: string; elapsedMs: number }> };
+  onSessionActivity(sessionId: string): { blocked: boolean; jobs: Array<{ id: string; label: string }> };
   /** session-stop parallel 消费：console 收尾 + mem 整空间清扫（可 await 持久化屏障）。 */
   onSessionStop(sessionId: string): void;
 } {

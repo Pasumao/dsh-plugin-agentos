@@ -106,9 +106,17 @@ export function createMemTools(deps: MemToolsDeps): RawToolDef[] {
 
   return withToolOutputs([
     def('mem_alloc', '在 .agent-mem 开一页具名内存（超配额拒绝，返回用量）。易失：会话归档即清空。',
-      { name: { type: 'string', description: '页名（会话内唯一）' }, bytes: { type: 'number', description: '字节大小' } },
+      { name: { type: 'string', description: '页名（会话内唯一）' }, bytes: { type: 'number', description: '字节大小（正整数）' } },
       ['name', 'bytes'],
-      (pool, args, exec) => withSession(exec, (sid) => okResult(pool.alloc(sid, String(args.name), num(args.bytes) ? args.bytes : 0)))),
+      (pool, args, exec) => withSession(exec, (sid) => {
+        // P3：bytes 非法值此前静默归 0（分配 0 字节页成功）——非法入参结构化报错
+        // （MEM_BAD_ARG），不再让「写坏入参」伪装成「分配成功」。
+        if (!num(args.bytes) || !Number.isInteger(args.bytes) || args.bytes <= 0) {
+          const got = args.bytes === undefined ? 'undefined' : JSON.stringify(args.bytes);
+          return { ok: false, error: { code: 'MEM_BAD_ARG', message: `mem_alloc bytes 必须为正整数（收到 ${got}）` } };
+        }
+        return okResult(pool.alloc(sid, String(args.name), args.bytes));
+      })),
     def('mem_read', '读取 .agent-mem 页内容与元数据（maxBytes 防超读）。data 为 UTF-8 文本；二进制页以 base64:true 返回（base64 解码后即原始字节）。',
       { name: { type: 'string' }, maxBytes: { type: 'number', description: '可选，最多读取的字节数' } },
       ['name'],

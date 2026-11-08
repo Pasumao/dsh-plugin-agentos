@@ -588,7 +588,7 @@ test('§8.2 F11 保留期：默认 23h（< scratch TTL 24h）+ 自定义 + 注�
 
 // ---------- 14/15/16 F12 归档互锁 ----------
 
-test('§8.2 F12 sessionActivityProbe：在途清单 + elapsedMs + 终态清空', async () => {
+test('§8.2 F12 sessionActivityProbe：在途清单（AG-21 契约形状 {id,label}）+ 终态清空', async () => {
   const tmp = withTmp();
   const ck = makeClock();
   const f = fakeSpawnFactory();
@@ -604,10 +604,11 @@ test('§8.2 F12 sessionActivityProbe：在途清单 + elapsedMs + 终态清空',
     const probe = host.sessionActivityProbe('s1');
     assert.equal(probe.length, 2);
     assert.deepEqual(
-      probe.map((i) => i.jobId).sort(),
+      probe.map((i) => i.id).sort(),
       [r1.jobId, r2.jobId].sort(),
+      'AG-21：契约字段名 id（此前 jobId——workspace 拒绝详情渲染不出条目）',
     );
-    assert.ok(probe.every((i) => i.elapsedMs === 250), '注入时钟口径 elapsedMs 确定');
+    assert.ok(probe.every((i) => typeof i.label === 'string' && i.label.includes('已运行 0s')), 'label 人读且含注入时钟时长');
     p.emitOut(SENT(0)); // j1 完成 → j2 上壳
     await waitWrites(p, 3);
     p.emitOut(SENT(0)); // j2 完成
