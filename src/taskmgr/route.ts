@@ -12,10 +12,10 @@
  *                           内核不碰 dsh）→ TaskActionResult JSON；未知 action/key
  *                           → { ok:false, reason }。
  *   鉴权 seam               opts.token 非空时三路由都先校验：Authorization: Bearer
- *                           常量比较（简化为全等）或 ？token= 查询参数（EventSource
- *                           无头通道）；webServer 挂的路由不在 dsh 认证墙内，插件
- *                           自行鉴权（KB §3.1 + AGENTS 0.2.0 实测）。无 token 配置
- *                           = 不启用鉴权（回环单机部署）。
+ *                           恒时比较（AG-12：sha256+timingSafeEqual）或 ？token=
+ *                           查询参数（EventSource 无头通道）；webServer 挂的路由
+ *                           不在 dsh 认证墙内，插件自行鉴权（KB §3.1 + AGENTS
+ *                           0.2.0 实测）。无 token 配置 = 不启用鉴权（回环单机部署）。
  *                           v0.20.1 C-1：token 每请求惰性重读（壳层可后置回灌
  *                           生成态 adminToken）；POST 动作口另加 Origin/Host
  *                           同源校验（跨源浏览器 POST 403——CSRF 防线，对
@@ -25,6 +25,7 @@
  *
  * 零依赖纪律：仅 node: 内置类型 + taskmgr 内部模块；不 import 内核其他模块。
  */
+import { timingSafeEqual, createHash } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type {
   TaskAction,
@@ -87,14 +88,30 @@ function deny(res: ServerResponse): void {
   res.end(JSON.stringify({ ok: false, error: 'unauthorized' }));
 }
 
-/** 鉴权：Bearer 头（大小写不敏感 scheme + 全等 token）或 ？token=（EventSource 无头通道）。 */
+/**
+ * AG-12：恒时字符串比较（sha256 定长摘要 + timingSafeEqual）。此前 `===` 逐字节
+ * 短路（注释自认非恒时），理论上可被计时侧信道逐位猜 token——回环+UUID 下实际
+ * 可利用性低，零成本加固。timingSafeEqual 对长度不等输入会 throw：先各自哈希成
+ * 32 字节摘要再比，不泄漏原长度、对任意输入形状安全。导出供壳层 status 读面闸
+ * （AG-4）复用同一实现。
+ */
+export function eqConstantTime(a: string, b: string): boolean {
+  return timingSafeEqual(
+    createHash('sha256').update(a).digest(),
+    createHash('sha256').update(b).digest(),
+  );
+}
+
+/** 鉴权：Bearer 头（大小写不敏感 scheme + 恒时比较 token）或 ？token=（EventSource 无头通道）。 */
 function isAuthorized(req: IncomingMessage, url: URL, token: string): boolean {
   const header = req.headers.authorization;
   if (typeof header === 'string') {
     const m = /^Bearer\s+(.+)$/i.exec(header.trim());
-    if (m && m[1] === token) return true;
+    const presented = m?.[1];
+    if (presented !== undefined && eqConstantTime(presented, token)) return true;
   }
-  return url.searchParams.get('token') === token;
+  const q = url.searchParams.get('token');
+  return q !== null && eqConstantTime(q, token);
 }
 
 /** 回环主机名（网关恒绑回环，§5.9 HOST 常量——这是 Origin 校验的硬锚）。 */
@@ -137,6 +154,19 @@ function originAllowed(req: IncomingMessage): boolean {
     return true;
   } catch { /* 不可解析 Origin（含 'null'）= 非同源 */ }
   return false;
+}
+
+/**
+ * AG-4：Host 头回环硬锚（读面 GET 专用）。读面请求（同源 fetch/导航）通常不带
+ * Origin——originAllowed 对无 Origin 请求直接放行、锚不到 Host，防不住 DNS
+ * rebinding（浏览器发出的 Host 头为攻击域）。本锚只看 Host：网关/宿主恒绑回环，
+ * Host 域名不在回环集 = rebinding 或 Host 伪造，直接拒。
+ */
+export function hostIsLoopback(req: IncomingMessage): boolean {
+  const host = req.headers.host;
+  if (typeof host !== 'string' || host === '') return false;
+  const name = hostnameOf(host);
+  return name !== null && LOOPBACK_HOSTNAMES.has(name);
 }
 
 /** SSE 帧写出（一帧一 data 行）。 */

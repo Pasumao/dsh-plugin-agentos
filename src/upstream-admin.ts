@@ -19,6 +19,7 @@ import { mkdir, rename, writeFile } from 'node:fs/promises'
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import type { GatewayConfig, UpstreamConfig } from './types.js'
+import { isSafeUpstreamAlias } from './routes.js'
 
 /** 覆盖文件名（logDir 下；与 agentos-modules.json 同目录同先例）。 */
 export const UPSTREAMS_FILE = 'agentos-upstreams.json'
@@ -80,6 +81,14 @@ export function loadUpstreamOverride(
     const out: Record<string, UpstreamPatch> = {}
     const invalid: string[] = []
     for (const [alias, value] of Object.entries(obj.upstreams as Record<string, unknown>)) {
+      // AG-5：原型键显式拒绝——`out[alias] =` 是普通赋值，alias=`__proto__` 会命中
+      // Object.prototype 访问器改写 out 的原型（污染从加载面开始）；`constructor`
+      // 虽赋值为自身属性无害，但下游 mergeUpstreamOverride 裸查会命中继承键，
+      // 在加载面一并拒收，覆盖文件不落危险键。
+      if (!isSafeUpstreamAlias(alias)) {
+        invalid.push(`${alias}: unsafe alias (prototype-key guard)`)
+        continue
+      }
       const sanitized = sanitizePatch(value)
       if (sanitized.patch !== undefined) out[alias] = sanitized.patch
       else invalid.push(`${alias}: ${sanitized.error ?? 'invalid'}`)
@@ -178,6 +187,13 @@ export function mergeUpstreamOverride(
 ): string[] {
   const notes: string[] = []
   for (const [alias, patch] of Object.entries(patches)) {
+    // AG-5：alias 闸 + Object.hasOwn 双保险——`cfg.upstreams[alias]` 裸查走原型链，
+    // `constructor` 命中 Object.prototype.constructor（applyPatchTo 会把攻击者可控
+    // baseUrl/apiKey 写上构造函数对象 = 持久化原型污染 + 无鉴权转发路由）。
+    if (!isSafeUpstreamAlias(alias) || !Object.hasOwn(cfg.upstreams, alias)) {
+      notes.push(`upstream override skipped: ${alias} not in config (add/remove needs config file + restart)`)
+      continue
+    }
     const u = cfg.upstreams[alias]
     if (u === undefined) {
       notes.push(`upstream override skipped: ${alias} not in config (add/remove needs config file + restart)`)

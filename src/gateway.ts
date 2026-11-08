@@ -23,7 +23,7 @@ import { createServer } from 'node:http'
 import type { IncomingMessage, Server, ServerResponse } from 'node:http'
 import { request as httpRequest } from 'node:http'
 import { request as httpsRequest } from 'node:https'
-import { createHash, randomUUID } from 'node:crypto'
+import { createHash, randomUUID, timingSafeEqual } from 'node:crypto'
 import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type {
@@ -1011,7 +1011,15 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
     const ra = req.socket.remoteAddress ?? ''
     const loopback = ra === '127.0.0.1' || ra === '::1' || ra === '::ffff:127.0.0.1'
     if (!loopback) return false // §12.3-7：admin 只回环
-    return req.headers.authorization === `Bearer ${adminToken}`
+    // AG-12：恒时比较（此前 `===` 逐字节短路，理论上可被计时侧信道逐位猜 token
+    // ——回环+UUID 下实际可利用性低，属零成本加固）。timingSafeEqual 要求两缓冲
+    // 等长否则 throw：先各自 sha256 成定长摘要再比，不泄漏原长度、对任意输入形状
+    // 安全（比「先比长度再逐字节」少一个长度侧信道口子，代价每侧一次哈希）。
+    const header = req.headers.authorization
+    if (typeof header !== 'string') return false
+    const a = createHash('sha256').update(header).digest()
+    const b = createHash('sha256').update(`Bearer ${adminToken}`).digest()
+    return timingSafeEqual(a, b)
   }
 
   function writeJson(res: ServerResponse, status: number, body: unknown): void {
@@ -1101,7 +1109,11 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
       writeJson(res, 404, { error: { code: 'NOT_FOUND', detail: `no route for ${pathname}` } })
       return
     }
-    const upstream = cfg.upstreams[alias]
+    // AG-5：数据面 alias 裸查加 Object.hasOwn——alias 来自 URL 原始串，裸查走原型
+    // 链：`/__proto__/v1/...` 命中 Object.prototype 过掉 undefined 守卫、
+    // `/constructor/...` 命中构造函数对象（叠加覆盖文件污染即成转发到攻击者 URL
+    // 的无鉴权路由）。own-property 限定后这些路径回落 404，真实上游不受影响。
+    const upstream = Object.hasOwn(cfg.upstreams, alias) ? cfg.upstreams[alias] : undefined
     if (upstream === undefined) {
       // v0.20.1 A-D2：池 id 路径寻址——§5.8.3「路径 alias 命中池表同样走池」。
       // 此前 upstream 注册表 404 先于池解析，PoolManager.pickPool 的 viaAlias 分支

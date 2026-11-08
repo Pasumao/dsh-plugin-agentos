@@ -43,6 +43,18 @@ export const ADMIN_PATHS: readonly string[] = Object.freeze([
 /** upstreamId 合法形状：kebab/snake/字母数字，首字符为字母数字（防路径注入与 `..`）。 */
 const UPSTREAM_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
+/**
+ * alias 安全闸（AG-5 活路径统一入口）。UPSTREAM_ID_RE 拒 `__proto__`（`_` 首字符
+ * 不合法）等形状；但 `constructor`/`prototype` 形状合法却会命中 Object.prototype
+ * 继承键——`cfg.upstreams['constructor']` 裸查拿到构造函数对象后 applyPatchTo 写
+ * 其字段 = 进程级原型污染 + 无鉴权转发路由（覆盖文件还能持久化），在此显式拒绝。
+ * 注：本闸只挡**继承键命中的裸查**；数据面对 URL 原始串的查找另有 Object.hasOwn
+ * 双保险（gateway.ts），配置层 normalizeConfig 面向运营者不在本闸职责内。
+ */
+export function isSafeUpstreamAlias(alias: string): boolean {
+  return UPSTREAM_ID_RE.test(alias) && alias !== 'constructor' && alias !== 'prototype';
+}
+
 /** 完整路由分类（契约 ParsedPath 的超集：补 health / admin / unknown 三类管理面结果）。 */
 export type RouteResult =
   | ParsedPath

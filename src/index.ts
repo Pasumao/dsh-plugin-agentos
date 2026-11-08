@@ -56,7 +56,7 @@ import { ConsoleHost } from './console/host.js'
 import { ShellLedger } from './console/ledger.js'
 import { RedLightBoard } from './taskmgr/redlight.js'
 import { TaskPublisher } from './taskmgr/publisher.js'
-import { createTasksRoutes } from './taskmgr/route.js'
+import { createTasksRoutes, eqConstantTime, hostIsLoopback } from './taskmgr/route.js'
 import { normalizeSchedulerStats } from './taskmgr/normalize.js'
 import { TokenAttributor } from './taskmgr/attribute.js'
 import type { AttributionSnapshot } from './taskmgr/attribute.js'
@@ -64,6 +64,7 @@ import { TASKS_PATH, TASKS_STREAM_PATH, TASKS_ACTION_PATH } from './taskmgr/type
 import type { TaskActionRequest, TaskActionResult, TaskSources, TaskSessionSeed, TaskConsoleSeed } from './taskmgr/types.js'
 import { Sentinel, checkInstanceCount } from './sentinel.js'
 import { buildDisciplineSection } from './discipline.js'
+import { isSafeUpstreamAlias } from './routes.js'
 import { applyPatchTo, loadUpstreamOverride, mergeUpstreamOverride, overridePath, sanitizePatch, saveUpstreamOverride, upstreamDetails, validateEntry } from './upstream-admin.js'
 import type { UpstreamPatch } from './upstream-admin.js'
 import { loadMixState, mixOverridePath, mergeMixImport, saveMixState, sanitizeModels, MIX_DEFAULT_CONCURRENCY, MIX_MAX_CONCURRENCY, MIX_PROVIDER_ID } from './mix/store.js'
@@ -110,7 +111,7 @@ export interface HostContext {
   inject?(deps: readonly string[], callback: () => void): unknown
 }
 
-/** 诊断端点路径（宿主 webServer 侧；不在 dsh 认证墙内，自行限定只读）。 */
+/** 诊断端点路径（宿主 webServer 侧；不在 dsh 认证墙内——AG-4 起自带三档读面闸，token 段仅对持有效秘密的请求方披露）。 */
 export const STATUS_PATH = '/agentos/status'
 
 const stderr = (line: string): void => { process.stderr.write(`[agentos] ${line}\n`) }
@@ -1289,8 +1290,16 @@ export function apply(ctx: HostContext, config: unknown): void {
         // 只能改配置文件 + 重启）。内联 key 只进覆盖文件（0600），绝不进 stderr。
         if (req.action === 'upstream-set') {
           const alias = req.key
+          // AG-5：alias 安全闸先行——`cfg.upstreams[alias]` 裸查走原型链，`__proto__`
+          // 命中访问器过掉 undefined 守卫后 applyPatchTo 把可控字段写上原型（进程级
+          // 污染）；`constructor` 落进覆盖文件持久化并造出无鉴权转发路由。一律拒绝。
+          if (!isSafeUpstreamAlias(alias)) {
+            return { ok: false, action: req.action, key: alias, reason: 'invalid-upstream-alias' }
+          }
           const u = cfg.upstreams[alias]
-          if (u === undefined) return { ok: false, action: req.action, key: alias, reason: 'unknown-upstream' }
+          if (u === undefined || !Object.hasOwn(cfg.upstreams, alias)) {
+            return { ok: false, action: req.action, key: alias, reason: 'unknown-upstream' }
+          }
           const g = gw
           if (g === null || g.mode !== 'primary') {
             return { ok: false, action: req.action, key: alias, reason: 'gateway-not-primary (client mode or still starting)' }
@@ -1623,6 +1632,54 @@ export function apply(ctx: HostContext, config: unknown): void {
   const ledgerReconcileView = (): Record<string, unknown> => {
     try { return { reconcile: ledger.reconcileReport().totals } } catch { return {} }
   }
+  /**
+   * AG-4：/agentos/status 读面三档闸。status 经 webServer.register 挂载，**不在
+   * dsh 认证墙内**（KB web-server.md + AGENTS 0.2.0 实测）——此前无鉴权回吐生成态
+   * admin token（subsystems.taskmgr.token，C-1 面板自举通道），任意本地无凭据进程
+   * 裸 GET 即得 token → 直达 taskmgr 动作口（杀 agent/热改预算/改上游），且无
+   * 动作口同款 Origin/Host 硬锚（DNS rebinding 场景浏览器可读）。三档：
+ *   - 'full'：请求方已持有效秘密——① agentos Bearer（taskmgr 回灌 token 恒时
+ *     比对，e14 D1 探活/已自举面板同款）或 ② 宿主浏览器会话（ctx.connection.
+ *     requestRejection：Host/Origin 围栏 + dsh-auth cookie 恒时校验，KB
+ *     web-server.md cordis-surface 实证——面板同源 fetch 自动带 cookie，
+ *     C-1 自举通道不死）。
+ *   - 'denied'：connection 在场且裁决拒绝（拒绝码原样映射 401/403）。
+ *   - 'readonly'：connection 服务缺席 / 无 requestRejection / 调用抛错（假宿主、
+ *     headless 形态）时的降级——载荷照旧但**剥 token 段**（裸 GET 拿不到 token，
+ *     加粗要求的最底线），另套 Host 回环硬锚（hostIsLoopback：无 Origin 的 GET
+ *     锚不到 Origin，只锚 Host——rebinding 域名直接 401）。
+   * 残余风险（与 commit message 同步）：'readonly' 档载荷仍披露拓扑（上游/provider
+   * 清单，审计 P3 既有口径）；宿主 cookie 被本机他进程窃取的场景与 dsh 认证墙同级，
+   * 超出本插件防线。
+   */
+  const statusAccessView = (req: IncomingMessage): 'full' | 'readonly' | 'denied' => {
+    // 桩/退化防御：headers 缺席（旧测试直调 handler 喂 {}）按「无法核验」落
+    // readonly（剥 token 读面）——真实 HTTP 请求恒有 headers。
+    const headers: IncomingMessage['headers'] = req.headers ?? {}
+    // ① 有效 agentos Bearer 直通（先于 connection——探活/脚本无需浏览器会话）。
+    const tk = taskRouteOpts.token
+    if (typeof tk === 'string' && tk !== '') {
+      const header = headers.authorization
+      if (typeof header === 'string') {
+        const m = /^Bearer\s+(.+)$/i.exec(header.trim())
+        const presented = m?.[1]
+        if (presented !== undefined && eqConstantTime(presented, tk)) return 'full'
+      }
+    }
+    // ② 宿主连接认证。ctx.get 经 cordis 代理可能抛 without-inject（文件头「实炸
+    // 教训」）——探测整体 try 包裹；requestRejection 返回 undefined = 放行。
+    try {
+      const conn = ctx.get('connection') as { requestRejection?: (r: unknown) => unknown } | null | undefined
+      if (conn !== null && typeof conn === 'object' && typeof conn.requestRejection === 'function') {
+        return conn.requestRejection(req) === undefined ? 'full' : 'denied'
+      }
+    } catch { /* connection 探测失败 → 落 readonly 降级（不炸 status） */ }
+    // ③ 降级读面：Host 回环硬锚（rebinding/伪造域 401），其余剥 token 放行。
+    // Host 头整体缺席（HTTP/1.1 非法形态，仅桩请求可见）= 无从核验 → readonly
+    //（token 仍剥），不误伤直调 handler 的既有消费方。
+    if (typeof headers.host !== 'string' || headers.host === '') return 'readonly'
+    return hostIsLoopback(req) ? 'readonly' : 'denied'
+  }
   // 晚激活兼容（2026-10-21 真机修正）：webServer 可能晚于本壳激活，经
   // mountOnService 等到场再挂；真缺席维持不挂（诊断改走网关端点）。
   let statusUnregister: (() => void) | null = null
@@ -1631,11 +1688,18 @@ export function apply(ctx: HostContext, config: unknown): void {
     statusUnregister = ws.register({
     kind: 'exact',
     path: STATUS_PATH,
-    handler: async (_req, res) => {
+    handler: async (req, res) => {
       const writeJson = (status: number, body: unknown): void => {
         if (res.headersSent) { try { res.end() } catch { /* 忽略 */ } return }
         res.writeHead(status, { 'content-type': 'application/json' })
         res.end(JSON.stringify(body))
+      }
+      // AG-4：读面闸先行——denied 在一切载荷（含 503/502 降级帧）之前 401，
+      // 不给无凭据探测者任何状态预言机。
+      const view = statusAccessView(req)
+      if (view === 'denied') {
+        writeJson(401, { ok: false, plugin: name, error: 'unauthorized (status requires loopback + browser session or admin Bearer)' })
+        return
       }
       const g = gw ?? await started.catch(() => null)
       if (!g) {
@@ -1710,14 +1774,15 @@ export function apply(ctx: HostContext, config: unknown): void {
           memPools: memPools.size,
           console: { mounted: consoleHost !== null, activeJobs: consoleJobIndex.size },
           // auth：taskmgr 鉴权是否启用（v0.20.1 C-1：生成态网关 token 回灌后也启用
-          // ——读活 token 容器而非 cfg.adminToken）。token 字段仅在「生成态回灌」时
-          // 披露（面板自举通道——同源轮询可读；配置态 adminToken 属部署私密，不经
-          // status 复读，客户端 token 仍走配置注入）。e-gates §D2 的 SKIP 口径随
-          // 本批修复升级为 ENFORCED，见 docs/e-gates.md。
+          // ——读活 token 容器而非 cfg.adminToken）。token 字段仅在「生成态回灌」且
+          // 读面为 full（有效 Bearer / 宿主浏览器会话，AG-4）时披露（面板自举通道
+          // ——同源轮询持 cookie 可读；配置态 adminToken 属部署私密，不经 status
+          // 复读，客户端 token 仍走配置注入；readonly 降级档剥 token——裸 GET 无凭
+          // 据拿不到）。e-gates §D2 的 SKIP 口径随 v0.20.1 升级为 ENFORCED。
           taskmgr: {
             mounted: taskmgrOffs.length > 0,
             auth: typeof taskRouteOpts.token === 'string' && taskRouteOpts.token !== '',
-            ...(taskmgrGeneratedToken !== null ? { token: taskmgrGeneratedToken } : {}),
+            ...(view === 'full' && taskmgrGeneratedToken !== null ? { token: taskmgrGeneratedToken } : {}),
             reds: redBoard.list().length,
             refreshPaused: !modEnabled('taskmgr'),
           },
