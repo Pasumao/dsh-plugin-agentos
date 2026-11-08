@@ -2,7 +2,7 @@
  * bus.test.mjs — AgentosBus 宿主总线单测（§29.4-1 逐条锁定）
  *
  * 测试 ↔ 设计条款对照（DESIGN.md §29.4-1 / 模块契约 src/governance/events.ts 头注）：
- *   1  七频道注册表 BUS_CHANNELS 内容与顺序            §29.4-1 收拢面
+ *   1  六频道注册表 BUS_CHANNELS 内容与顺序            §29.4-1 收拢面
  *   2  事件形状 { type, t, data? }：t 总线打点/data 缺省不落键   契约
  *   3  精确 pattern 'channel:type' 只收该频道该类型     三态之一
  *   4  'channel/＊' 频道全收不串台                      三态之二
@@ -46,9 +46,9 @@ function collector() {
 
 // ---------- 1 频道注册表 ----------
 
-test('BUS_CHANNELS：恰 7 频道、内容与顺序精确（§29.4-1 收拢面；v0.21.0 精简批 -mem）', () => {
-  assert.deepEqual([...BUS_CHANNELS], ['gateway', 'console', 'budget', 'reconcile', 'sentinel', 'taskmgr', 'control']);
-  assert.equal(BUS_CHANNELS.length, 7);
+test('BUS_CHANNELS：恰 6 频道、内容与顺序精确（§29.4-1 收拢面；v0.21.0 精简批 -mem/-sentinel）', () => {
+  assert.deepEqual([...BUS_CHANNELS], ['gateway', 'console', 'budget', 'reconcile', 'taskmgr', 'control']);
+  assert.equal(BUS_CHANNELS.length, 6);
 });
 
 test('BUS_RING_CAPACITY = 512（§29.4-1 有界重放容量字面值）', () => {
@@ -106,7 +106,7 @@ test("'*/*' 全收：跨频道跨类型尽数投递", () => {
   bus.publish('console', 'reclaim', 3);
   bus.publish('budget', 'pause', 4);
   bus.publish('reconcile', 'stale', 5);
-  bus.publish('sentinel', 'alert', 6);
+  bus.publish('taskmgr', 'redlight', 6);
   bus.publish('taskmgr', 'redlight', 7);
   assert.equal(got.length, 7);
 });
@@ -256,26 +256,26 @@ test('dispose：清环清订阅、publish/subscribe 安全 no-op、dispose 幂�
   const ck = harness();
   const bus = new AgentosBus({ now: ck.now });
   const { got, fn } = collector();
-  const off = bus.subscribe('sentinel/*', fn);
-  bus.publish('sentinel', 'alert', 'x');
+  const off = bus.subscribe('reconcile/*', fn);
+  bus.publish('reconcile', 'stale', 'x');
   bus.dispose();
   assert.doesNotThrow(() => bus.dispose()); // 幂等
-  bus.publish('sentinel', 'alert', 'y');    // no-op 不炸
-  assert.doesNotThrow(() => bus.subscribe('sentinel/*', fn)); // dispose 后订阅 no-op 化
+  bus.publish('reconcile', 'stale', 'y');    // no-op 不炸
+  assert.doesNotThrow(() => bus.subscribe('reconcile/*', fn)); // dispose 后订阅 no-op 化
   ck.advance(1);
-  bus.publish('sentinel', 'alert', 'z');
+  bus.publish('reconcile', 'stale', 'z');
   assert.equal(got.length, 1); // dispose 后零投递
   assert.doesNotThrow(() => { off(); });
   const snap = bus.snapshot();
   assert.equal(snap.disposed, true);
   assert.equal(snap.subscribers, 0);
   assert.equal(snap.published, 0);
-  assert.equal(snap.channels.sentinel.ringDepth, 0);
+  assert.equal(snap.channels.reconcile.ringDepth, 0);
 });
 
 // ---------- 15 snapshot 计数面 ----------
 
-test('snapshot 计数面：七频道键齐、环深/订阅数（精确+通配都计）/发布数正确', () => {
+test('snapshot 计数面：六频道键齐、环深/订阅数（精确+通配都计）/发布数正确', () => {
   const bus = new AgentosBus({ now: () => 1 });
   bus.subscribe('gateway:usage', () => {});
   bus.subscribe('gateway/*', () => {});

@@ -25,11 +25,8 @@
  *      + /agentos/tasks{,/stream,/action} 三路由（Bearer=cfg.adminToken）；
  *      动作面：kill-subagent 借 agents 句柄 cancel（best-effort）；中断/暂停受理
  *      的 §6 pendingSignal 语义随 E13 真机核验接线（现为明确 reason 的 ok:false）；
- *   7. C7 哨兵（§29.3）——五项核对（防抖/去重/恢复），告警走 stderr + 总线
- *      'sentinel' 频道（dsh-notify 通道随 P3 接管之日接线）；instance-count
- *      为真核对（checkInstanceCount 周期探活 §5.9，v0.7.1 收口批去恒真桩）；
- *   8. AGENTS 纪律段（§30-P3）——enforce 才经 ctx.systemPrompt.section 注入；
- *   9. /agentos/status 扩展：subsystems 视图（各子系统存活/水位/订阅数）。
+ *   7. AGENTS 纪律段（§30-P3）——经 ctx.systemPrompt.section 注入（模块开关可摘挂）；
+ *   8. /agentos/status 扩展：subsystems 视图（各子系统存活/水位/订阅数）。
  *
  * 可选依赖纪律（2026-10-11 实炸教训）：cordis 4 ctx 是代理——未进 inject 的
  * 服务属性访问直接抛 without-inject。本壳 inject 保持为空，一切服务经
@@ -57,7 +54,6 @@ import { TokenAttributor } from './taskmgr/attribute.js'
 import type { AttributionSnapshot } from './taskmgr/attribute.js'
 import { TASKS_PATH, TASKS_STREAM_PATH, TASKS_ACTION_PATH } from './taskmgr/types.js'
 import type { TaskActionRequest, TaskActionResult, TaskSources, TaskSessionSeed, TaskConsoleSeed } from './taskmgr/types.js'
-import { Sentinel, checkInstanceCount } from './governance/sentinel.js'
 import { buildDisciplineSection } from './governance/discipline.js'
 import { isSafeUpstreamAlias } from './upstream/routes.js'
 import { applyPatchTo, loadUpstreamOverride, mergeUpstreamOverride, overridePath, sanitizePatch, saveUpstreamOverride, upstreamDetails, validateEntry } from './upstream/upstream-admin.js'
@@ -148,44 +144,6 @@ export function fetchJson(port: number, path: string, token?: string, timeoutMs 
   })
 }
 
-// ---------- loop-lag 单项核对（sentinel 哨兵用，v0.10.0 换数据源） ----------
-
-/** loop-lag E8 阈值（health self.p95 上限，ms）——哨兵口径原样保留（本批只换数据源不换阈值）。 */
-export const LOOP_LAG_P95_MAX_MS = 250
-
-/**
- * loop-lag 单项核对工厂（v0.10.0 审计欠账销账：旧实现读不存在的 `/scheduler/self`
- * 恒 null → 恒报「loop lag unknown」→ E8 阈值告警永不出）。改读 health 端点
- * （HEALTH_PATH，无需 token——壳层 gatewayHealth 项同款先例）：health 响应的
- * `self` 字段 = SelfHealth snapshot（`p50/p95/p99` 直通，gateway.ts health 路由
- * 既有形状）。语义：
- *   - 网关缺席（portOf → null）→ ok（'gateway absent'，维持原口径）；
- *   - 取到 p95 数 → 与 E8 阈值比对（超阈 ok:false「建议 standalone」）；
- *   - 取不到（fetch 失败 / self 缺失 / p95 非有限数）→ **无法判定不误报**
- *     （ok:true + unknown detail——沿用 instance-count 探活失败同款纪律）。
- * fetch 注入 seam 供单测假件零网络；生产缺省壳层 fetchJson。
- */
-export function createLoopLagCheck(deps: {
-  /** 取当前网关端口；null = 网关缺席（降级态）。 */
-  portOf: () => number | null
-  /** health JSON 拉取（缺省壳层 fetchJson；单测注入假件）。 */
-  fetch?: (port: number, path: string) => Promise<Record<string, unknown> | null>
-}): () => Promise<{ ok: boolean; detail: string }> {
-  const fetchJsonLike = deps.fetch ?? ((port: number, path: string) => fetchJson(port, path))
-  return async (): Promise<{ ok: boolean; detail: string }> => {
-    const port = deps.portOf()
-    if (port === null) return { ok: true, detail: 'gateway absent' }
-    const h = await fetchJsonLike(port, HEALTH_PATH)
-    const lag = (h?.['self'] as Record<string, unknown> | undefined)?.['p95']
-    if (typeof lag !== 'number' || !Number.isFinite(lag)) {
-      return { ok: true, detail: 'loop lag unknown (health self.p95 unavailable)' }
-    }
-    return lag <= LOOP_LAG_P95_MAX_MS
-      ? { ok: true, detail: `loop p95 ${lag.toFixed(1)}ms` }
-      : { ok: false, detail: `loop p95 ${lag.toFixed(1)}ms > ${LOOP_LAG_P95_MAX_MS}ms（E8 阈内建议 standalone）` }
-  }
-}
-
 // ---------- 宿主服务结构面（全部可选；ctx.get 探测） ----------
 
 interface ToolsService {
@@ -216,13 +174,13 @@ function sessionIdLike(o: unknown): string | null {
 
 /**
  * apply — cordis 插件入口。一切子系统 fail-open；清理统一注册进单一
- * ctx.effect（内部按依赖序手工逆排：事件退订 → 哨兵/tick → 路由 → 预算闸门
+ * ctx.effect（内部按依赖序手工逆排：事件退订 → tick → 路由 → 预算闸门
  * 拆除 → 网关 drain）。
  */
 export function apply(ctx: HostContext, config: unknown): void {
   // AG-9：清理闸。startGateway 是异步的——「清理先跑、started.then / ctx.inject
-  // 后兑现」的窗口真实存在：telemetry 桥会挂上已 close 的网关、sentinel 起一条
-  // 未 unref 的永久巡检链、预算闸门装上又拆。清理体首行置 true，全部晚到回调
+  // 后兑现」的窗口真实存在：telemetry 桥会挂上已 close 的网关、预算闸门装上
+  // 又拆。清理体首行置 true，全部晚到回调
   // （六个 started.then + 两个 ctx.inject + mix 注册器自身）开头短路。唯一例外：
   // 给 gw 赋值的第一个 then 不短路——dispose 体要 await started 拿到网关引用
   // 才能关闭它。
@@ -1079,9 +1037,6 @@ export function apply(ctx: HostContext, config: unknown): void {
           } else {
             note = 'gateway-absent-or-legacy (state persisted; applies next start)'
           }
-        } else if (name === 'sentinel') {
-          if (sentinel !== null) { if (v) sentinel.start(); else sentinel.stop() }
-          else note = 'sentinel-not-mounted'
         } else if (name === 'discipline') {
           const r = disciplineFace.switch?.(v)
           if (r === undefined) note = 'discipline-not-mounted'
@@ -1180,66 +1135,7 @@ export function apply(ctx: HostContext, config: unknown): void {
     stderr(`taskmgr subsystem failed: ${errText(e)} (§12.4 fail-open)`)
   }
 
-  // ============ 8) C7 哨兵（§29.3：只告警不自愈） ============
-  const sentinelAlerts: Sentinel.Alert[] = []
-  let sentinel: Sentinel | null = null
-  try {
-    sentinel = new Sentinel({
-      checks: {
-        gatewayHealth: async () => {
-          const g = gw
-          if (g === null) return { ok: false, detail: 'gateway not started (degraded)' }
-          const h = await fetchJson(g.port, HEALTH_PATH)
-          return h !== null ? { ok: true, detail: `health ok (mode=${String(h['mode'] ?? 'unknown')})` } : { ok: false, detail: `health unreachable on :${g.port}` }
-        },
-        instanceCount: async () => {
-          // §29.3 实例数核对（v0.7.1 收口批由恒真桩改真核对）：周期探活本配置
-          // 端口 health，按 §5.9 探活语义判「第二实例在场」（判定语义与 fetch
-          // 注入 seam 见 sentinel.ts checkInstanceCount 头注；探活失败=无法
-          // 判定不误报；防抖/去重/恢复沿用 Sentinel 状态机）。§5.9 启动路径
-          // 单例强制仍是第一道闸，此处是周期复核。
-          const g = gw
-          return checkInstanceCount({
-            port: cfg.port,
-            healthPath: HEALTH_PATH,
-            selfMode: g === null ? 'absent' : g.mode,
-            pluginId: name,
-          })
-        },
-        takeoverMap: async () => ({ ok: true, detail: 'not-taken-over（P3 接管前 provider 直连，无清单可核）' }),
-        loopLag: createLoopLagCheck({ portOf: () => (gw === null ? null : gw.port) }),
-        rssFd: async () => {
-          const rss = process.memoryUsage().rss
-          const handles = (process as unknown as { _getActiveHandles?: () => unknown[] })._getActiveHandles?.()?.length ?? 0
-          const mb = Math.round(rss / 1_048_576)
-          return mb <= 1_536
-            ? { ok: true, detail: `rss ${mb}MB, handles ${handles}` }
-            : { ok: false, detail: `rss ${mb}MB > 1.5GB 预算（§29.3-C9）` }
-        },
-      },
-      intervalMs: 60_000,
-      alert: (entry) => {
-        sentinelAlerts.push(entry)
-        if (sentinelAlerts.length > 256) sentinelAlerts.shift()
-        stderr(`sentinel ${entry.kind}: ${entry.item} — ${entry.detail}`)
-        bus.publish('sentinel', entry.kind, entry as unknown)
-      },
-    })
-    void started.then((g) => {
-      if (disposed || g === null || sentinel === null) return
-      // v0.12.0：sentinel 子模块开关（持久化关态 = 不启动周期巡检；面板可再开）。
-      if (!modEnabled('sentinel')) {
-        stderr('sentinel not started (module disabled by persisted state)')
-        return
-      }
-      void sentinel.checkOnce().catch(() => { /* 首轮失败留给周期 */ })
-      sentinel.start()
-    })
-  } catch (e: unknown) {
-    stderr(`sentinel init failed: ${errText(e)} (§12.4 fail-open)`)
-  }
-
-  // ============ 9) AGENTS 纪律段（§30-P3：enforce 才注入；v0.12.0 可运行时开关） ============
+  // ============ 8) AGENTS 纪律段（§30-P3：enforce 才注入；v0.12.0 可运行时开关） ============
   try {
     const section = buildDisciplineSection({
       upstreamNames: Object.keys(cfg.upstreams),
@@ -1519,7 +1415,6 @@ export function apply(ctx: HostContext, config: unknown): void {
             reds: redBoard.list().length,
             refreshPaused: !modEnabled('taskmgr'),
           },
-          sentinel: { mounted: sentinel !== null, active: sentinel?.activeItems() ?? [], alerts: sentinelAlerts.length },
           discipline: modEnabled('discipline') ? 'active' : 'off',
           // P3-6（披露面）：mountOnService 一次性挂载取舍的实况（服务重建后不重挂
           // 是注释明示的有意取舍，现网 dsh 不重建这些服务）——三急挂面当前挂载态
@@ -1548,7 +1443,6 @@ export function apply(ctx: HostContext, config: unknown): void {
       for (const off of [offActivity, offStop, offDisposed]) {
         if (typeof off === 'function') { try { off() } catch { /* 已被宿主先行卸载 */ } }
       }
-      if (typeof sentinel !== 'undefined' && sentinel !== null) { try { sentinel.stop() } catch { /* 尽力而为 */ } }
       for (const off of offRest) { try { off() } catch { /* 忽略 */ } }
       if (offAdmission) { try { offAdmission() } catch { /* 忽略 */ } }
       if (offUsage) { try { offUsage() } catch { /* 忽略 */ } }
@@ -1573,9 +1467,4 @@ export function apply(ctx: HostContext, config: unknown): void {
       try { bus.dispose() } catch { /* 忽略 */ }
     }
   })
-}
-
-/** Sentinel 告警类型重导出（本文件 alert 回调引用用）。 */
-declare namespace Sentinel {
-  export type Alert = import('./governance/sentinel.js').SentinelAlert
 }

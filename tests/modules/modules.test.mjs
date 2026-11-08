@@ -39,9 +39,9 @@ test('缺省全开；非对象输入 → 全缺省且无 invalid（静默零告�
 });
 
 test('合法布尔收；未知键/非法类型响亮忽略（进 invalid，状态保缺省）', () => {
-  const r = parseModuleStates({ gateway: false, sentinel: false, budget: true, bogus: true, mempool: 'yes' });
+  const r = parseModuleStates({ gateway: false, console: false, budget: true, bogus: true, mempool: 'yes' });
   assert.equal(r.states.gateway, false);
-  assert.equal(r.states.sentinel, false);
+  assert.equal(r.states.console, false);
   assert.equal(r.states.budget, true);
   assert.deepEqual(r.invalid.sort(), ['bogus', 'mempool']);
 });
@@ -72,7 +72,7 @@ test('loadModuleStates：合法文件装载 + 非法键诊断', () => {
   assert.equal(s.states.gateway, false);
   assert.deepEqual(s.invalid, ['junk']);
   const dirty = loadModuleStates(statePath);
-  assert.equal(dirty.states.sentinel, true, '未提及的模块保缺省');
+  assert.equal(dirty.states.console, true, '未提及的模块保缺省');
 });
 
 test('saveModuleStates：原子写 + 读回一致 + 损坏文件自愈', () => {
