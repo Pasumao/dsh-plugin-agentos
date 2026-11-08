@@ -40,6 +40,11 @@ test('steer 载荷完整：jobId/命令/退出码/输出/日志/F11 提示', () 
   assert.equal(out.delivered, true);
   assert.deepEqual(steered[0], 's1');
   const msg = steered[1][1];
+  // v4 校验回归（2026-11-07）：steer 消息必须带 id+role，否则落盘 user/message
+  // 缺标识 → 会话文件 corrupt（"lacks an identified message"）。
+  assert.equal(typeof msg.id, 'string');
+  assert.notEqual(msg.id, '');
+  assert.equal(msg.role, 'user');
   assert.equal(msg.source.kind, 'plugin:dsh-plugin-agentos');
   assert.equal(msg.content.length, 1);
   assert.equal(msg.content[0].type, 'text');

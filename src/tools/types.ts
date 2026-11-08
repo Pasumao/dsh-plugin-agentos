@@ -14,6 +14,7 @@
  * 本文件只定结构化注入面；实现分 tools/mem-tools.ts / tools/console-tools.ts /
  * tools/lifecycle.ts 三件（架构师批次交付，tests/p5b 以 stub 注入锁定）。
  */
+import { randomUUID } from 'node:crypto';
 
 /**
  * 宿主 output 投影面（0.2.1-rc.3 dsh-tools register 强制契约，app.asar 实证
@@ -66,12 +67,22 @@ export interface AgentsRegistryFace {
 /**
  * UserMessage 构造（v4 source 形状：'plugin:<包名>'——agents-gen 实测定版，
  * 退役的 { kind: 'plugin', plugin } 包装在消息准入处被拒）。
+ *
+ * **必须携带完整消息标识**（id + role + content + source，dsh-llm createUserMessage
+ * 同形）：v4 会话校验要求落盘的 user/message 事件带 `data.id`（字符串）+ `role:'user'`，
+ * 否则宿主把 steer 消息原样落盘成无标识消息，会话重读即判 corrupt
+ * （"session event at seq N lacks an identified message"，2026-11-07 实锤——
+ * 此前只投 content+source，八个会话历史被写坏）。
  */
 export function buildSteerMessage(text: string): {
+  id: string;
+  role: 'user';
   content: Array<{ type: 'text'; text: string }>;
   source: { kind: 'plugin:dsh-plugin-agentos' };
 } {
   return {
+    id: randomUUID(),
+    role: 'user',
     content: [{ type: 'text', text }],
     source: { kind: 'plugin:dsh-plugin-agentos' },
   };

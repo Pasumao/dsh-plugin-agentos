@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.20.4（steer 回投消息补 v4 标识：修复会话落盘 corrupt）
+
+> 2026-11-07。修复 console 异步完成后 steer 回投产生的 `user/message` 事件缺
+> `data.id`/`role`，被 v4 会话校验判 corrupt、整个会话历史加载失败的活 bug。
+> 改动 2 文件 + 测试 1 处；真机验证见文末。
+
+- 🐛 **症状**：console_* 异步任务完成回投后，会话历史加载失败：
+  `stored session ... failed validation: session event at seq N lacks an identified
+  message`。2026-11-07 单日实锤产生 8 个坏会话（含修复会话自身被回投再写坏 1 个）。
+- **根因**：`src/tools/types.ts` `buildSteerMessage` 只构造 `{ content, source }`；
+  宿主把 steer 消息原样落盘为 `user/message` 事件，而 v4 校验要求每条
+  user/message 带 `data.id`（字符串）+ `role:'user'`（`source.kind`
+  `'plugin:dsh-plugin-agentos'` 形状本身合法）。解包 zstd 落盘文件实证坏事件
+  恰为 keys `['content','source']`。
+- **修法**：`buildSteerMessage` 补 `id: randomUUID()`（`node:crypto`，零依赖惯例
+  不破）+ `role: 'user'`——与 dsh-llm createUserMessage 同形；`tests/p5b/
+  lifecycle.test.mjs` 断言 id 非空字符串 + role 'user'（回归锁定）。
+- **验证**：`npm run build` + `npm run selfcheck`（15 项）+ `node --test
+  tests/p5b/lifecycle.test.mjs`（8/8）全绿；历史坏会话已用一次性脚本补
+  id/role 修复（原件备份 `WORKSPACE\session-repair\backups\`，全盘 280 会话复扫 0 坏点）；
+  desktop profile `file:` 陈旧副本（0.20.0）已删并 `pnpm install` 刷新为 0.20.4。
+
 ## 0.20.3（门面装修批：README 按头部仓门面公式重构 + agent 入仓文档 + docs 编号导读）
 
 > 2026-11-06。依据《dsh 社区 GitHub 头部项目「门面装修」调研（2026-11-06）》（14 仓深读）
