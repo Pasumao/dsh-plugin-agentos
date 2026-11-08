@@ -14,9 +14,13 @@ export const isObj = (v: unknown): v is Record<string, unknown> =>
   typeof v === 'object' && v !== null && !Array.isArray(v)
 
 /**
- * normalizeConfig 响亮忽略通道（v0.11 中批④）：形状/域非法的配置值逐键 stderr
- * 告警后忽略（回退全局缺省），绝不静默钳制、也绝不拒启——与「非法响亮忽略
- * 不拒启」口径（§14.1 机检清单）一致；拒启仅保留给跨键不变量机检。
+ * normalizeConfig 响亮忽略通道（v0.11 中批④；P3-11 措辞对齐实况）：**仅 §14.1
+ * 「响亮忽略型」清单内**的非法值逐键 stderr 告警后忽略（回退全局缺省，绝不静默
+ * 钳制、也绝不拒启）——budget.* 限额组逐键 + budgetEnforce + upstreams.<id> 的
+ * baseConcurrency/killAfterMs/drainMs 形状域与越界交叉校验。**其余键（mode/
+ * queueDeadlineMode/rpm 等 15+ 键）非法值走 intOr/strOr 宽解析静默回缺省、无告警**
+ * （DESIGN §14.1 有意收窄：stderr 告警面只保留预算/上游行为键，防误配刷屏）；
+ * 拒启仅保留给跨键不变量机检（§14.1 机检清单五条）。
  */
 function warnConfig(msg: string): void {
   try { process.stderr.write(`agentos config: ${msg}\n`) } catch { /* 忽略 */ }

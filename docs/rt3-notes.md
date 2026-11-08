@@ -10,13 +10,16 @@
 
 ## 0. 批次概览
 
+> 路径口径（2026-11-08 P3-4 注）：下表落点为批当时的 src 顶层路径；v0.20.7 结构批
+> 后 `src/scheduler.ts`→`src/kernel/scheduler.ts`、`src/gateway.ts`→`src/gateway/core.ts`。
+
 | # | 交付件 | 状态 | 落点 |
 |---|---|---|---|
-| ① | `absorb429()` 重写为三态决策（返回 `Absorb429Decision`） | ✅ | `src/scheduler.ts`（类型进 `src/types.ts`） |
-| ② | pump park 冷却门（`item.notBefore`，子队列队首门） | ✅ | `src/scheduler.ts` `pickNext`/`popDrr`/`onTick` |
-| ③ | T1 重入不重置（先核实后修，见 §3） | ✅ | `src/gateway.ts` `runScheduled` |
-| ④ | gateway 429 分支三路化 + surfaced Retry-After | ✅ | `src/gateway.ts` + `circuitRemainingMs()` accessor |
-| ⑤ | admin 热切 `queueFullRatio` applier + selfcheck 机检 | ✅ | `src/scheduler.ts` + `scripts/selfcheck.mjs`（并入既有 15 项） |
+| ① | `absorb429()` 重写为三态决策（返回 `Absorb429Decision`） | ✅ | `src/scheduler.ts`→`kernel/scheduler.ts`（类型进 `src/types.ts`） |
+| ② | pump park 冷却门（`item.notBefore`，子队列队首门） | ✅ | `src/scheduler.ts`→`kernel/scheduler.ts` `pickNext`/`popDrr`/`onTick` |
+| ③ | T1 重入不重置（先核实后修，见 §3） | ✅ | `src/gateway.ts`→`gateway/core.ts` `runScheduled` |
+| ④ | gateway 429 分支三路化 + surfaced Retry-After | ✅ | `src/gateway.ts`→`gateway/core.ts` + `circuitRemainingMs()` accessor |
+| ⑤ | admin 热切 `queueFullRatio` applier + selfcheck 机检 | ✅ | `src/scheduler.ts`→`kernel/scheduler.ts` + `scripts/selfcheck.mjs`（并入既有 15 项） |
 | ⑥ | smoke 场景 C 适配（`gateway.queueMax: 1`） | ✅ | `scripts/smoke-gateway.mjs` |
 | ⑦ | 测试（调度核 6 例 + 端到端 6 例） | ✅ | `tests/sched/scheduler-core.test.mjs`（33-38）+ `tests/p2b/retry-after-coordination.test.mjs`（rt3-a~f，新文件） |
 

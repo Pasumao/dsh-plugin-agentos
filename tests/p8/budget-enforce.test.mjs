@@ -2,7 +2,7 @@
  * budget-enforce.test.mjs — §29.4-2 预算准入闸门 enforce 态（壳层侧，v0.9.0 批）
  *
  * 测试 ↔ 交付规格对照（DESIGN.md §29.4-2「网关准入前 check：allowed=false 停准入，
- * 预算用尽即断流，宁停不超」+ 契约桩 types.ts AdmissionGate 三型 / gateway.ts
+ * 预算用尽即断流，宁停不超」+ 契约桩 types.ts AdmissionGate 三型 / gateway/core.ts
  * 准入前单次裁决 fail-open / errors.ts BUDGET_BLOCKED）：
  *   ①  缺省 off：apply 从不注入闸门（setAdmissionGate 零调用 = 行为零变化）
  *       ①b budgetEnforce:true：注入恰一次（primary 形状），dispose 先拆再停

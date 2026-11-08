@@ -2,7 +2,7 @@
  * audit-log.test.mjs — AuditLog 批量审计单测（§13.2 事件循环纪律 / §14.2 审计纪律 / §5.3 行种表）
  *
  * 测试 ↔ 设计条款对照（DESIGN.md §13.2 / §14.2 / telemetry-notes §2.3 + §5.3 /
- * 契约 src/stats.ts 头注）：
+ * 契约 src/governance/stats.ts 头注）：
  *   1  §13.2  批量写：多条 write 单次 appendFile 落盘（行数/JSON 形状/t 字段）
  *   2  §13.2  write 后 queueMicrotask 自动冲刷（不依赖手动 flush 也有盘上数据）
  *   3  §13.2  背压丢弃：缓冲超 maxBuffered 丢最旧 + dropped 计数（同帧同步写确定性）

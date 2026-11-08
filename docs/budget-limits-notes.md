@@ -4,8 +4,9 @@
 > `new BudgetManager({ onPause })` 不传限额（limit=null 恒放行）、无 persistPath
 > （纯内存，重启清账可绕限额）」这笔欠账的销账记录：接线口径、热切键语义、拍板、
 > 测试与已知边界。事实来源：契约桩 `src/index.ts`（parseBudgetLimits/budgetAdminIo/
-> createShadowBudgetCheck/createLoopLagCheck，v0.10.0 契约桩 + 本批接线）、
-> `src/budget.ts`（setLimits/persistPath，冻结只消费）、实现面 `src/index.ts` apply；
+> createShadowBudgetCheck/createLoopLagCheck，v0.10.0 契约桩 + 本批接线；v0.20.7 结构批
+> 后预算闸门三件实落 `src/shell/budget-gates.ts`，index 再导出）、
+> `src/budget.ts`（setLimits/persistPath，冻结只消费；v0.20.7 结构批后为 `src/governance/budget.ts`）、实现面 `src/index.ts` apply；
 > 机检 `tests/p8/budget-limits-config.test.mjs`（25 例）+ `tests/p5/loop-lag-health.test.mjs`（4 例）。
 
 ---

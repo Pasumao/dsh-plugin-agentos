@@ -50,11 +50,15 @@
       name: dsh-plugin-agentos
       config:
         port: 8391
-        # usageInjection: auto —— ⚠️ 顶层键（与 port 同级，gateway.ts normalizeConfig 读
-        # raw['usageInjection']；放 gateway: 块内会被静默忽略）。缺省 'off' 时流式请求
-        # 不注入 stream_options.include_usage，部分上游不回 usage chunk ⇒ 身份台账
-        # tokens 恒 0 ⇒ 面板 tok/s / 累计 token 全零。上游确认支持 include_usage 再开。
-        usageInjection: auto
+        # usageInjection: 'off' —— ⚠️ 顶层键（与 port 同级，gateway/config.ts
+        # normalizeConfig 读 raw['usageInjection']；放 gateway: 块内会被静默忽略）。
+        # 随包缺省 'off'（与本文件「中性缺省」声明一致——v0.20.8 P3-14 前误写 auto，
+        # 等于替所有用户上游开启 include_usage 注入）。'off' 时流式请求不注入
+        # stream_options.include_usage，部分上游不回 usage chunk ⇒ 身份台账 tokens
+        # 恒 0 ⇒ 面板 tok/s / 累计 token 全零。确认你的上游支持 include_usage 后，
+        # 在 profile 层 config 覆盖条目里写 usageInjection: 'auto' 再开（覆盖条目
+        # 语义 = 整体替换，须写全所需键）。
+        usageInjection: 'off'
         upstreams:
           example-upstream:
             baseUrl: https://example.invalid

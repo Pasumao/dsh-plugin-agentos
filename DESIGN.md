@@ -885,7 +885,7 @@ dsh-plugin-agentos/
 
 物理载体为 dsh 插件 Config（`.volatile()` 整表标 volatile）；standalone CLI 另接受等价 JSON 文件（`agentos.config.json`）。逻辑结构如下。
 
-> **v2.4 全表重写（清登记⑫）**：本表已按 TS 版 `normalizeConfig`（`src/gateway.ts`）逐键重写，与实现逐字对齐；**旧 JS 版键位作废**。两个历史键名争议就此定版：① **T1 双义键**——**已于高-2 专项批（2026-10-24）拆分定版**：`gateway.queueHardCapMs`（T1 准入硬顶，从到达起算，调度核 watchdog）与 `gateway.watchdogMs`（T2 在途看门狗）两键；`gateway.admissionTimeoutMs` 只余自适应 deadline 基项语义（准入 race 已删除，超时裁决交还调度核）；旧键 `gateway.deadlineMs` 兼容映射两键 + 响亮告警（§14 表以实现为准）；② `retry.maxRetries` → TS 键 `retry.gate1MaxAttempts`（**语义争议已定版：2026-10-25 以实现为准——gate1MaxAttempts = Gate1 域总尝试上限、非「重试次数」，§29.5-③**；E11 格 7「mock received=3」判据与之相容不改）。
+> **v2.4 全表重写（清登记⑫）**：本表已按 TS 版 `normalizeConfig`（`src/gateway.ts`——v0.20.7 结构批后为 `src/gateway/config.ts`）逐键重写，与实现逐字对齐；**旧 JS 版键位作废**。两个历史键名争议就此定版：① **T1 双义键**——**已于高-2 专项批（2026-10-24）拆分定版**：`gateway.queueHardCapMs`（T1 准入硬顶，从到达起算，调度核 watchdog）与 `gateway.watchdogMs`（T2 在途看门狗）两键；`gateway.admissionTimeoutMs` 只余自适应 deadline 基项语义（准入 race 已删除，超时裁决交还调度核）；旧键 `gateway.deadlineMs` 兼容映射两键 + 响亮告警（§14 表以实现为准）；② `retry.maxRetries` → TS 键 `retry.gate1MaxAttempts`（**语义争议已定版：2026-10-25 以实现为准——gate1MaxAttempts = Gate1 域总尝试上限、非「重试次数」，§29.5-③**；E11 格 7「mock received=3」判据与之相容不改）。
 
 ```jsonc
 {
@@ -1422,7 +1422,7 @@ node assert.mjs --exp E2-a --mock http://127.0.0.1:9001 --report <绝对路径>/
 | B4 响应旁路抽头 + 白名单注入器 | SSE 旁路解析 usage/缓存命中/TTFT；`usageInjection: auto|off`；数据进事件总线 | ✅ P1 `SseTap` + 注入器（默认 off）+ **P2 字段适配层已落地（2026-10-10，`usage-adapter.ts`：canonical {input,output,cacheRead,cacheWrite}，DeepSeek 扁平/OpenAI 嵌套/Anthropic/流式两形态）+ 进程内事件流（`events.ts`，P8 才桥接宿主总线）** |
 | B5 错误语义映射与 retry 协调器 | 错误分类学 → 映射契约表；指纹回声提级；429 吸收上限；**总尝试不变量（≤6）核算** | ✅ **P1 已实现**（errors.js + selfcheck 机检） |
 | B6 upstream 寻址与 provider-alias 注册表 | 路径解析、alias 映射、alias 默认优先级、doctor 接管清单核对 | ✅ **P1 已实现**（routes.js） |
-| B7 重试终止语义 | Gate1/Gate2 状态机 + 提交前重试策略 + 原语异常终止收尾（`PRIMITIVE_BROKEN`）；实现载体 `src/retry.ts`（§13.1） | ✅ **P1 已实现**（retry.ts + proxy.ts） |
+| B7 重试终止语义 | Gate1/Gate2 状态机 + 提交前重试策略 + 原语异常终止收尾（`PRIMITIVE_BROKEN`）；实现载体 `src/retry.ts`（§13.1；v0.20.7 结构批后为 `src/kernel/retry.ts`） | ✅ **P1 已实现**（retry.ts + proxy.ts；现 `src/kernel/retry.ts` + `src/kernel/proxy.ts`） |
 
 ### 29.3 运维韧性类（把"静默失效"变成"必然告警"）
 
@@ -1526,7 +1526,7 @@ node assert.mjs --exp E2-a --mock http://127.0.0.1:9001 --report <绝对路径>/
 
 **批 A｜真机修正批发版收口（升 v0.11.0）——代码侧，随时可做**
 - 收口对象：工作区已全绿的未提交批（mountOnService 晚激活 / E11 格 2·格 4 判据修正三件套 / e14-doctor 双基址 / `scripts/shadow-capture.mjs` / logDir 挂载配置 / audit-log waitForFile 真机时序容错；全量 675 测试 + selfcheck 15 + smoke 29 + shellcheck 21 全绿，本设计书 v2.4 整理随批入库）。
-- 发版三件套纪律（v0.9.0 VERSION 漏升教训）：`VERSION` 文件 + `package.json` + `src/gateway.ts` VERSION 常量**同步**升版；CHANGELOG 条目 + 设计说明批次映射 + §4 状态行同步。
+- 发版三件套纪律（v0.9.0 VERSION 漏升教训；AG-32 单源化后收口为两件套 + 生成物）：`VERSION` 文件 + `package.json` **同步**升版（`src/version.gen.ts` 由 `scripts/gen-version.mjs` 在 build 前生成，勿手改）；CHANGELOG 条目 + 设计说明批次映射 + §4 状态行同步。
 
 **批 B｜用户操作解锁链（一次重启解锁全部真机门）**
 1. **重挂副本三件套**：删 profile `node_modules/dsh-plugin-agentos` → `pnpm install` → check-profile 自检通过再重启；

@@ -86,7 +86,7 @@ export interface AimdTraceEvent {
   detail?: Record<string, string | number | boolean | null>;
 }
 
-/** 429 归因输入（调用方从上游响应提取；头解析如 proxy.parseRetryAfter）。 */
+/** 429 归因输入（调用方从上游响应提取；头解析如 kernel/retry.parseRetryAfter——v0.20.7 结构批自 proxy 侧迁此导出）。 */
 export interface Classify429Input {
   /** 已解析的 Retry-After 毫秒值（缺失/非法传 null 或缺省）。 */
   retryAfterMs?: number | null;

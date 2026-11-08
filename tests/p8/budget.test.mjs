@@ -1,7 +1,7 @@
 /**
  * budget.test.mjs — BudgetManager 预算管理单测（§29.4-2 + §17 逐条锁定）
  *
- * 测试 ↔ 设计条款对照（DESIGN.md §29.4-2 / §17 / 模块契约 src/budget.ts 头注）：
+ * 测试 ↔ 设计条款对照（DESIGN.md §29.4-2 / §17 / 模块契约 src/governance/budget.ts 头注）：
  *   1  §17 权重加权：默认表 1/1/0.1/1.25、null 字段按 0        §17 计费口径
  *   2  自定义权重合并 + 非法键值忽略用默认                     契约
  *   3  record：日台账累计 + 按 taskId 累计（多任务互不串）     §29.4-2 数据源

@@ -1,7 +1,7 @@
 /**
- * audit-rotate.test.mjs — AuditLog 审计文件轮转单测（stats.ts maybeRotate / maxFileBytes）
+ * audit-rotate.test.mjs — AuditLog 审计文件轮转单测（governance/stats.ts maybeRotate / maxFileBytes）
  *
- * 测试 ↔ 契约对照（src/stats.ts AuditLogOptions.maxFileBytes 头注）：
+ * 测试 ↔ 契约对照（src/governance/stats.ts AuditLogOptions.maxFileBytes 头注）：
  *   1  超限触发轮转：flush 追加前文件 > maxFileBytes → rename 为 <file>.1（单代），
  *      新行落新文件，recent 插 LOG_ROTATED（event/file=basename/bytes=旧大小）
  *   2  二次轮转覆盖：旧 .1 被新轮转覆盖丢弃（.1 始终只有一代）

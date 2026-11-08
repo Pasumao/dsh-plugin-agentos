@@ -10,7 +10,7 @@
  * admin token 未显式配置时由 startGateway 自动生成并落 `gateway-token.txt`
  * （§14.2 密文纪律：token 只进 stderr 与运行目录文件，不进审计流）。
  *
- * 零依赖（只 import node: 内置模块与本包 gateway.js）。
+ * 零依赖（只 import node: 内置模块与本包 gateway/core.js——v0.20.7 结构批前为单文件 gateway.js）。
  */
 import { readFile, mkdir } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, resolve } from 'node:path'

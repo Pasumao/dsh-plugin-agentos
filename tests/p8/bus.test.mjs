@@ -1,7 +1,7 @@
 /**
  * bus.test.mjs — AgentosBus 宿主总线单测（§29.4-1 逐条锁定）
  *
- * 测试 ↔ 设计条款对照（DESIGN.md §29.4-1 / 模块契约 src/events.ts 头注）：
+ * 测试 ↔ 设计条款对照（DESIGN.md §29.4-1 / 模块契约 src/governance/events.ts 头注）：
  *   1  七频道注册表 BUS_CHANNELS 内容与顺序            §29.4-1 收拢面
  *   2  事件形状 { type, t, data? }：t 总线打点/data 缺省不落键   契约
  *   3  精确 pattern 'channel:type' 只收该频道该类型     三态之一

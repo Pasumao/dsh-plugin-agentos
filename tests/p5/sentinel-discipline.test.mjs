@@ -1,7 +1,7 @@
 /**
  * sentinel-discipline.test.mjs — C7 持续哨兵 + AGENTS 纪律段单测（§29.3-C7 / §11 / §30-P3）
  *
- * 测试 ↔ 设计条款对照（DESIGN.md §29.3-C7 / §11 / §30-P3 / 契约 src/sentinel.ts、src/discipline.ts 头注）：
+ * 测试 ↔ 设计条款对照（DESIGN.md §29.3-C7 / §11 / §30-P3 / 契约 src/governance/sentinel.ts、src/governance/discipline.ts 头注）：
  *   1  C7      checkOnce 返回五项固定核对（键集与契约一致）
  *   2  C7 防抖  连续 1 次异常不告警；连续 ≥N（缺省 2）次才告警
  *   3  C7 去重  活跃告警项持续异常不重复发（第三次、第四次静默）

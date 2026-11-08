@@ -2,7 +2,7 @@
  * instance-probe.test.mjs — sentinel instance-count 真核对单测（§29.3 实例数=1 × §5.9 探活仲裁）
  *
  * 测试 ↔ 设计条款对照（DESIGN.md §29.3-C7「网关实例数，>1 即红灯」/ §5.9 单例
- * 探活仲裁 / 契约 src/sentinel.ts checkInstanceCount 头注）：
+ * 探活仲裁 / 契约 src/governance/sentinel.ts checkInstanceCount 头注）：
  *   1  §5.9  primary + 应答 plugin 吻合 → ok=true（应答方即本实例自己的网关）
  *   2  §5.9  client + 应答 plugin 吻合 → ok=false「第二实例在场」（他实例持有网关）
  *   3  §5.9  absent + 应答 plugin 吻合 → ok=false（本壳网关未在跑而他实例应答）

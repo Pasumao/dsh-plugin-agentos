@@ -79,7 +79,7 @@ test('格 3：打满 queueMax(64) 再发 1 条 → 429 BACKPRESSURE 无放大（
   const c = cellById(3);
   assert.deepEqual(c.mockArgs, ['--hang-rate', '1.0']);
   assert.equal(c.gatewayOverrides.gateway.concurrency, 1, '并发 1：首条占槽、其余排队');
-  assert.equal(c.traffic.fillFanout, 65, '1 在途 + 64 排满（queueMax=64，src/scheduler.ts 结构性上限）');
+  assert.equal(c.traffic.fillFanout, 65, '1 在途 + 64 排满（queueMax=64，src/kernel/scheduler.ts 结构性上限）');
   assert.equal(c.traffic.queueWaitTarget, 64);
   assert.equal(c.expected.http, 429);
   assert.equal(c.expected.code, 'BACKPRESSURE');

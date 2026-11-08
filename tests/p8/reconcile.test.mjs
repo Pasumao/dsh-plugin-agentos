@@ -1,7 +1,7 @@
 /**
  * reconcile.test.mjs — DeliveryLedger 交付台账单测（§29.4-4 逐条锁定）
  *
- * 测试 ↔ 设计条款对照（DESIGN.md §29.4-4 / §6.4 / 模块契约 src/reconcile.ts 头注）：
+ * 测试 ↔ 设计条款对照（DESIGN.md §29.4-4 / §6.4 / 模块契约 src/governance/reconcile.ts 头注）：
  *   1  三事实 ndjson 行形状 { kind, id, t, upstream?, reason? }   契约
  *   2  字段名 id/t 对齐网关审计行（join 交叉验证前提）           §29.4-4
  *   3  重复 deliver/break 幂等（首次生效，不落重复行）           契约

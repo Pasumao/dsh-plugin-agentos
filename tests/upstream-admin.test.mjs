@@ -1,5 +1,5 @@
 // v0.19.0 上游管理单元测试：patch 消毒 / 候选校验 / 落内存 / 启动合并 / 覆盖文件往返。
-// 契约：src/upstream-admin.ts（面板 upstream-set 动作的宿主执行底座）。
+// 契约：src/upstream/upstream-admin.ts（面板 upstream-set 动作的宿主执行底座）。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, existsSync, readFileSync } from 'node:fs';

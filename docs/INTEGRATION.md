@@ -6,12 +6,18 @@
 
 ## 分工与文件归属（严禁越界修改）
 
-| 子智能体 | 文件 | 提交身份 |
+> 路径口径（2026-11-08 P3-4 注）：下表是 TS 移植当时的分工实录；v0.20.7 结构批
+> 已把 src/ 顶层按域重排（kernel/upstream/governance/gateway/shell），现行路径以
+> 括注为准——`routes.ts`→`src/upstream/routes.ts`、`retry.ts`→`src/kernel/retry.ts`、
+> `stats.ts`→`src/governance/stats.ts`、`scheduler.ts`/`proxy.ts`→`src/kernel/`、
+> `gateway.ts`→`src/gateway/core.ts`。
+
+| 子智能体 | 文件（移植当时 → 现行） | 提交身份 |
 |---|---|---|
 | 契约/骨架 | `src/types.ts` `tsconfig.json` `package.json` | 主智能体 |
-| A 内核基础 | `src/errors.ts` `routes.ts` `retry.ts` `stats.ts` | subagent-A |
-| B 调度核心 | `src/scheduler.ts` `proxy.ts` | subagent-B |
-| C 网关壳+测试 | `src/gateway.ts` `gateway/index.ts` `index.ts` `scripts/*.mjs` | subagent-C |
+| A 内核基础 | `src/errors.ts` `routes.ts`→`upstream/routes.ts` `retry.ts`→`kernel/retry.ts` `stats.ts`→`governance/stats.ts` | subagent-A |
+| B 调度核心 | `src/scheduler.ts`→`kernel/scheduler.ts` `proxy.ts`→`kernel/proxy.ts` | subagent-B |
+| C 网关壳+测试 | `src/gateway.ts`→`gateway/core.ts` `gateway/index.ts` `index.ts` `scripts/*.mjs` | subagent-C |
 
 跨模块签名改动必须先改 `src/types.ts`（唯一契约基准）。
 

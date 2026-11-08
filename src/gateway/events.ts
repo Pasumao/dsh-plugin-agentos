@@ -2,7 +2,7 @@
  * gateway/events.ts — 网关进程内类型化事件流（契约：docs/telemetry-notes.md §2）
  *
  * 边界声明：这是**网关进程内**的轻量类型化 emitter，不是 P8 的宿主总线
- * `agentos.events`（src/events.ts，独立模块）。P8 落地后由桥接器订阅本事件流
+ * `agentos.events`（src/governance/events.ts，独立模块——v0.20.7 结构批前为 src/events.ts）。P8 落地后由桥接器订阅本事件流
  * 转发进宿主总线；GatewayEventMap 的载荷形状即桥接契约，保持稳定（只增不改）。
  *
  * 纪律（telemetry-notes §2.2）：
