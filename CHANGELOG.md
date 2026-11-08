@@ -1,5 +1,45 @@
 # Changelog
 
+## 0.20.7（结构优化批：目录域化重排 + util 共享层 + 死代码清除——零功能变更）
+
+> 2026-11-08。纯重构批：删冗余、共享化重复实现、拆巨型文件、目录按域重排。
+> **行为零变化承诺**：897/897 全绿对照 0.20.6 基线逐一持平，selfcheck 15/15，
+  build/smoke/shellcheck 通过；HTTP/工具/SSE/配置契约、数据兼容分支
+  （deadlineMs 双键、pool-persist 旧格式）全部原样。八笔可回退提交
+  （d4441e4…a0ad234 + 本笔）。
+
+- **目录域化重排（d4441e4）**：src/ 顶层 24 文件收敛为 4（index/types/errors/
+  version.gen），按域归位——kernel/（scheduler/aimd/circuit/tokenbucket/retry/
+  proxy）、upstream/（pool/pool-persist/keys/routes/upstream-policy/upstream-admin）、
+  governance/（budget/reconcile/stats/sentinel/discipline/modules/events）；
+  gateway.ts 并入 gateway/core.ts。tests 48 个 dist 导入路径与 scripts 8 处引用
+  同步改写；package.json main/bin/exports 不变。
+- **死代码清除（1c93794，净 -70 行）**：kernel/retry 遗留简版 classify429/
+  Domain429（真身 aimd.ts）/is429/gate2TerminalSseFrame；errors.normalizeError/
+  asErrorFrame；stats.auditFilePath；index.ts 死三目（mode 两分支同式）；
+  discipline/mix-store 自用导出降私有。
+- **util/ 共享层（a971a92）**：num/err/timer/http/atomic-fs 五件——errText 收编
+  42 处内联、eqConstantTime 双实现合一（AG-12）、budget/ledger 同构原子写合一
+  （FsIo+nodeFsIo+atomicWriteSync）、sleep/sleepUnref 单源、proxy 退避公式与
+  parseRetryAfter 回归 retry.js 导出版、PRIORITIES 单源 scheduler。
+  **不收编清单（语义/纪律差异备案）**：aimd「零 import」自含纪律、modules
+  「仅 node: 内置」、normalizeConfig 逐键定制守卫、readRawBody/readBody 异构
+  契约、upstream/pool 异步原子写、shadow-report 三方法子集 Io。
+- **gateway/config.ts 拆分（aa63a5d）**：330 行 normalizeConfig + defaultConfig +
+  响亮忽略通道独立成件（可独立加载）；core.ts 1990→1648 行，再导出保
+  dist/gateway/core.js API 面。
+- **shell/ 拆分（f786855）**：budget-gates（§29.4-2 预算闸门全套）与
+  task-actions（11 动作派发链，闭包→显式 deps 注入）自 index.ts 拆出；
+  index.ts 2033→1662 行。mix 通道块与 status 路由评估后保留原地（生命周期
+  竞速密集 / 聚合视图 deps 面过宽，抽离风险大于收益）。
+- **client.js（a0ad234）**：全量引用扫描仅 fmtBytes 零消费，删之；bundle 本就
+  干净，不硬造整理。
+- **测试助手（评估后不整合）**：三处 waitFor 与两处 startMock 为逐文件刻意
+  调校（迭代制/期限制/setImmediate 步进、可编程响应/固定形态），合并会改变
+  安全网时序语义——保持原样备案。
+- 已知既有（非本批引入）：tests/e-gates/kit.test.mjs 在 --test-concurrency=4
+  下偶现 node:test IPC 反序列化 flake（0.20.6 基线首跑即有，单跑恒过）。
+
 ## 0.20.6（全量审计第二波：余项批 P2×14 + P3 面批 + 内核批收尾）
 
 > 2026-11-08。全量审计（reports/全量审计-2026-11-07.md）第二波收口：余项批

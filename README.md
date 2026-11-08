@@ -200,23 +200,30 @@ AIMD `tests/p2b/`（36）、网关集成 `tests/gateway/`、身份 `tests/identi
 
 ## 结构
 
+v0.20.7 起按域分目录（kernel 调度内核 / upstream 上游池 / governance 治理记账 /
+gateway 网关 / taskmgr·console·mem·mix·tools 功能域 / util 共享叶子层 / shell 壳层件），
+顶层仅留 types/errors/version.gen 三个基础契约件与 index.ts 壳入口。
+
 | 文件 | 内容（设计条款） |
 |---|---|
 | `src/types.ts` | 跨模块唯一接口契约（ambient declarations） |
 | `src/errors.ts` | 错误契约 11 码 → HTTP + X-AgentOS-Error 码头/指纹回声（§5.12/B5） |
-| `src/routes.ts` | alias 注册表 / 路径寻址 / 凭据引用纪律（§5.1/B6、§14.2） |
-| `src/retry.ts` | Gate1 全语义决策 + Gate2 终态帧（§5.13/B7） |
-| `src/scheduler.ts` | 三队列 DRR / starve-aging / 自适应 deadline / watchdog / 回声窗 / 放行双闸门（熔断→令牌桶）（§5.2/5.3/5.5/5.6/5.7） |
-| `src/proxy.ts` | forwardOnce / slot 内自旋重试 / SseTap / injectUsage 三守卫（§5.13/5.11/§6） |
-| `src/circuit.ts` | 熔断器：三态惰性翻转 / 时间+样本双窗 / half-open 单探针 / 429-4xx 不反馈（§5.7） |
-| `src/tokenbucket.ts` | 令牌桶：rate=RPM/60/1000（tokensPerMs）、burst=C、对称小 AIMD 罚与恢复窗校准面（§5.6/F13） |
-| `src/aimd.ts` | AIMD 三通道：错误/延迟（TTFT median 双条件门控）/成功 + 429 归因（头优先+启发式）（§5.5） |
-| `src/pool.ts` | PoolManager：绑定键 sess:/pfx:+盐子键 / pow2+有界负载+θ（绑定命中同样复查） / CACHE_MIGRATE 四类 / big.LITTLE 升级 / work-steal 谓词 / 池持久化（§5.8/P2.5） |
-| `src/modules.ts` | 子模块开关板：gateway/taskmgr/console/mem/sentinel/discipline/budget 七模块启停 + `<logDir>/agentos-modules.json` temp+rename 原子持久化（fail-open，非法键响亮忽略回缺省） |
+| `src/upstream/routes.ts` | alias 注册表 / 路径寻址 / 凭据引用纪律（§5.1/B6、§14.2） |
+| `src/kernel/retry.ts` | Gate1 全语义决策 + Gate2 终态帧（§5.13/B7） |
+| `src/kernel/scheduler.ts` | 三队列 DRR / starve-aging / 自适应 deadline / watchdog / 回声窗 / 放行双闸门（熔断→令牌桶）（§5.2/5.3/5.5/5.6/5.7） |
+| `src/kernel/proxy.ts` | forwardOnce / slot 内自旋重试 / SseTap / injectUsage 三守卫（§5.13/5.11/§6） |
+| `src/kernel/circuit.ts` | 熔断器：三态惰性翻转 / 时间+样本双窗 / half-open 单探针 / 429-4xx 不反馈（§5.7） |
+| `src/kernel/tokenbucket.ts` | 令牌桶：rate=RPM/60/1000（tokensPerMs）、burst=C、对称小 AIMD 罚与恢复窗校准面（§5.6/F13） |
+| `src/kernel/aimd.ts` | AIMD 三通道：错误/延迟（TTFT median 双条件门控）/成功 + 429 归因（头优先+启发式）（§5.5；自含纪律：零 import） |
+| `src/upstream/pool.ts` | PoolManager：绑定键 sess:/pfx:+盐子键 / pow2+有界负载+θ（绑定命中同样复查） / CACHE_MIGRATE 四类 / big.LITTLE 升级 / work-steal 谓词 / 池持久化（§5.8/P2.5） |
+| `src/upstream/upstream-admin.ts` | HTTP 网关直连 upstream 的面板覆盖面：候选对象先验证后落内存、`agentos-upstreams.json` 原子持久化（0600）、status 明细（凭据值不出门） |
+| `src/governance/` | 治理记账域：budget（§29.4 日/任务限额 + msUntilLocalDayReset）/ reconcile（§29.4-4 三事实对账）/ stats（AuditLog ndjson + SelfHealth）/ sentinel（C7 哨兵）/ discipline（AGENTS 纪律段）/ events（AgentosBus 总线）/ modules（七模块开关板 + `agentos-modules.json` 原子持久化） |
 | `src/mix/` | **混合通道**：store（覆盖文件持久化 + 导入合并保留旧值）/ scheduler（per-upstream 并发信号量 + 会话绑定 TTL 6h + auto 选源）/ adapter（虚拟 provider `agentos-mix`，进程内委托 `ctx.llm.stream`，外层零重试防叠乘）/ types |
-| `src/upstream-admin.ts` | HTTP 网关直连 upstream 的面板覆盖面：候选对象先验证后落内存、`agentos-upstreams.json` 原子持久化（0600）、status 明细（凭据值不出门） |
-| `src/gateway.ts` | normalizeConfig / 单例二次探活 / 429 吸收循环 / 归因喂送 / 反馈升级 / 池路由 / fail-open / drain / admin（§5.4/5.8/5.9/12/13/14） |
+| `src/gateway/core.ts` | 网关启动与请求协调：单例二次探活 / 429 吸收循环 / 归因喂送 / 反馈升级 / 池路由 / fail-open / drain / admin（§5.4/5.8/5.9/12/13/14）；再导出 config 件保 API 面 |
+| `src/gateway/config.ts` | §14 配置归一：normalizeConfig / defaultConfig / 响亮忽略通道（拆自 core，可独立加载） |
 | `src/gateway/index.ts` | standalone CLI |
+| `src/shell/` | 壳层件（拆自 index.ts）：budget-gates（§29.4-2 预算闸门全套）/ task-actions（面板 11 动作派发链，显式 deps 注入） |
+| `src/util/` | 共享叶子层：num（数值归一族）/ err（errText）/ timer（sleep/sleepUnref）/ http（eqConstantTime）/ atomic-fs（FsIo + temp+rename 原子写） |
 | `src/index.ts` | dsh 插件壳：webServer 可选探测（`ctx.get('webServer')`，无服务得 undefined）+ `/agentos/status` 诊断路由 + effect 优雅停机 + §12.4 降级（`npm run shellcheck` 21 项） |
 
 ## 出网透明表
