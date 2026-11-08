@@ -3,7 +3,7 @@
  *
  * 设计条款：telemetry-notes §9（依据 DESIGN §29.1-A2：shadow = sem=∞ 纯代理 +
  * 全遥测；§27-E15：真实并发轨迹 → 回写 §14 默认配置）。**输入为既有 admission
- * 事件流，零新增 emit、零调度逻辑改动**（gateway.ts 挂载 ≤10 行，集中一处）。
+ * 事件流，零新增 emit、零调度逻辑改动**（gateway/core.ts 挂载 ≤10 行，集中一处）。
  *
  * 采集面四项（§9.1，E15 用途见各字段注释）：
  *  ① fan-out 分布：同 identityKey 5s 滑动窗到达数直方，桶 1 / 2-4 / 5-9 / 10+；
@@ -129,7 +129,7 @@ class DeltaRing {
  *
  * 用法：`mode === 'shadow'` 时 `new ShadowTelemetry({ shadow: true,
  * loopLagSource: () => health.snapshot().loopLagMs }).attach(scheduler.events)`；
- * enforce 态恒不构造（gateway.ts 侧）；本类再做 shadow:false 双保险。
+ * enforce 态恒不构造（gateway/core.ts 侧）；本类再做 shadow:false 双保险。
  */
 export class ShadowTelemetry {
   private readonly shadow: boolean;

@@ -22,7 +22,7 @@
  *     为 p2b-notes 三态语义的预留计数位：ndjson 重放 / 未来契约扩展时生效，现行恒 0）。
  *  ④ startShadowProfileDumping：周期快照落盘（logDir/shadow-profile.json，
  *     temp+rename 原子写，同 budget/pool 台账先例；含 ts/timestamps/profile 快照/
- *     judge 结果；失败 fail-open 只 stderr 告警）。gateway.ts 仅 shadow 态挂载。
+ *     judge 结果；失败 fail-open 只 stderr 告警）。gateway/core.ts 仅 shadow 态挂载。
  *  ⑤ aggregateShadowDumps / judgeShadowSequence / readShadowDumpSequence：E15
  *     累计判据的 dump 序列聚合机检（v0.9.0 shadow-seq 批）——单拍剖面答不了
  *     「累计攒够没有」（高峰窗判据在单点上最多个位数）：跨拍聚合（高峰拍逐拍
@@ -325,7 +325,7 @@ const defaultFsIo: ShadowFsIo = {
  * 启动周期快照落盘：logDir/shadow-profile.json（temp+rename 原子写——读者只见
  * 整旧或整新）。启动即落一次，此后每 intervalMs 一次；每次落盘重新取剖面并重跑
  * 判据。落盘失败 fail-open：只告警（onError / stderr 一行），循环继续、绝不抛出。
- * gateway.ts 仅 shadow 态挂载（enforce 恒不构造）；dispose 链调 stop()。
+ * gateway/core.ts 仅 shadow 态挂载（enforce 恒不构造）；dispose 链调 stop()。
  */
 export function startShadowProfileDumping(opts: ShadowProfileDumpOptions): ShadowProfileDumper {
   const logDir = opts.logDir
@@ -450,16 +450,28 @@ function isDumpShaped(d: unknown): d is ShadowProfileDumpFile {
   const o = d as Partial<ShadowProfileDumpFile>
   const t = o.timestamps
   const prof = o.profile
+  // P3-19（防御收口）：`timestamps: null` / `profile: {}`（或 prefixCollapse/fanout/
+  // histogram 缺件非对象）原实现直接下钻会 TypeError，经 aggregateShadowDumps 的
+  // filter 逃逸炸调用方（typeof null === 'object' 过掉了首道 null 闸）。畸形拍
+  // 一律安全判 false（宁缺不错跳过），与函数头「形状不符防御跳过」纪律同口径。
+  if (t === null || typeof t !== 'object' || prof === null || typeof prof !== 'object') return false
+  const pc = (prof as { prefixCollapse?: unknown }).prefixCollapse
+  const fanout = (prof as { fanout?: unknown }).fanout
+  const hist = fanout !== null && typeof fanout === 'object'
+    ? (fanout as { histogram?: unknown }).histogram
+    : null
+  if (pc === null || typeof pc !== 'object' || hist === null || typeof hist !== 'object') return false
+  const tsRec = t as { profileCollectedAt?: unknown; firstDumpAt?: unknown; dumpCount?: unknown }
+  const pcRec = pc as { samples?: unknown }
+  const histRec = hist as Record<string, unknown>
   return (
     typeof o.ts === 'number' &&
-    t !== undefined &&
-    typeof t.profileCollectedAt === 'number' &&
-    typeof t.firstDumpAt === 'number' &&
-    typeof t.dumpCount === 'number' &&
-    prof !== undefined &&
-    typeof prof.prefixCollapse.samples === 'number' &&
-    typeof prof.fanout.histogram['5-9'] === 'number' &&
-    typeof prof.fanout.histogram['10+'] === 'number'
+    typeof tsRec.profileCollectedAt === 'number' &&
+    typeof tsRec.firstDumpAt === 'number' &&
+    typeof tsRec.dumpCount === 'number' &&
+    typeof pcRec.samples === 'number' &&
+    typeof histRec['5-9'] === 'number' &&
+    typeof histRec['10+'] === 'number'
   )
 }
 

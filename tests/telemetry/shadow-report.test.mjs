@@ -564,6 +564,29 @@ test('seq/aggregate: 形状不符条目防御跳过（宁缺不错），不毒�
   assert.equal(agg.peakWindows, 1);
 });
 
+test('seq/aggregate: P3-19 null 嵌套畸形不抛 TypeError——timestamps:null / profile:{} / 深层缺件安全跳过', () => {
+  // 审计 P3-19 逃逸面：typeof null === 'object' 过掉首道 null 闸后直接下钻炸
+  // TypeError，经 aggregateShadowDumps 的 filter 抛给调用方。修复后全部安全判
+  // false（宁缺不错），好拍照常入账。
+  const good = makeDump({ ts: 0, collectedAt: 0, samples: 256, peak: true, dumpCount: 1, firstDumpAt: 0 });
+  const malformed = [
+    { kind: 'agentos-shadow-profile', ts: 1, timestamps: null },          // 报告点名形态一
+    { kind: 'agentos-shadow-profile', ts: 2, timestamps: {}, profile: {} }, // 报告点名形态二（profile: {}）
+    { kind: 'agentos-shadow-profile', ts: 3, timestamps: { profileCollectedAt: 1, firstDumpAt: 1, dumpCount: 1 }, profile: null },
+    { kind: 'agentos-shadow-profile', ts: 4, timestamps: { profileCollectedAt: 1, firstDumpAt: 1, dumpCount: 1 }, profile: { prefixCollapse: null, fanout: null } },
+    { kind: 'agentos-shadow-profile', ts: 5, timestamps: { profileCollectedAt: 1, firstDumpAt: 1, dumpCount: 1 }, profile: { prefixCollapse: { samples: 1 }, fanout: { histogram: null } } },
+    { kind: 'agentos-shadow-profile', ts: 6, timestamps: null, profile: null }, // 双 null 组合
+  ];
+  // 不抛即过（修复前上面任一条都会 TypeError 从 filter 逃逸）；好拍不毒化。
+  const agg = aggregateShadowDumps([...malformed, good]);
+  assert.equal(agg.dumps, 1);
+  assert.equal(agg.validSamples, 256);
+  assert.equal(agg.peakWindows, 1);
+  // 纯畸形序列 → 空聚合（非异常路径）
+  const empty = aggregateShadowDumps(malformed);
+  assert.deepEqual(empty, { dumps: 0, validSamples: 0, peakWindows: 0, segments: [], continuity: { gaps: 0, longestGapMs: 0 } });
+});
+
 test('seq/aggregate: intervalMs 注入——gap 阈值随注入间隔缩放；非法值回退缺省 60000', () => {
   assert.equal(SHADOW_DUMP_INTERVAL_MS, 60_000);
   const beats = [
