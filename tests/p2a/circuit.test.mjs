@@ -215,6 +215,51 @@ test('releaseAcquire 归还探针位（桶拒绝回滚路径）：状态保持 h
   assert.equal(br.tryAcquireProbe(), true); // 探针位可再取
 });
 
+// ---------- AG-2（全量审计 2026-11-07）：half-open 探针遇 429/4xx 必须结算 ----------
+
+test('AG-2 half-open 探针收 429：探针位结算归还、状态保持 half-open 可重探（不重开不清窗）', () => {
+  const ck = makeClock();
+  const br = new CircuitBreaker({ now: ck.now });
+  feed(br, 'upstream-5xx', 5);
+  ck.advance(30_000);
+  assert.equal(br.tryAcquireProbe(), true);
+  br.record('rate-limited'); // 探针在上游吃 429：非健康信号，但探针转发已发生
+  let snap = br.snapshot();
+  assert.equal(snap.state, 'half-open', '非健康信号不重开（429 不判熔断生死）');
+  assert.equal(snap.probeInFlight, false, '探针位已归还（修复前恒 true → 熔断永久卡半开）');
+  assert.equal(snap.samples, 0, '不清窗（half-open 窗保持空）');
+  assert.equal(br.isPassable(), true);
+  assert.equal(br.tryAcquireProbe(), true, '可再次探测（放回 half-open 重探）');
+  // 重探成功照常收敛 closed（结算不破坏正常收敛路径）
+  br.record('ok');
+  assert.equal(br.snapshot().state, 'closed');
+});
+
+test('AG-2 half-open 探针收 4xx：同口径归还探针位、状态保持 half-open', () => {
+  const ck = makeClock();
+  const br = new CircuitBreaker({ now: ck.now });
+  feed(br, 'upstream-5xx', 5);
+  ck.advance(30_000);
+  assert.equal(br.tryAcquireProbe(), true);
+  br.record('client-4xx'); // 探针吃 4xx：请求坏 ≠ 上游坏，但探针位必须结算
+  const snap = br.snapshot();
+  assert.equal(snap.state, 'half-open');
+  assert.equal(snap.probeInFlight, false);
+  assert.equal(br.tryAcquireProbe(), true);
+});
+
+test('AG-2 closed 态 429/4xx 行为不变：不入窗、无探针位副作用（两条通道条款不放宽）', () => {
+  const ck = makeClock();
+  const br = new CircuitBreaker({ now: ck.now });
+  feed(br, 'ok', 3);
+  br.record('rate-limited');
+  br.record('client-4xx');
+  const snap = br.snapshot();
+  assert.equal(snap.state, 'closed');
+  assert.equal(snap.samples, 3, '429/4xx 不入窗');
+  assert.equal(snap.probeInFlight, false, 'closed 无探针位可归还，no-op 不误伤');
+});
+
 test('open 态杂散回报被丢弃：不结算、不延长 open 计时', () => {
   const ck = makeClock();
   const br = new CircuitBreaker({ now: ck.now });

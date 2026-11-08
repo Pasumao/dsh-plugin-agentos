@@ -916,7 +916,13 @@ export class LlmScheduler {
         unit.aimd.onNonCongestionFailure();
         break;
       case 'rate-limited':
-        break; // 纯记账
+        // AG-2：探针在上游吃 429/4xx 时网关按 drop('rate-limited') 收场——此前
+        // 本分支纯记账不触 circuit，half-open 探针位永不归还（probeInFlight 恒
+        // true → 熔断永久卡半开，该 upstream 调度全瘫至重启）。record('rate-limited')
+        // 按修复后语义：closed/open 态 no-op（429 不入窗，§5.13 两条通道不变），
+        // half-open 态归还探针位放回 half-open（非健康信号不重开，可再次探测）。
+        unit.circuit.record('rate-limited');
+        break; // 纯记账（不入窗，§5.13）
     }
     this.pump(unit);
   }
@@ -1257,8 +1263,13 @@ export class LlmScheduler {
           const promoted = items.filter((it) => now - it.arrivedAt > this.agingPromoteMs && !it.agingDone);
           for (const it of promoted) {
             it.agingDone = true;
-            it.prio = 'normal';
+            // AG-1：必须先 removeItem（按旧 prio 'batch' 定位）再改 prio——
+            // removeItem 按 item.prio 找队列，先改 'normal' 会到 normal 里找
+            // batch 原件恒 miss → removeItem false 后 pushItem 又插一份 = 同一
+            // QItem 双入队，幻影派发 busy++ 无对应 release（信号量坑位泄漏，
+            // 容量死亡螺旋）。
             unit.removeItem(it);
+            it.prio = 'normal';
             unit.pushItem(it, true);
           }
         }

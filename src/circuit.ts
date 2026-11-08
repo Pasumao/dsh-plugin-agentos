@@ -20,7 +20,9 @@
  *   2. 再 bucket.tryTake()；桶拒绝时必须 circuit.releaseAcquire() 归还探测位
  *      （防 half-open 探针泄漏——探针位被占而探针从未发出，熔断器永久卡半开）；
  *   3. 原语结束按信号枚举 record()：探测结果与普通反馈同一路径——half-open 态
- *      的 record 即探针结算（ok → closed 重置窗口；失败 → 重开满 openMs）。
+ *      的 record 即探针结算（ok → closed 重置窗口；失败 → 重开满 openMs；
+ *      429/4xx → 不重开、只归还探针位放回 half-open——非健康信号不判生死，
+ *      允许再次探测，防探针位泄漏卡半开）。
  *
  * 零依赖：不 import 任何模块（连 node: 内置也不需要）；类型本地定义，
  * 架构师合并时统一收编进 types.ts。
@@ -92,8 +94,11 @@ interface Sample {
  * snapshot）先按 now - openedAt ≥ openMs 把过期 open 翻成 half-open。
  *
  * record 语义：
- *   - 'rate-limited' / 'client-4xx'：直接忽略（两条通道条款——429 是负载信号
- *     交给令牌桶/排队，4xx 是请求坏，都与上游健康无关）；
+ *   - 'rate-limited' / 'client-4xx'：不入窗、不计数（两条通道条款——429 是负载
+ *     信号交给令牌桶/排队，4xx 是请求坏，都与上游健康无关）；**half-open 态
+ *     例外**：探针位归还（probeInFlight → false），状态保持 half-open 允许
+ *     再次探测——探针已真实发出，其 429/4xx 回报若不结算探针位，熔断器会
+ *     永久卡半开（探针泄漏）；非健康信号不重开、不清窗。
  *   - open 态收到的杂散回报（开闸前已放行的在途请求完结）：丢弃不延长 open
  *     （窗口冻结，重开计时只由探针失败驱动）；
  *   - half-open 态的 record 即探针结算：ok → closed 并重置窗口（该成功计入
@@ -173,7 +178,15 @@ export class CircuitBreaker {
    */
   record(signal: CircuitSignal): void {
     // 两条通道（§5.13）：429/4xx 永不进出熔断窗——负载与健康分离。
-    if (signal === 'rate-limited' || signal === 'client-4xx') return;
+    // 但 half-open 态的探针是「转发已发生」的占位：探针在上游吃 429/4xx 时，
+    // 反馈仍按信号枚举走 rate-limited/client-4xx 到这里；早退前必须归还探针位，
+    // 否则 probeInFlight 恒 true → 熔断永久卡半开，该 upstream 调度全瘫（AG-2）。
+    // 结算语义：非健康信号不重开、不清窗，放回 half-open 允许再次探测
+    //（与类注释「half-open 的 record 即探针结算」对齐——429/4xx 档 = 只归还位）。
+    if (signal === 'rate-limited' || signal === 'client-4xx') {
+      if (this.state === 'half-open') this.releaseAcquire();
+      return;
+    }
     const now = this.nowFn();
     this.refreshState(now);
     if (this.state === 'open') return; // 开闸前的在途杂散回报：丢弃、不延长 open

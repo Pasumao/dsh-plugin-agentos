@@ -77,6 +77,7 @@ function makeSched(ck, opts = {}) {
     ...(opts.reserveSlotForHigh !== undefined ? { reserveSlotForHigh: opts.reserveSlotForHigh } : {}),
     ...(opts.queueFullRatio !== undefined ? { queueFullRatio: opts.queueFullRatio } : {}),
     ...(opts.queueMax !== undefined ? { queueMax: opts.queueMax } : {}),
+    ...(opts.circuit !== undefined ? { circuit: opts.circuit } : {}),
     aimd: QUIET_AIMD,
     now: ck.now,
   });
@@ -1187,5 +1188,63 @@ test('v0.16.0 Bug B：EMA 喂样守卫——无 usage/usagePresent=false/output=
     // 区间峰值字段恒挂（0 也是有效值）
     assert.equal(snap.upstreams.u2.queuesPeak, 0);
     assert.equal(snap.upstreams.u2.pressurePeak, 0);
+  } finally { s.dispose(); }
+});
+
+// ---------- AG-1/AG-2 回归（全量审计 2026-11-07 调度内核批） ----------
+
+test('AG-1 aging 提级先 removeItem 再改 prio：batch 件晋升后 item 只在单一队列、无幻影派发泄漏坑位', async () => {
+  const ck = makeClock();
+  const s = makeSched(ck, { concurrency: 1 });
+  try {
+    await s.acquire('u1', { identity: 'hdr:blocker', priority: 'normal', enqueueTs: ck.now() }); // 占住唯一 slot
+    const pB1 = tracked(s.acquire('u1', { identity: 'pfx:b1', priority: 'batch', enqueueTs: ck.now() }));
+    const pB2 = tracked(s.acquire('u1', { identity: 'pfx:b2', priority: 'batch', enqueueTs: ck.now() }));
+    assert.equal(s.statsSnapshot().upstreams.u1.queues.batch, 2, '前置：两件 batch 在队');
+    ck.advance(30_001); // > agingPromoteMs（30s）→ onTick 触发 aging 晋升
+    s.onTick();
+    let snap = s.statsSnapshot().upstreams.u1;
+    assert.equal(snap.queues.batch, 0, 'batch 原件必须离队（修复前 removeItem 按新 prio 找 → 恒 miss → 原件残留）');
+    assert.equal(snap.queues.normal, 2, 'normal 恰两份（修复前同一 QItem 双入队 → batch+normal 各一份）');
+    // 依次放行：无幻影 → busy 逐次对账归零
+    s.release('u1', 'ok', { identity: 'hdr:blocker' });
+    await pB1;
+    s.release('u1', 'ok', { identity: 'pfx:b1' });
+    await pB2;
+    s.release('u1', 'ok', { identity: 'pfx:b2' });
+    snap = s.statsSnapshot().upstreams.u1;
+    assert.equal(snap.busy, 0, '全部 release 后 busy 归零（修复前幻影派发 busy++ 无对应 release，坑位永漏）');
+    assert.equal(snap.queues.normal + snap.queues.batch, 0, '队列清空（修复前残留幻影副本继续被 pump 弹出）');
+    // 幻影坑位不阻塞新请求：第三个请求空载直通（修复前被幻影 busy 卡到 ADMISSION_TIMEOUT）
+    const pC = s.acquire('u1', { identity: 'hdr:c', priority: 'normal', enqueueTs: ck.now() });
+    const flag = settledFlag(pC);
+    await flush();
+    assert.equal(flag.settled, true, '新请求立即派发（修复前幻影坑位占满 sem 永久排队）');
+    s.release('u1', 'ok', { identity: 'hdr:c' });
+  } finally { s.dispose(); }
+});
+
+test('AG-2 half-open 探针吃 429（rate-limited release）必须结算探针位：后续请求可再获派发，不永久卡半开', async () => {
+  // 注：Unit 的 CircuitBreaker 未接注入时钟（审计 P3 已知项，不在本批）——开闸/
+  // half-open 判定走真实墙钟。此处 openMs 配 50ms 短窗 + 真实 sleep 越过开闸窗，
+  // 其余时序全假时钟。
+  const ck = makeClock();
+  const s = makeSched(ck, { concurrency: 2, circuit: { windowMs: 60_000, failRatio: 0.5, openMs: 50 } });
+  try {
+    // 5 连败 → open（最小样本 5）；每发空载直通（closed 态探针零消耗）
+    for (let i = 0; i < 5; i++) {
+      await s.acquire('u1', { identity: `hdr:f${i}`, priority: 'normal', enqueueTs: ck.now() });
+      s.release('u1', 'upstream-5xx', { identity: `hdr:f${i}` });
+    }
+    await new Promise((r) => setTimeout(r, 80)); // openMs（真实墙钟）到期 → 下次探针即 half-open
+    // 探针 1：half-open 唯一探针位放行
+    await s.acquire('u1', { identity: 'hdr:p1', priority: 'normal', enqueueTs: ck.now() });
+    s.release('u1', 'rate-limited', { identity: 'hdr:p1' }); // 探针在上游吃 429 → 网关 drop('rate-limited')
+    // 探针位必须已归还：第二个请求立刻可再取探针派发（修复前 probeInFlight 恒 true → 该 upstream 调度全瘫至重启）
+    const p2 = s.acquire('u1', { identity: 'hdr:p2', priority: 'normal', enqueueTs: ck.now() });
+    const flag = settledFlag(p2);
+    await flush();
+    assert.equal(flag.settled, true, '429 探针结算后第二个请求可再获探针派发（修复前原样退回队首永挂）');
+    s.release('u1', 'rate-limited', { identity: 'hdr:p2' });
   } finally { s.dispose(); }
 });
