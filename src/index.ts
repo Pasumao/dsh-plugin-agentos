@@ -162,14 +162,13 @@ function sessionIdLike(o: unknown): string | null {
 
 /**
  * apply — cordis 插件入口。一切子系统 fail-open；清理统一注册进单一
- * ctx.effect（内部按依赖序手工逆排：事件退订 → tick → 路由 → 预算闸门
- * 拆除 → 网关 drain）。
+ * ctx.effect（内部按依赖序手工逆排：事件退订 → tick → 路由 → 网关 drain）。
  */
 export function apply(ctx: HostContext, config: unknown): void {
   // AG-9：清理闸。startGateway 是异步的——「清理先跑、started.then / ctx.inject
-  // 后兑现」的窗口真实存在：telemetry 桥会挂上已 close 的网关、预算闸门装上
-  // 又拆。清理体首行置 true，全部晚到回调
-  // （六个 started.then + 两个 ctx.inject + mix 注册器自身）开头短路。唯一例外：
+  // 后兑现」的窗口真实存在：telemetry 桥会挂上已 close 的网关。清理体首行置
+  // true，全部晚到回调（started.then / ctx.inject·mountOnService 急挂 + mix
+  // 注册器自身）开头短路。唯一例外：
   // 给 gw 赋值的第一个 then 不短路——dispose 体要 await started 拿到网关引用
   // 才能关闭它。
   let disposed = false
@@ -483,7 +482,7 @@ export function apply(ctx: HostContext, config: unknown): void {
     return saveModuleStates(modStore)
   }
   /**
-   * 纪律段子开关出口（§9 块回填；此处先声明占位——动作面在 §7 定义但调用发生在
+   * 纪律段子开关出口（此处先声明占位——动作面在 §7 定义但调用发生在
    * apply 完成后，无 TDZ 问题）。undefined = 纪律段尚未挂载（systemPrompt 缺席）。
    */
   const disciplineFace: { switch?: (v: boolean) => { ok: boolean; note?: string } } = {}
@@ -731,7 +730,7 @@ export function apply(ctx: HostContext, config: unknown): void {
     }
   })
 
-  // ============ 7) 任务管理器（§10：六源 + tick + 三路由） ============
+  // ============ 7) 任务管理器（§10：五源 + tick + 三路由） ============
   const taskmgrOffs: Array<() => void> = []
   // AG-8：tick 句柄与 taskRoutes 提升到 apply 作用域——dispose 体要 clearInterval
   //（1s 聚合循环永不自停 = HMR/重挂载一次漏一条常驻循环）并调 taskRoutes.dispose()
@@ -1025,7 +1024,7 @@ export function apply(ctx: HostContext, config: unknown): void {
       tickCount += 1
       sweepConsoleIndex()
       if (modEnabled('taskmgr') && (publisher.subscriberCount() > 0 || tickCount % 5 === 0)) {
-        void publisher.refresh().catch(() => { /* 六源抖动吸收，下一 tick 重试 */ })
+        void publisher.refresh().catch(() => { /* 五源抖动吸收，下一 tick 重试 */ })
       }
     }, 1_000)
     tick.unref?.()
@@ -1096,9 +1095,23 @@ export function apply(ctx: HostContext, config: unknown): void {
         if (p.action === 'admitted') {
           try { ledger.commit(p.id, p.upstream) } catch { /* 对账面失败不阻断转发 */ }
         }
-        if ((p.action === 'timeout' || p.action === 'backpressure') && p.identityKey.startsWith('sess:')) {
-          redBoard.mark(p.identityKey, p.action === 'backpressure' ? 'backpressure' : 'queue-timeout', typeof p.code === 'string' ? p.code : undefined)
-          bus.publish('taskmgr', 'red', { key: p.identityKey, reason: p.action })
+        if (p.action === 'timeout' || p.action === 'backpressure') {
+          // v0.21.1 键空间修复（§29.4-18 落地对账）：网关身份键恒 ext:/hdr:/pfx:
+          // /rt: 四前缀（scheduler.identityOf），会话盐键是 pfx:<hash>:sess:<sha16>
+          // ——sha16 不可逆，与面板行键 sess:<uuid>（aggregate 种子键）永不相交。
+          // 旧判据 p.identityKey.startsWith('sess:') 恒假 ⇒ redBoard.mark /
+          // bus.publish('taskmgr','red') 从不触发，面板「阻塞态」整链死代码
+          // （DESIGN 标「已落地」与真机键形态缺对账）。现按载荷 sessionKey
+          // （会话盐头原文 = dsh 会话 id，面板行键同域）构造行键；头缺席
+          // （pi-ai 直连等）时无行键可归属，不置红（不误挂别的行——与旧实际
+          // 行为一致：旧代码本就从未触发）。
+          const rowKey = typeof p.sessionKey === 'string' && p.sessionKey !== ''
+            ? 'sess:' + p.sessionKey
+            : null
+          if (rowKey !== null) {
+            redBoard.mark(rowKey, p.action === 'backpressure' ? 'backpressure' : 'queue-timeout', typeof p.code === 'string' ? p.code : undefined)
+            bus.publish('taskmgr', 'red', { key: rowKey, reason: p.action })
+          }
         }
       })
       offUsage = ev.on('usage', (p) => {
@@ -1130,7 +1143,7 @@ export function apply(ctx: HostContext, config: unknown): void {
    * AG-4：/agentos/status 读面三档闸。status 经 webServer.register 挂载，**不在
    * dsh 认证墙内**（KB web-server.md + AGENTS 0.2.0 实测）——此前无鉴权回吐生成态
    * admin token（subsystems.taskmgr.token，C-1 面板自举通道），任意本地无凭据进程
-   * 裸 GET 即得 token → 直达 taskmgr 动作口（杀 agent/热改预算/改上游），且无
+   * 裸 GET 即得 token → 直达 taskmgr 动作口（杀 agent/热改上游），且无
    * 动作口同款 Origin/Host 硬锚（DNS rebinding 场景浏览器可读）。三档：
  *   - 'full'：请求方已持有效秘密——① agentos Bearer（taskmgr 回灌 token 恒时
  *     比对，e14 D1 探活/已自举面板同款）或 ② 宿主浏览器会话（ctx.connection.

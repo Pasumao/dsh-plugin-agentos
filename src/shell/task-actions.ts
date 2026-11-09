@@ -112,6 +112,17 @@ export function createTaskActions(deps: TaskActionsDeps): { execute(req: TaskAct
           const entryError = validateEntry(candidate)
           if (entryError !== null) return { ok: false, action: req.action, key: alias, reason: entryError }
           applyPatchTo(u, patch)
+          // v0.21.1（P1 修复）：key 源字段热改 → 重建该 upstream 的 KeyPool。
+          // 此前调度通道按启动期池快照取 key：热改 apiKey/apiKeyEnv 不生效
+          // （启动无 key → 残空 Bearer 头；换 env 名 → 旧 provider key 发往新
+          // baseUrl），面板却回报 hot-applied。重建重置该 upstream 的 key 冷却
+          // 态，故仅 key 字段变更时触发；网关缺席 rebuild 面（旧版）静默跳过
+          // （行为与旧版一致）。keys=0 = env 未解析到，请求期 503 UPSTREAM_FAILED
+          // 响亮失败（§14.2 口径），不回滚热改值（env 属进程环境，可后补）。
+          if ((patch.apiKey !== undefined || patch.apiKeyEnv !== undefined) && typeof g.rebuildUpstreamKeys === 'function') {
+            const rk = g.rebuildUpstreamKeys(alias)
+            deps.stderr(`upstream-set ${alias} key pool rebuilt (${rk.ok ? String(rk.keys) + ' key(s) resolved' : rk.reason ?? 'failed'})`)
+          }
           deps.upstreamOverridePatch[alias] = { ...(deps.upstreamOverridePatch[alias] ?? {}), ...patch }
           let persisted = true
           try {

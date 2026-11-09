@@ -8,10 +8,13 @@
  */
 import type { GatewayConfig, UpstreamConfig, UpstreamRetryOverride } from '../types.js';
 import { intOr } from '../util/num.js';
+import { resolveRetryPolicy } from '../upstream/upstream-policy.js';
+import { DEFAULT_RETRYABLE_CODES } from '../kernel/retry.js';
 
-/** unknown → 可索引记录形状判定（normalizeConfig 逐键取值的前置闸；core 探活/转发侧共用）。 */
-export const isObj = (v: unknown): v is Record<string, unknown> =>
-  typeof v === 'object' && v !== null && !Array.isArray(v)
+// isObj 收编 util/obj.js（v0.21.1 三胞胎收编），此处同名再导出——既有
+// `from './config.js'` 导入面（core.ts 等）不变。
+import { isObj } from '../util/obj.js'
+export { isObj }
 
 /**
  * normalizeConfig 响亮忽略通道（v0.11 中批④；P3-11 措辞对齐实况）：**仅 §14.1
@@ -55,9 +58,9 @@ export function normalizeConfig(partial: unknown): GatewayConfig {
         const envs = (u['apiKeyEnvs'] as unknown[]).filter((x): x is string => typeof x === 'string' && x !== '')
         if (envs.length > 0) uc.apiKeyEnvs = envs
       }
-      // §14.1 per-upstream Gate1 覆盖（§5.13）：形状合法才收；域机检（§5.12/§5.13）
-      // 在消费侧 resolveRetryPolicy——但启动期就消费（startGateway 构造期校验），
-      // 越界配置照样拒启，不满足「绝不静默钳制」的相反面。
+      // §14.1 per-upstream Gate1 覆盖（§5.13）：形状合法才收；覆盖值钉住的域
+      // 机检（§5.12/§5.13）在归一化尾部统一执行（见下方不变量机检块，v0.21.1
+      // 起启动期拒启——此前只在请求热路径消费，越界值每请求 throw 落 fail-open）。
       const ovRaw = isObj(u['retry']) ? u['retry'] : undefined
       if (ovRaw !== undefined) {
         const ov: import('../types.js').UpstreamRetryOverride = {}
@@ -310,6 +313,22 @@ export function normalizeConfig(partial: unknown): GatewayConfig {
     throw new Error(
       `config violates gate1 bound: gate1MaxAttempts ${cfg.retry.gate1MaxAttempts} must be in [1, maxTotalAttempts ${cfg.retry.maxTotalAttempts}] (§5.12)`,
     )
+  }
+  // §14.1（v0.21.1）per-upstream retry 覆盖域机检上移启动期（§5.12/§5.13）：
+  // 对带 retry 覆盖的 upstream 逐个**预演热路径同一校验**（resolveRetryPolicy
+  // 单源——含回退值复核：仅码集覆盖时 maxRetries 回退全局并被校验）。凡热路径
+  // 会 throw 的覆盖配置启动即拒（此前每请求 throw 落 fail-open catch，配置错误
+  // 被当拥塞信号喂 AIMD——与其每请求静默降级不如启动拒启，同「绝不静默钳制」
+  // 口径）。无覆盖 upstream 不进本块（gate1 == maxTotal 的既有配置在无覆盖时
+  // 行为零变化）。
+  for (const [alias, u] of Object.entries(cfg.upstreams)) {
+    if (u.retry !== undefined) {
+      resolveRetryPolicy(u.retry, {
+        maxRetries: cfg.retry.gate1MaxAttempts,
+        retryableCodes: DEFAULT_RETRYABLE_CODES,
+        maxTotalAttempts: cfg.retry.maxTotalAttempts,
+      })
+    }
   }
   if (cfg.gateway.queueHardCapMs < cfg.gateway.admissionTimeoutMs) {
     throw new Error('gateway.queueHardCapMs (T1 admission hard cap) must be >= gateway.admissionTimeoutMs (§5.2)')

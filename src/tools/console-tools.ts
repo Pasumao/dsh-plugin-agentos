@@ -54,8 +54,28 @@ export interface ConsoleToolsDeps {
   isEnabled?: () => boolean;
 }
 
-/** throw（如 CONSOLE_POOL_BUSY 错误体）→ 结构化结果。 */
+/**
+ * 宿主产出/抛出物 → 结构化工具结果。
+ *
+ * v0.21.1 修复：旧判据 `'error' in value` 对真实抛出物全漏——ConsolePoolBusyError
+ * 的错误体在 `.body`（host.ts 结构化契约）、普通 Error（查无 job / 参数错等）无
+ * 自有可枚举属性，双双落 ok:true 分支（模型看到「受理成功」却无 jobId / 裸空
+ * 对象），违背 tools/types.ts「绝不 throw、错误以 {ok:false,error:{…}} 返回」
+ * 契约。现按形状分类（零依赖：鸭子类型，不 import host 实现）：
+ *   ① Error 实例且 .body 带 {error:{…}}（ConsolePoolBusyError）→ 按 body 结构化；
+ *   ② 其余 Error 实例 → CONSOLE_ERROR + message；
+ *   ③ 非 Error 对象但带 error 键：宿主返回（不抛）的结构化错误形态（防御保留）；
+ *   ④ 其余 → 成功载荷（ok + 原样展开）。
+ */
 function toResult(value: unknown): unknown {
+  if (value instanceof Error) {
+    const body = (value as { body?: unknown }).body
+    if (body !== null && typeof body === 'object' && 'error' in (body as Record<string, unknown>)) {
+      const err = (body as { error: { code?: string; message?: string } }).error
+      return { ok: false, error: { code: err.code ?? 'CONSOLE_ERROR', message: err.message ?? value.message } }
+    }
+    return { ok: false, error: { code: 'CONSOLE_ERROR', message: value.message !== '' ? value.message : 'console error' } }
+  }
   if (value !== null && typeof value === 'object' && 'error' in (value as Record<string, unknown>)) {
     const err = (value as { error: { code?: string; message?: string } }).error;
     return { ok: false, error: { code: err.code ?? 'CONSOLE_ERROR', message: err.message ?? 'console error' } };

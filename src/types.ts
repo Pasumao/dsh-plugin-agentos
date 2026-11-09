@@ -342,6 +342,14 @@ export interface SchedulableRequest {
    * 不占资源、不队首悬挂其它身份）。缺省 undefined = 无冷却门（既有行为）。
    */
   notBefore?: number;
+  /**
+   * v0.21.1 红灯行键 join（§29.4-18 落地对账）：会话盐头原文（网关 sessionSaltOf
+   * 口径：x-agentos-session / x-deepseek-harness-session-id）。仅透传给 admission
+   * timeout/backpressure 事件载荷的 sessionKey 字段（壳层据此构造面板行键
+   * `sess:<sid>`——面板行键本就以原文会话 id 为键，可见面同域），不参与调度
+   * /公平键/审计。缺省 undefined = 载荷不携带（头缺席或非 HTTP 路径）。
+   */
+  sessionKey?: string;
 }
 
 /**
@@ -499,7 +507,7 @@ export declare class LlmScheduler {
   });
   /** 进程内事件流（八事件，telemetry-notes §2.2；消费者由 gateway attach）。 */
   readonly events: GatewayEvents;
-  /** 获得执行名额；enforce 态排队，shadow 态直通 */
+  /** 获得执行名额（排队与准入裁决在调度核，§5.2） */
   acquire(upstream: string, req: SchedulableRequest): Promise<void>;
   /**
    * 原语结束；outcome 决定 §5.7/§5.5 反馈分类（缺省 'ok'）。meta 在场时
@@ -581,6 +589,17 @@ export interface StartedGateway {
    * 现值 + enabled 旗标）。仅 primary 态实现；client 模式缺省（调用侧 `?.`）。
    */
   adminSnapshot?(): Record<string, unknown> | null;
+  /**
+   * v0.21.1（P1 修复）面板热改 key 源后重建对应 KeyPool（§29.4-15）：启动期池
+   * 快照此前不随面板 upstream-set 热改——热改 apiKey/apiKeyEnv 后调度通道仍按
+   * 启动期 key 转发（启动无 key → 残空 Bearer 头；换 env 名 → 旧 provider 的
+   * key 发往新 baseUrl），面板却回报 hot-applied。仅 primary 态实现；client
+   * 模式缺省（调用侧 `?.`）。重建会重置该 upstream 的 key 冷却/停用态（新池
+   * 新记账），故只在 key 源字段变更时由调用方触发。keys = 现解析出的可用 key
+   * 数（0 = env 未解析到，池撤除 + sem cap 清除；该 upstream 请求期按 §14.2
+   * 503 UPSTREAM_FAILED 响亮失败）。alias 不在配置表 → ok:false。
+   */
+  rebuildUpstreamKeys?(alias: string): { ok: boolean; keys: number; reason?: string };
 }
 
 /** normalizeConfig：默认值合并（§14）+ 总尝试 ≤6 不变量机检 */

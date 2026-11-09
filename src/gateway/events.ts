@@ -55,6 +55,15 @@ export interface AdmissionEventPayload {
   queuedMs?: number
   /** timeout 时的结构化错误码（QUEUE_TIMEOUT / ADMISSION_TIMEOUT）。 */
   code?: string
+  /**
+   * 可选扩展字段（v0.21.1 红灯行键 join）：会话盐头原文（x-agentos-session /
+   * x-deepseek-harness-session-id，sessionSaltOf 口径）。仅 timeout / backpressure
+   * 两条红灯判据载荷携带；壳层据此构造面板行键 `sess:<sid>`（面板行键本就以
+   * 原文会话 id 为键——可见面同域，不新增暴露面）。网关审计行 / stats 仍只带
+   * 哈希 identityKey（§14.2 卫生不变）。头缺席（pi-ai 直连等）= 键缺席，红灯
+   * 桥无行键可归属（诚实降级，不误挂）。
+   */
+  sessionKey?: string
   /** left 时的离场结果摘要（ReleaseOutcome / key-exhausted 等）。 */
   outcome?: string
 }

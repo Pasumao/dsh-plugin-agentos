@@ -14,6 +14,7 @@
  * 10  非法 mode 落 sync；缺省 consoleName 不落键          参数防御
  * 11  P2-A 取消契约：exec.signal 原样转发进 run spec / 缺省不落键
  * 12  P2-A 全链路：真实 ConsoleHost + 已 aborted 信号 → 不执行直接 killed
+ * 13  v0.21.1 真实抛出物形状（Error + .body / 裸 Error）→ 结构化（toResult 修复回归）
  *
  * 运行：npm run build 后 `node --test "tests/p5b/console-tools.test.mjs"`。零真实进程。
  */
@@ -94,24 +95,50 @@ test('async-notify 挂 onComplete → 完成经 onNotify 出口', async () => {
   assert.equal(notified[0].job.id, 'j3');
 });
 
+// 真实宿主错误形状（host.ts 契约）：ConsolePoolBusyError = Error + .body{error:{…}}。
+// v0.21.1 起测试一律用真实形状——此前的裸 {error:{…}} 对象桩把 toResult 的
+// `'error' in value` 误判 bug 锁进了回归（真实宿主从不抛该形状）。
+const busyError = (message) => {
+  const e = new Error('CONSOLE_POOL_BUSY: ' + message);
+  e.body = { error: { code: 'CONSOLE_POOL_BUSY', message } };
+  return e;
+};
+
 test('Promise 返回归一（resolve 与 reject 双路）', async () => {
   const okHost = fakeHost({ run: async () => ({ jobId: 'j4' }) });
   const [runOk] = toolsOf(okHost.host);
   const out = await runOk.execute({ command: 'x' }, exec());
   assert.equal(out.ok, true);
-  const badHost = fakeHost({ run: async () => { throw { error: { code: 'CONSOLE_POOL_BUSY', message: '忙', busy: 6, queued: 64, maxJobs: 6 } }; } });
+  const badHost = fakeHost({ run: async () => { throw busyError('忙'); } });
   const [runBad] = toolsOf(badHost.host);
   const out2 = await runBad.execute({ command: 'x' }, exec());
   assert.equal(out2.ok, false);
   assert.equal(out2.error.code, 'CONSOLE_POOL_BUSY');
 });
 
-test('同步 throw 错误体 → 结构化（资源池忙）', async () => {
-  const { host } = fakeHost({ run: () => { throw { error: { code: 'CONSOLE_POOL_BUSY', message: '池满', busy: 6, queued: 64, maxJobs: 6 } }; } });
+test('同步 throw 真实 ConsolePoolBusyError（Error + .body）→ 结构化（v0.21.1 修复回归：旧判据漏判为 ok:true）', async () => {
+  const { host } = fakeHost({ run: () => { throw busyError('池满'); } });
   const [run] = toolsOf(host);
   const out = await run.execute({ command: 'x' }, exec());
-  assert.equal(out.ok, false);
+  assert.equal(out.ok, false, '池忙绝不可报成功（修复前 {ok:true} 误报）');
   assert.equal(out.error.code, 'CONSOLE_POOL_BUSY');
+  assert.equal(out.error.message, '池满');
+});
+
+test('v0.21.1 修复回归：普通 Error 抛出物 → CONSOLE_ERROR + message（host.ts status 查无 job 形态）', async () => {
+  const { host } = fakeHost({ status: () => { throw new Error('agentos console: job not found: j404'); } });
+  const st = toolsOf(host).find((t) => t.name === 'console_status');
+  const out = await st.execute({ jobId: 'j404' }, exec());
+  assert.equal(out.ok, false, '查无 job 绝不可报成功（修复前裸 {ok:true}）');
+  assert.equal(out.error.code, 'CONSOLE_ERROR');
+  assert.match(out.error.message, /job not found/);
+  // sync 命令执行期普通 Error（run reject 路径）同口径
+  const { host: host2 } = fakeHost({ run: async () => { throw new Error('agentos console: shell died'); } });
+  const [run2] = toolsOf(host2);
+  const out2 = await run2.execute({ command: 'x' }, exec());
+  assert.equal(out2.ok, false);
+  assert.equal(out2.error.code, 'CONSOLE_ERROR');
+  assert.equal(out2.error.message, 'agentos console: shell died');
 });
 
 test('status jobId+since 透传（增量读）', async () => {

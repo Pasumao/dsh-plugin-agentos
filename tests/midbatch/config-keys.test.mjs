@@ -114,7 +114,6 @@ const QUIET_AIMD = { successStreak: 1_000_000, latencyTargetMs: null, settlement
 
 test('④⑧ 消费：perUpstreamConcurrency/min/max 进 Unit（AIMD 界 + 初始 sem）', () => {
   const s = new LlmScheduler(['a', 'b'], 2, {
-    mode: 'enforce',
     admissionTimeoutMs: 10_000,
     queueHardCapMs: 600_000,
     perUpstreamConcurrency: { a: 3 },
@@ -135,7 +134,6 @@ test('④⑧ 消费：perUpstreamConcurrency/min/max 进 Unit（AIMD 界 + 初�
 
 test('④ 消费：base 高于全局 max 时不钳死 AIMD 上界（显式覆盖容量意图优先）', () => {
   const s = new LlmScheduler(['a'], 1, {
-    mode: 'enforce',
     admissionTimeoutMs: 10_000,
     queueHardCapMs: 600_000,
     perUpstreamConcurrency: { a: 8 },
@@ -152,7 +150,6 @@ test('④ 消费：base 高于全局 max 时不钳死 AIMD 上界（显式覆盖
 
 test('⑧ 消费缺省：不给 min/max 时行为与旧硬编码一致（1 / max(2,2×base)）', () => {
   const s = new LlmScheduler(['a'], 3, {
-    mode: 'enforce',
     admissionTimeoutMs: 10_000,
     queueHardCapMs: 600_000,
     aimd: QUIET_AIMD,
@@ -170,7 +167,6 @@ test('⑧ 消费缺省：不给 min/max 时行为与旧硬编码一致（1 / max
 test('⑦ statsSnapshot.queue：P50/P95 数值（floor(n·p) 夹末位，同 SelfHealth.pct）', async () => {
   let t = 1_000_000;
   const s = new LlmScheduler(['u1'], 1, {
-    mode: 'enforce',
     admissionTimeoutMs: 10_000,
     queueHardCapMs: 600_000,
     aimd: QUIET_AIMD,
@@ -201,7 +197,6 @@ test('⑦ statsSnapshot.queue：P50/P95 数值（floor(n·p) 夹末位，同 Sel
 
 test('⑦ 无样本：queue = { samples: 0, p50Ms: 0, p95Ms: 0 }', () => {
   const s = new LlmScheduler(['u1'], 1, {
-    mode: 'enforce',
     admissionTimeoutMs: 10_000,
     queueHardCapMs: 600_000,
     aimd: QUIET_AIMD,
@@ -243,7 +238,7 @@ test('④⑦ e2e：per-upstream killAfterMs 触发 WATCHDOG + REQUEST 审计行 
   const cfg = normalizeConfig({
     port: 0,
     upstreams: { main: { baseUrl: mock.url, apiKeyEnv: 'DS_KEY', killAfterMs: 300 } },
-    gateway: { mode: 'enforce', concurrency: 1, admissionTimeoutMs: 100, watchdogMs: 60_000 },
+    gateway: { concurrency: 1, admissionTimeoutMs: 100, watchdogMs: 60_000 },
     logDir: TMP,
   });
   assert.equal(cfg.upstreams.main.killAfterMs, 300, 'killAfter=300 ≥ admission=100 → 收');
@@ -281,7 +276,7 @@ test('④⑦ e2e：ok 请求审计行带 priority/queuedMs；缺省 killAfterMs 
   const cfg = normalizeConfig({
     port: 0,
     upstreams: { main: { baseUrl: mock.url, apiKeyEnv: 'DS_KEY' } },
-    gateway: { mode: 'enforce', concurrency: 2, admissionTimeoutMs: 5_000, watchdogMs: 30_000 },
+    gateway: { concurrency: 2, admissionTimeoutMs: 5_000, watchdogMs: 30_000 },
     logDir: TMP,
   });
   assert.equal(cfg.upstreams.main.killAfterMs, undefined);
@@ -307,4 +302,43 @@ test('④⑦ e2e：ok 请求审计行带 priority/queuedMs；缺省 killAfterMs 
     await gw.close();
     await mock.close();
   }
+});
+
+// ---------- v0.21.1 P1-4：per-upstream retry 覆盖域机检上移启动期 ----------
+
+test('v0.21.1: per-upstream retry.maxRetries 越界 → normalizeConfig 启动期拒启（§5.12；修复前热路径 throw 落 fail-open 误喂 AIMD）', () => {
+  // maxTotalAttempts 缺省 6 → 覆盖 maxRetries 合法域 [0,5]；6 越界。
+  assert.throws(
+    () => normalizeConfig({ upstreams: UPs({ retry: { maxRetries: 6 } }) }),
+    (e) => /§5\.12/.test(String(e?.message ?? e)) && /out of domain/.test(String(e?.message ?? e)),
+    '越界覆盖值启动即拒（错误信息含 §5.12 与域区间）',
+  );
+  assert.throws(
+    () => normalizeConfig({
+      retry: { gate1MaxAttempts: 2, maxTotalAttempts: 4 },
+      upstreams: UPs({ retry: { maxRetries: 4 } }),
+    }),
+    /§5\.12/,
+    '自定义 maxTotalAttempts 下越界同样拒启',
+  );
+  // 合法边界：maxRetries = maxTotalAttempts - 1 原样收（不拒启不钳制）
+  const ok = normalizeConfig({
+    retry: { gate1MaxAttempts: 2, maxTotalAttempts: 4 },
+    upstreams: UPs({ retry: { maxRetries: 3 } }),
+  });
+  assert.equal(ok.upstreams.main.retry.maxRetries, 3, '域内覆盖值原样保留');
+  // 无覆盖：gate1 == maxTotal 的既有配置不受影响（本块只校验带 retry 覆盖的 upstream）
+  const pass = normalizeConfig({ retry: { gate1MaxAttempts: 6, maxTotalAttempts: 6 }, upstreams: UPs({}) });
+  assert.ok(pass.upstreams.main.retry === undefined, '无覆盖 upstream 不进域机检块');
+  // 带覆盖（含仅码集——回退值一并复核）+ gate1 == maxTotal：启动拒启。热路径对
+  // 同一配置本会逐请求 throw → fail-open 静默降级（P1-4 病灶）；启动拒启与
+  // normalizeConfig「绝不静默钳制」口径一致。
+  assert.throws(
+    () => normalizeConfig({
+      retry: { gate1MaxAttempts: 6, maxTotalAttempts: 6 },
+      upstreams: UPs({ retry: { retryableCodes: [500] } }),
+    }),
+    /§5\.12/,
+    '仅码集覆盖也预演回退值校验（热路径同构预演）',
+  );
 });

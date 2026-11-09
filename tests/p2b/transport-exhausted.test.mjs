@@ -127,7 +127,7 @@ test('BUG-2 ⑥: 网关层 e2e——dead upstream → 502 + x-agentos-error: GAT
       port: 0, adminToken: 'bug2-admin', logDir, rpm: null,
       retry: { gate1MaxAttempts: 2, maxTotalAttempts: 6, absorb429Max: 0 },
       upstreams: { dead: { baseUrl: `http://127.0.0.1:${port}`, apiKeyEnv: 'DS_KEY' } },
-      gateway: { mode: 'enforce', concurrency: 2, admissionTimeoutMs: 5000, watchdogMs: 10000, drainMs: 500 },
+      gateway: { concurrency: 2, admissionTimeoutMs: 5000, watchdogMs: 10000, drainMs: 500 },
     })
     const gw = await startGateway(cfg)
     try {
@@ -188,6 +188,85 @@ test('AG-7: killed（killAfterMs destroy）→ 终止重试不发第二发（wat
     assert.equal(r.status, 502, 'killed 载荷 = 被destroy 的合成 502（协调器不透传，改出 504 WATCHDOG）')
     await new Promise((r) => setTimeout(r, 600)) // 覆盖 Gate1 首档退避窗（base 500ms ± 抖动）
     assert.equal(hits, 1, '上游只收到 1 发（修复前第二发照发）')
+  } finally {
+    srv.closeAllConnections?.()
+    await new Promise((r) => srv.close(() => r()))
+  }
+})
+
+// ---------- v0.21.1 P1-1：已收 2xx 头后断流 → 按合成 502 过码集门 ----------
+
+/**
+ * 「已收 2xx 头后断流」上游：首个请求写 200 头（flushHeaders）后 20ms 毁 socket，
+ * 后续请求正常交付。客户端侧走 proxy `upRes.on('error')` 非 pipe 分支：
+ * transportError=true + 实际 status=200（审计合成表中的「第三形态」）。
+ */
+async function breakAfter200Server() {
+  let hits = 0
+  const srv = createServer((req, res) => {
+    hits++
+    req.resume()
+    req.on('end', () => {
+      if (hits === 1) {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.flushHeaders()
+        setTimeout(() => res.socket.destroy(), 20)
+      } else {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ ok: true, hit: hits }))
+      }
+    })
+  })
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r))
+  return { srv, hits: () => hits }
+}
+
+test('v0.21.1 P1-1: 已收 2xx 头后断流 + 码集门（gateway 恒传形态）→ Gate1 重试第二发交付（修复前首错即抛 GATE1_EXHAUSTED）', async () => {
+  const { srv, hits } = await breakAfter200Server()
+  try {
+    const port = srv.address().port
+    // 缺省码集（[500,502,503,504]，resolveRetryPolicy 回填）——gateway 接线恒传
+    // retryableCodes，修复前：r.status=200 过不了 `>=400` 门 → transport 分支
+    // 首错即抛 GATE1_EXHAUSTED（attempts=1），Gate1 透明重试热路径失效。
+    const r = await forwardWithRetry({
+      upstream: { baseUrl: `http://127.0.0.1:${port}`, apiKeyEnv: 'DS_KEY' },
+      apiKey: 'k',
+      method: 'POST',
+      targetUrl: `http://127.0.0.1:${port}/v1/chat/completions`,
+      headers: { 'content-type': 'application/json' },
+      body: Buffer.from('{}'),
+      deadlineMs: 5000,
+    }, 2, { retryableCodes: [500, 502, 503, 504] })
+    assert.equal(hits(), 2, '断流后重试了第二发（修复前 hits 恒 1）')
+    assert.equal(r.status, 200, '第二发正常交付')
+    assert.notEqual(r.transportError, true, '末次尝试非传输层失败')
+    assert.equal(r.error, undefined, '无错误残留')
+  } finally {
+    srv.closeAllConnections?.()
+    await new Promise((r) => srv.close(() => r()))
+  }
+})
+
+test('v0.21.1 P1-1: 码集不含 502 → 2xx 断流照样首试即抛（「语义如实交给配置方」对两种传输形态一致）', async () => {
+  const { srv } = await breakAfter200Server()
+  try {
+    const port = srv.address().port
+    await assert.rejects(
+      forwardWithRetry({
+        upstream: { baseUrl: `http://127.0.0.1:${port}`, apiKeyEnv: 'DS_KEY' },
+        apiKey: 'k',
+        method: 'POST',
+        targetUrl: `http://127.0.0.1:${port}/v1/chat/completions`,
+        headers: { 'content-type': 'application/json' },
+        body: Buffer.from('{}'),
+        deadlineMs: 5000,
+      }, 2, { retryableCodes: [500, 503, 504] }),
+      (e) => {
+        assert.equal(e.code, 'GATE1_EXHAUSTED')
+        assert.equal(e.context.attempts, 1, '码集显式排除 502 → 首试即穷尽（配置方语义保留）')
+        return true
+      },
+    )
   } finally {
     srv.closeAllConnections?.()
     await new Promise((r) => srv.close(() => r()))

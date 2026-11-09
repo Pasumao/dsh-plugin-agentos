@@ -419,6 +419,27 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
   // v0.20.1 DOC-2：轮转上限配置面接通（audit.maxFileBytes；undefined = AuditLog
   // 内建 16MiB 缺省，null = 关闭轮转）。
   const audit = new statsMod.AuditLog(cfg.logDir, cfg.audit.maxFileBytes !== undefined ? { maxFileBytes: cfg.audit.maxFileBytes } : {})
+  /**
+   * cache_migrate 双出口（v0.21.1，P1 修复）：池路由/升级的迁移此前只 audit.write
+   * 直写审计——GatewayEvents 上零生产者，CacheTelemetry.onMigrate / stats
+   * CACHE_MIGRATE·CACHE_CHURN / 壳层 bus 桥（index.ts 三桥）挂在 scheduler.events
+   * 上等一个永不到来的事件 ⇒ cache 快照 migrations 段恒空、churn 告警不可达。
+   * payload 契约（events.ts CacheMigrateEventPayload）t 为 number ms；pool.ts 产出
+   * 的 t 是 ISO 串（CacheMigrateEvent），此处解析转换（解析失败回退当前时钟，
+   * onMigrate 侧另有防御）。
+   */
+  const emitMigrate = (ev: { readonly t: string; readonly pool: string; readonly key8: string; readonly from: string; readonly to: string; readonly why: string }): void => {
+    audit.write({ event: 'cache_migrate', t: ev.t, pool: ev.pool, key8: ev.key8, from: ev.from, to: ev.to, why: ev.why })
+    const parsed = Date.parse(ev.t)
+    scheduler.events.emit('cache_migrate', {
+      t: Number.isFinite(parsed) ? parsed : Date.now(),
+      pool: ev.pool,
+      key8: ev.key8,
+      from: ev.from,
+      to: ev.to,
+      why: ev.why,
+    })
+  }
   // ---- AG-26：DeliveryLedger break 事实接线（三事实对账缺一补齐）----
   // 此前全 src 无 ledger.break( 调用：壳层主实例（index.ts）桥接 commit/deliver
   // 后，非 ok 请求在台账恒 open（重启后 stale），「上游已计费但 dsh 没收到结果」
@@ -465,7 +486,7 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
     },
     upstreams: Object.keys(cfg.upstreams),
   })
-  // v0.12.0 管理员开关热切键：gateway.enabled（与 budget.* 同走 /scheduler/admin/config，
+  // v0.12.0 管理员开关热切键：gateway.enabled（与调度键同走 /scheduler/admin/config，
   // loopback+Bearer；非法值 throw → 路由 207 rejected）。布尔从宽：true/'true' 开，
   // false/'false' 关，其余拒绝。
   adminConfigAppliers.set('gateway.enabled', (v: unknown) => {
@@ -496,21 +517,24 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
   let dedupMerged = 0
 
   // ---- §29.4-15 多 key 故障轮转（KeyPool）+ 有效并发 ≤ 可用 key 数（sem 上限，仅多 key）----
-  // key 值经 keyEntriesOf 在网关启动时一次性解析（env 变化需重启；§14.2 语义）。
+  // key 值经 keyEntriesOf 解析（AG-14 口径：进程环境一次性 process.env 读）。
+  // v0.21.1 起除启动期外，面板 upstream-set 热改 key 源字段（apiKey/apiKeyEnv）
+  // 会经 rebuildUpstreamKeys 重建对应池（此前热改不生效：调度通道按启动期快照
+  // 取 key——启动无 key 的 upstream 恒发残空 Bearer 头、换 env 名把旧 provider
+  // 的 key 发往新 baseUrl，面板却回报 hot-applied）。注意重建会重置该 upstream
+  // 的 key 冷却/停用态（新池新记账），故只在 key 源字段变更时由调用方触发。
   // 审计事件只带 env 变量名（name），绝不带 value。单 key upstream 同样建池
   // （KeyPool 单 key 逐位退化现状：pick 恒返回唯一 key，事件仅是附加遥测）；
-  // sem 上限仅 enforce 态 + **多 key** upstream 设置（shadow 态纯代理不封顶，§5.8.2/A2）。
-  // v0.15.1 修正（2026-10-31 真机实锤）：单 key upstream 不再 setSemCap——单 key 的
-  // activeCount() 恒返 1，照设会把 effectiveSemLimit 钳到 min(concurrency, 1)=1，整网关
-  // 任意时刻在途 ≤1（10 子代理全串行、面板「只有一个核心」、36 请求 44% 失败的真根因；
-  // v0.14.3–v0.15.0 三轮修复均未触及此层）。单 key 回落 unit.semLimit()（=concurrency/
-  // AIMD 管），与 keys.ts 细则 3「单 key 时网关行为与无池现状完全一致」的本意对齐；
-  // 多 key 档封顶语义原样保留（failover 粗保护；「每 key≈1 并发」假设偏紧 + per-key 429
-  // 冷却会临时缩 cap，已登记 DESIGN §29.5-㉔ 待 P3 重审）。
-  const keyPools = new Map<string, import('../upstream/keys.js').KeyPool>()
-  for (const [alias, u] of Object.entries(cfg.upstreams)) {
+  // sem 上限仅 **多 key** upstream 设置（v0.15.1 修正：单 key 的 activeCount()
+  // 恒返 1，照设会把 effectiveSemLimit 钳到 min(concurrency, 1)=1，整网关
+  // 任意时刻在途 ≤1——10 子代理全串行的真根因）。单 key 回落 unit.semLimit()
+  //（=concurrency/AIMD 管），与 keys.ts 细则 3「单 key 时网关行为与无池现状
+  // 完全一致」的本意对齐；多 key 档封顶语义原样保留（failover 粗保护；
+  // 「每 key≈1 并发」假设偏紧 + per-key 429 冷却会临时缩 cap，已登记 DESIGN
+  // §29.5-㉔ 待 P3 重审）。
+  const buildKeyPool = (alias: string, u: UpstreamConfig): { pool: import('../upstream/keys.js').KeyPool; count: number } | null => {
     const keys = keyEntriesOf(u)
-    if (keys.length === 0) continue
+    if (keys.length === 0) return null
     const kp = new keysMod.KeyPool({
       keys,
       onEvent: (e) => {
@@ -521,11 +545,31 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
         })
       },
     })
-    keyPools.set(alias, kp)
-    // §29.4-15（v0.15.1 修正）：sem 封顶只适用多 key 档。单 key 的 activeCount() 恒 1，
-    // 旧无条件写法把网关有效并发钳到 1（详见上方块注）；单 key 不封顶，
-    // 放行闸门回落 unit.semLimit()（concurrency/AIMD）。
+    // §29.4-15（v0.15.1 修正）：sem 封顶只适用多 key 档；重建跨 1↔多 档边界时
+    // 同步清旧 cap（setSemCap(alias, null)），防上一次多 key 档的封顶残留。
     if (keys.length > 1) scheduler.setSemCap(alias, () => kp.activeCount())
+    else scheduler.setSemCap(alias, null)
+    return { pool: kp, count: keys.length }
+  }
+  const keyPools = new Map<string, import('../upstream/keys.js').KeyPool>()
+  for (const [alias, u] of Object.entries(cfg.upstreams)) {
+    const built = buildKeyPool(alias, u)
+    if (built !== null) keyPools.set(alias, built.pool)
+  }
+  /**
+   * v0.21.1（P1 修复）：热改 key 源字段后重建对应 KeyPool（面板 upstream-set
+   * 桥调用；types.ts StartedGateway 契约）。keys = 现解析出的可用 key 数，
+   * 0 = env 未解析到（池撤除 + sem cap 清除；该 upstream 请求期按 §14.2
+   * 503 UPSTREAM_FAILED 响亮失败，不炸宿主）。alias 不在配置表 → ok:false。
+   */
+  const rebuildUpstreamKeys = (alias: string): { ok: boolean; keys: number; reason?: string } => {
+    const u = cfg.upstreams[alias]
+    if (u === undefined) return { ok: false, keys: 0, reason: 'unknown-upstream' }
+    keyPools.delete(alias) // 旧池无定时器/外部资源，撤引用即可 GC（冷却态随旧池弃置）
+    const built = buildKeyPool(alias, u)
+    if (built === null) return { ok: true, keys: 0 }
+    keyPools.set(alias, built.pool)
+    return { ok: true, keys: built.count }
   }
   /** /scheduler/stats 的 keys 视图（§29.4-15）：仅多 key upstream 暴露（不含 value）。 */
   const keysView = (): Record<string, import('../upstream/keys.js').KeySnapshot[]> => {
@@ -613,7 +657,6 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
   let draining = false
   let inFlight = 0
   let closed = false
-  // 缺省 undefined = 无闸门直通（行为与 v0.8.0 逐位一致）。
 
   const server: Server = createServer((req, res) => {
     handleRequest(req, res).catch((e: unknown) => {
@@ -857,7 +900,7 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
       )
       routedPoolId = decision.poolId
       bindingKey = decision.bindingKey
-      for (const ev of decision.events) audit.write({ event: 'cache_migrate', ...ev })
+      for (const ev of decision.events) emitMigrate(ev)
       const member = decision.memberId
       // 成员采纳判定用 keyEntriesOf 口径（内联 apiKey / 多 key 任一可用即可，
       // 0.4.2 起内联 key 的池成员此前会被误拒——0.5.0 修复）。
@@ -1031,7 +1074,7 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
         toPool: t.poolId,
         toMember: t.memberId,
       })
-      if (migration !== null) audit.write({ event: 'cache_migrate', ...migration })
+      if (migration !== null) emitMigrate(migration)
       audit.write({ event: 'escalate', from: effectiveAlias, to: t.memberId, attempt: cfg.retry.gate1MaxAttempts })
       effectiveAlias = t.memberId
       // AG-3：同步换 upstream——下一轮转发按 effectiveUpstream.baseUrl 拼 URL、
@@ -1129,6 +1172,10 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
         priorityExplicit: prioExplicit, // AOSched-3：仅头声明算显式（观测分类的豁免面）
         enqueueTs: firstArrivalTs, // §19：重入不重置（T1 从首次到达起算）
         ...(requeueNotBefore !== undefined ? { notBefore: requeueNotBefore } : {}),
+        // v0.21.1 红灯行键 join（§29.4-18 落地对账）：会话盐头原文随 admission
+        // timeout/backpressure 事件载荷出（sessionKey 字段），壳层据此构造面板
+        // 行键 sess:<sid>。头缺席（pi-ai 直连等）= 键缺席，红灯桥不置红。
+        ...(sessionSalt !== '' ? { sessionKey: sessionSalt } : {}),
       })
       requeueNotBefore = undefined // §19：冷却门只对紧随 park 决策的这一轮生效
       // acquire 拒绝（DRAIN / BACKPRESSURE / QUEUE_TIMEOUT / ADMISSION_TIMEOUT）：
@@ -1173,9 +1220,11 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
           writeFrame(res, { status: 503, code: 'UPSTREAM_FAILED', detail: `upstream ${effectiveAlias} key pool exhausted (all keys cooling down or disabled, §29.4-15)` })
           return
         }
-        // §14.1 per-upstream Gate1 覆盖：upstream.retry 在场时逐请求解析；域机检
-        // （§5.12/§5.13）在此处，越界配置 throw → HANDLER_ERROR（启动即消费路径，
-        // 不满足「绝不静默钳制」的相反面）。无覆盖时与旧行为逐位一致。
+        // §14.1 per-upstream Gate1 覆盖：upstream.retry 在场时逐请求解析。v0.21.1
+        // 起覆盖值钉住的域机检已在 normalizeConfig 启动期拒启（config.ts 不变量
+        // 块）——此处为防御性复核（运行时不可达，除非内存态被非常规改写；真
+        // throw 落下方 catch 走 fail-open，语义与旧版一致）。无覆盖时与旧行为
+        // 逐位一致。
         const retryPolicy = resolveRetryPolicy(effectiveUpstream.retry, {
           maxRetries: cfg.retry.gate1MaxAttempts,
           retryableCodes: DEFAULT_RETRYABLE_CODES,
@@ -1572,5 +1621,8 @@ export async function startGateway(cfg: GatewayConfig): Promise<StartedGateway> 
     adminSnapshot(): Record<string, unknown> {
       return { enabled: !disabled, ...scheduler.adminConfigSnapshot() }
     },
+    // v0.21.1 面板热改 key 源桥：重建对应 KeyPool（upstream-set 触及 apiKey/
+    // apiKeyEnv 时调用；语义见上方 rebuildUpstreamKeys 定义与 types.ts 契约）。
+    rebuildUpstreamKeys,
   }
 }

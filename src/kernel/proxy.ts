@@ -482,7 +482,9 @@ export function forwardOnce(args: ForwardOnceArgs): Promise<ForwardResult> {
  * （errors.ts §5.12 定版注：GATE1_EXHAUSTED 仅传输层耗尽抛出形态在场）。
  *
  * §14.1 per-upstream 覆盖（0.5.0）：policy.retryableCodes 在场时按码集判定
- * 可重试（含 502 传输错误形态——码集不含 502 即不重试，语义如实交给配置方；
+ * 可重试（含 502 传输错误形态——两种传输形态（连接阶段失败合成 502 / 已收头
+ * 断流的实际 status）统一按合成 502 判定，v0.21.1；码集不含 502 即不重试，
+ * 语义如实交给配置方；
  * 不重试的传输层失败同样抛 GATE1_EXHAUSTED——合成 502 空 body 原样透传从未
  * 是有用的交付物）；缺省维持原行为（5xx 可重试）。
  */
@@ -518,8 +520,14 @@ export async function forwardWithRetry(
     // 0.2.1 前写成 `r.status !== 429 && !r.retryable` ——429 落进重试分支，
     // slot 内退避重试最长 30s×次数，恰与吸收循环设计相抵（README 已知张力，
     // 0.2.2 修复，smoke C3 口径同步改回）。
+    // v0.21.1：传输层失败统一按合成 502 过码集门（§14.1「含 502 即重试」的
+    // 判定基准）——「已收 2xx 头后断流」形态的实际 status（如 200）只说明响应
+    // 头已到、不代表失败类别，拿它过码集门恒判不可重试 ⇒ 未提交断流（Gate1
+    // 本可安全重试，§5.13）首错即抛 GATE1_EXHAUSTED（attempts=1）。旧写法在
+    // gateway 接线（恒传码集）下是热路径：所有代理请求都中招。
+    const gateStatus = transport ? 502 : r.status;
     const retryable = codes !== undefined
-      ? r.status >= 400 && r.status < 600 && codes.includes(r.status)
+      ? gateStatus >= 400 && gateStatus < 600 && codes.includes(gateStatus)
       : r.retryable;
     if (r.status === 429 || !retryable) {
       if (transport) return throwTransportExhausted(r); // 码集不含 502 → 不重试，但照样出抛出形态帧

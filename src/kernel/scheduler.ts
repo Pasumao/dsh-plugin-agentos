@@ -211,6 +211,11 @@ interface QItem {
    * 未到期门靠边（子队列队首门：门不摘、队不轮），到期由 onTick 兜底唤醒 pump。
    */
   notBefore?: number;
+  /**
+   * v0.21.1 红灯行键 join：会话盐头原文（透传自 SchedulableRequest.sessionKey，
+   * 仅供 timeout 事件载荷 sessionKey 字段；不参与调度/公平键）。
+   */
+  sessionKey?: string;
   result: undefined | 'dispatched' | 'error' | 'aborted';
   resolveGate: () => void;
   rejectGate: (err: unknown) => void;
@@ -756,6 +761,7 @@ export class LlmScheduler {
       this.events.emit('admission', {
         id: req.id ?? '', upstream, action: 'backpressure',
         identityKey: req.identity, identityMode: modeOfKey(req.identity), code: 'BACKPRESSURE',
+        ...(req.sessionKey !== undefined ? { sessionKey: req.sessionKey } : {}),
       });
       throw new GatewayError('BACKPRESSURE', 'queue full', {
         retryAfterMs: Math.max(this.backpressureRetryAfterMs, wait),
@@ -776,6 +782,7 @@ export class LlmScheduler {
       prioExplicit,
       arrivedAt: req.enqueueTs, // 重入不重置（T1 从首次到达起算）
       ...(req.notBefore !== undefined ? { notBefore: req.notBefore } : {}), // §19 park 冷却门（缺键 = 无门）
+      ...(req.sessionKey !== undefined ? { sessionKey: req.sessionKey } : {}), // v0.21.1 红灯行键 join
       deadline: 0,
       deadlineWaived: false,
       agingDone: false,
@@ -1012,7 +1019,7 @@ export class LlmScheduler {
 
   /**
    * slot 空闲即按「队列间固定优先级 × 队列内 DRR × starveN」放行。
-   * P2 起放行前置双闸门（§5.6/§5.7，仅 enforce 态）：
+   * P2 起放行前置双闸门（§5.6/§5.7）：
    *   ① 熔断探测位（open 排队不转发；half-open 单探针）→
    *   ② 令牌桶令牌（桶空 → 先归还探测位再退 item，防 half-open 探针泄漏）。
    * 被闸 item 原样退回队首（保留全部预算），资源只在真正放行时消费。
@@ -1331,6 +1338,7 @@ export class LlmScheduler {
     this.events.emit('admission', {
       id: item.id ?? '', upstream: unit.id, action: 'timeout',
       identityKey: item.identity, identityMode: modeOfKey(item.identity), code,
+      ...(item.sessionKey !== undefined ? { sessionKey: item.sessionKey } : {}), // v0.21.1 红灯行键 join
     });
     // 指纹回声窗口：记指纹，dsh 重发匹配时提级（§5.12；只改优先级、不豁免尝试计数）。
     this.echo.set(item.identity, this.now() + this.echoWindowMs);
