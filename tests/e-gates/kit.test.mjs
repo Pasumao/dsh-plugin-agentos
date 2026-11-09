@@ -766,7 +766,7 @@ function makeCell7World({ auditText = '' } = {}) {
   const fetchImpl = async (url, init = {}) => {
     const u = new URL(url);
     if (u.pathname === '/__stats') return { status: 200, headers: new Map(), json: async () => ({ counters: { received: 3 }, billed: { requests: 3 } }) };
-    if (u.pathname === '/__agentos/health') return { status: 200, headers: new Map(), json: async () => ({ ok: true, plugin: 'dsh-plugin-agentos', mode: 'enforce' }) };
+    if (u.pathname === '/__agentos/health') return { status: 200, headers: new Map(), json: async () => ({ ok: true, plugin: 'dsh-plugin-agentos' }) };
     if (u.pathname === '/glm-main/v1/chat/completions') {
       // 定版 2026-10-15：持续 5xx 耗尽 = 末个上游 5xx 原样透传（无码头）
       return { status: 500, headers: new Map(), json: async () => ({ error: { message: 'mock internal error' } }) };

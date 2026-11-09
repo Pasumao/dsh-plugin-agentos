@@ -79,7 +79,7 @@ async function startEnv({ gateway = {} } = {}) {
     logDir,
     rpm: null, // 停用令牌桶：排除桶节奏噪声
     upstreams: { mock: { baseUrl: `http://127.0.0.1:${mock.port}`, apiKeyEnv: 'DS_KEY' } },
-    gateway: { mode: 'enforce', concurrency: 1, admissionTimeoutMs: 60000, drainMs: 300, ...gateway },
+    gateway: { concurrency: 1, admissionTimeoutMs: 60000, drainMs: 300, ...gateway },
   }))
   const base = `http://127.0.0.1:${gw.port}`
   let seq = 0

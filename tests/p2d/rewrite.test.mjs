@@ -41,7 +41,7 @@ test('rewrite: /v1/chat/completions 改写为上游版本前缀路径（调度�
   const gw = await startGatewayOn({
     port: 0,
     upstreams: { glm: { baseUrl: `http://127.0.0.1:${up.port}`, apiKeyEnv: 'DS_KEY', rewrite: { from: '/v1', to: '/api/paas/v4' } } },
-    gateway: { mode: 'enforce', concurrency: 4, admissionTimeoutMs: 5000, deadlineMs: 15000, drainMs: 1000 },
+    gateway: { concurrency: 4, admissionTimeoutMs: 5000, deadlineMs: 15000, drainMs: 1000 },
     retry: { gate1MaxAttempts: 1, maxTotalAttempts: 2, absorb429Max: 0 },
   });
   try {
@@ -68,7 +68,7 @@ test('rewrite: 无 rewrite 的 upstream 保持 rest 原样透传', async () => {
   const gw = await startGatewayOn({
     port: 0,
     upstreams: { plain: { baseUrl: `http://127.0.0.1:${up.port}`, apiKeyEnv: 'DS_KEY' } },
-    gateway: { mode: 'enforce', concurrency: 4, admissionTimeoutMs: 5000, deadlineMs: 15000, drainMs: 1000 },
+    gateway: { concurrency: 4, admissionTimeoutMs: 5000, deadlineMs: 15000, drainMs: 1000 },
     retry: { gate1MaxAttempts: 1, maxTotalAttempts: 2, absorb429Max: 0 },
   });
   try {
@@ -90,7 +90,7 @@ test('rewrite: 直通端点同样改写（GET /v1/models → /api/paas/v4/models
   const gw = await startGatewayOn({
     port: 0,
     upstreams: { glm: { baseUrl: `http://127.0.0.1:${up.port}`, apiKeyEnv: 'DS_KEY', rewrite: { from: '/v1', to: '/api/paas/v4' } } },
-    gateway: { mode: 'enforce', concurrency: 4, admissionTimeoutMs: 5000, deadlineMs: 15000, drainMs: 1000 },
+    gateway: { concurrency: 4, admissionTimeoutMs: 5000, deadlineMs: 15000, drainMs: 1000 },
     retry: { gate1MaxAttempts: 1, maxTotalAttempts: 2, absorb429Max: 0 },
   });
   try {
@@ -108,7 +108,7 @@ test('rewrite: 前缀不匹配的 rest 不改写（仅整段前缀命中才替�
   const gw = await startGatewayOn({
     port: 0,
     upstreams: { glm: { baseUrl: `http://127.0.0.1:${up.port}`, apiKeyEnv: 'DS_KEY', rewrite: { from: '/v1', to: '/api/paas/v4' } } },
-    gateway: { mode: 'enforce', concurrency: 4, admissionTimeoutMs: 5000, deadlineMs: 15000, drainMs: 1000 },
+    gateway: { concurrency: 4, admissionTimeoutMs: 5000, deadlineMs: 15000, drainMs: 1000 },
     retry: { gate1MaxAttempts: 1, maxTotalAttempts: 2, absorb429Max: 0 },
   });
   try {

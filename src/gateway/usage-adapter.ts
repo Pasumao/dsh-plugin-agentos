@@ -2,11 +2,11 @@
  * gateway/usage-adapter.ts — B4 usage 字段适配层（契约：docs/telemetry-notes.md §1）
  *
  * 职责：把两家（DeepSeek/智谱 GLM）+ Anthropic 形态的 usage 原始对象归一为
- * canonical 形状（账单语义分列），供 C10 缓存遥测 / P8 预算 / P8 对账消费。
+ * canonical 形状（账单语义分列），供 C10 缓存遥测消费。
  * 识别优先级与字段映射表见 telemetry-notes §1.2（夹具 = M1/M2 实测原样）。
  *
  * 本文件当前的类型面为架构师定版契约；matchUsage/mergeUsage 实现体随 P2b
- * 遥测批次重建（v0.6.0）。单一事实来源：budget/reconcile 以 `import type` 消费
+ * 遥测批次重建（v0.6.0）。单一事实来源：遥测消费方以 `import type` 消费
  * CanonicalUsage（编译期 only，零运行时依赖）。
  */
 

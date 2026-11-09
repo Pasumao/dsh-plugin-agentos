@@ -48,7 +48,7 @@ async function startEnv(identityMode) {
   const cfg = {
     port: 0, adminToken: 'idsalt-admin', logDir, rpm: null,
     upstreams: { u1: { baseUrl: `http://127.0.0.1:${upstream.address().port}`, apiKeyEnv: 'DS_KEY' } },
-    gateway: { mode: 'enforce', concurrency: 2, admissionTimeoutMs: 5000, deadlineMs: 10000, drainMs: 500 },
+    gateway: { concurrency: 2, admissionTimeoutMs: 5000, deadlineMs: 10000, drainMs: 500 },
   }
   if (identityMode !== undefined) cfg.identity = { mode: identityMode }
   const gw = await startGateway(normalizeConfig(cfg))

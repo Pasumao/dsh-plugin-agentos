@@ -26,7 +26,7 @@ import { RedLightBoard } from './redlight.js';
 
 /** 发布器选项（sources 必给；红灯板/时钟可注入——单测确定性）。 */
 export interface TaskPublisherOptions {
-  /** 六源注入面（壳层组装；单测 stub）。 */
+  /** 五源注入面（壳层组装；单测 stub）。 */
   sources: TaskSources;
   /** 红灯板（缺省自建；壳层判据侧共享同一块板时注入）。 */
   reds?: RedLightBoard;

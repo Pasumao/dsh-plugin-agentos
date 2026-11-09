@@ -67,7 +67,7 @@ test('BUG-3: 持续 500 透传审计 outcome=upstream-5xx；200 落地 outcome=o
       port: 0, adminToken: 'gwfix', logDir, rpm: null,
       retry: { gate1MaxAttempts: 1, maxTotalAttempts: 6, absorb429Max: 0 },
       upstreams: { u1: { baseUrl: `http://127.0.0.1:${mock.port}`, apiKeyEnv: 'DS_KEY' } },
-      gateway: { mode: 'enforce', concurrency: 2, admissionTimeoutMs: 5000, watchdogMs: 10000, drainMs: 500 },
+      gateway: { concurrency: 2, admissionTimeoutMs: 5000, watchdogMs: 10000, drainMs: 500 },
     }))
     try {
       const post = () => fetch(`http://127.0.0.1:${gw.port}/u1/v1/chat/completions`, {
@@ -111,7 +111,7 @@ test('A-D2: 池 id 路径寻址 /<poolId>/v1/chat/completions 走池；非调度
         bigB: { baseUrl: `http://127.0.0.1:${mock.port}`, apiKeyEnv: 'DS_KEY' },
       },
       pools: { p1: { members: ['litA', 'bigB'] } },
-      gateway: { mode: 'enforce', concurrency: 2, admissionTimeoutMs: 5000, watchdogMs: 10000, drainMs: 500 },
+      gateway: { concurrency: 2, admissionTimeoutMs: 5000, watchdogMs: 10000, drainMs: 500 },
     }))
     try {
       const base = `http://127.0.0.1:${gw.port}`
@@ -159,7 +159,7 @@ test('AG-17: 直通（§5.10）中途上游错误 → 头已出时就地收尾�
       const cfg = normalizeConfig({
         port: 0, adminToken: 'ag17-admin', logDir, rpm: null,
         upstreams: { mock: { baseUrl: `http://127.0.0.1:${upstream.address().port}`, apiKeyEnv: 'DS_KEY' } },
-        gateway: { mode: 'enforce', concurrency: 2, admissionTimeoutMs: 5000, watchdogMs: 10000, drainMs: 500 },
+        gateway: { concurrency: 2, admissionTimeoutMs: 5000, watchdogMs: 10000, drainMs: 500 },
       })
       const gw = await startGateway(cfg)
       try {
@@ -190,7 +190,7 @@ test('P3-12: 请求体超 16MB → 413 REQUEST_OVERSIZE（不再冒用 ADMISSION
     const cfg = normalizeConfig({
       port: 0, adminToken: 'p312-admin', logDir, rpm: null,
       upstreams: { mock: { baseUrl: 'http://127.0.0.1:1', apiKeyEnv: 'DS_KEY' } },
-      gateway: { mode: 'enforce', concurrency: 2, admissionTimeoutMs: 5000, watchdogMs: 10000, drainMs: 500 },
+      gateway: { concurrency: 2, admissionTimeoutMs: 5000, watchdogMs: 10000, drainMs: 500 },
     })
     const gw = await startGateway(cfg)
     try {
@@ -227,7 +227,7 @@ test('AG-26: watchdog kill（无交付离场）→ break 事实落盘 + /schedul
       const cfg = normalizeConfig({
         port: 0, adminToken: 'ag26-admin', logDir, rpm: null,
         upstreams: { mock: { baseUrl: `http://127.0.0.1:${hold.address().port}`, apiKeyEnv: 'DS_KEY' } },
-        gateway: { mode: 'enforce', concurrency: 1, admissionTimeoutMs: 30000, watchdogMs: 300, drainMs: 500 },
+        gateway: { concurrency: 1, admissionTimeoutMs: 30000, watchdogMs: 300, drainMs: 500 },
       })
       const gw = await startGateway(cfg)
       try {

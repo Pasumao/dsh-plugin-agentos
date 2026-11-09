@@ -53,7 +53,7 @@ test('dedup 接线：同指纹非流式并发合并 + usage/identities/审计贯
   const cfg = normalizeConfig({
     port: 0,
     upstreams: { main: { baseUrl: mock.url, apiKeyEnv: 'DS_KEY' } },
-    gateway: { mode: 'enforce', concurrency: 4, admissionTimeoutMs: 5000, deadlineMs: 30000 },
+    gateway: { concurrency: 4, admissionTimeoutMs: 5000, deadlineMs: 30000 },
     dedup: { enabled: true, windowMs: 2000 },
     logDir: TMP,
   });
@@ -116,7 +116,7 @@ test('dedup 接线：流式请求不经去重（恒 leader），指纹互不串�
   const cfg = normalizeConfig({
     port: 0,
     upstreams: { main: { baseUrl: mock.url, apiKeyEnv: 'DS_KEY' } },
-    gateway: { mode: 'enforce', concurrency: 4, admissionTimeoutMs: 5000, deadlineMs: 30000 },
+    gateway: { concurrency: 4, admissionTimeoutMs: 5000, deadlineMs: 30000 },
     dedup: { enabled: true, windowMs: 2000 },
   });
   const gw = await startGateway(cfg);

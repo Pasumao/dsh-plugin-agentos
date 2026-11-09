@@ -20,7 +20,6 @@
 ## 出网边界（与 README 出网透明表同源）
 
 - 调度转发：**仅**发往用户配置的 upstream `baseUrl`，携带该 upstream 的凭据。
-- 容量探测：默认关；显式开启后发往同一批 upstream（默认 `GET /models` 测 RTT）。
 - 混合通道：进程内委托 `ctx.llm.stream`，**密钥不出 dsh credentials**，本插件不经手。
 - 其余网络行为仅 127.0.0.1 loopback（单例探活、面板数据）与本地日志目录落盘。
 - **无遥测上传、无版本检查、无硬编码第三方端点**（源码可 grep 复核）。

@@ -17,6 +17,7 @@ import { basename, dirname, isAbsolute, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { normalizeConfig, startGateway, PLUGIN_ID, VERSION } from './core.js'
 import { errText } from '../util/err.js'
+import { isObj } from '../util/obj.js'
 
 /** CLI 主流程（可测试入口；`node dist/gateway/index.js` 时自动执行）。 */
 export async function main(argv: string[] = process.argv.slice(2)): Promise<void> {
@@ -70,8 +71,6 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
   process.on('SIGTERM', () => { void shutdown() })
 }
 
-const isObj = (v: unknown): v is Record<string, unknown> =>
-  typeof v === 'object' && v !== null && !Array.isArray(v)
 
 /** standalone CLI 判定（Windows/POSIX 路径分隔符通吃；直接执行才启动）。 */
 {

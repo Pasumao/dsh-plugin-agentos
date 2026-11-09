@@ -78,7 +78,7 @@ async function startEnv({ mockOpts = {}, gateway = {}, retry = {} } = {}) {
     logDir,
     rpm: null, // 停用令牌桶：排队语义全部由 sem/queue 驱动，排除桶节奏噪声
     upstreams: { mock: { baseUrl: `http://127.0.0.1:${mock.port}`, apiKeyEnv: 'DS_KEY' } },
-    gateway: { mode: 'enforce', concurrency: 2, admissionTimeoutMs: 60000, deadlineMs: 600000, ...gateway },
+    gateway: { concurrency: 2, admissionTimeoutMs: 60000, deadlineMs: 600000, ...gateway },
     retry: { gate1MaxAttempts: 2, maxTotalAttempts: 6, absorb429Max: 2, ...retry },
   }))
   assert.notEqual(gw.port, 8391)

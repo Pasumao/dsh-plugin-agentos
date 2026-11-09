@@ -250,10 +250,9 @@ export interface AffinityView {
 export const SESSION_HEADER = 'x-deepseek-harness-session-id';
 /** 类型路由显式点名池的头（§5.8.3；合法才认，非法忽略）。 */
 export const POOL_HEADER = 'x-agentos-pool';
-/** work-steal 前提头之一：batch 优先级。 */
-export const PRIORITY_HEADER = 'x-agentos-priority';
-/** work-steal 前提头之一：质量容忍标记（值 '1'）。 */
-export const QUALITY_TOLERANT_HEADER = 'x-agentos-quality-tolerant';
+// x-agentos-priority / x-agentos-quality-tolerant 两 wire 头的常量名不设在本模块
+// ——唯一消费点在 gateway/core.ts:883/905（裸字符串）；此处留两个零引用死常量
+// 只会让人误以为本模块参与头解析（v0.21.1 死代码清扫移除）。
 
 export const DEFAULT_PREFIX_BYTES = 512;
 export const DEFAULT_LOAD_MARGIN = 0.8;

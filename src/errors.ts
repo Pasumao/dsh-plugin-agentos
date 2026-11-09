@@ -2,7 +2,7 @@
  * errors.ts — 错误分类学 + HTTP 映射契约（设计书 §5.12，模块 B5 的 TS 移植）。
  *
  * - ERROR_CONTRACT：code → { status, retryAfter, retryable, doc }，frozen；
- *   TS 契约（types.ts ErrorCode）收编为 11 个一等错误码，HTTP 映射沿用 §5.12 语义。
+ *   TS 契约（types.ts ErrorCode）收编为 10 个一等错误码，HTTP 映射沿用 §5.12 语义。
  * - GatewayError：机器可读码头 —— 响应头 `X-AgentOS-Error: <code>`（ +
  *   `X-AgentOS-Fingerprint` 指纹回声，§5.12），body 为结构化
  *   `{ error: { code, message, ...context } }`；实现契约接口 IGatewayError。

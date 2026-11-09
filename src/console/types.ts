@@ -30,7 +30,7 @@
  *                        两内核互不 import）；jobsDirOf 为空时回退自管目录
  *
  * 零依赖纪律：仅 node: 内置类型；不 import 任何包、不 import 内核其他模块
- *（events/budget 等桥接由壳层 src/index.ts 完成）。
+ *（events 桥接由壳层 src/index.ts 完成）。
  */
 
 /** §8.1 三种执行模式。 */

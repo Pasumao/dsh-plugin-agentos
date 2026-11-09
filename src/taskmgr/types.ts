@@ -6,7 +6,7 @@
  * （2026-10-13 勘误横幅：P5 批次 2026-10-11 丢失，自 v0.7.0 起按本契约重建。）
  *
  * 条款 ↔ 契约对照（DESIGN §10 / §29.4-18）：
- *   §10.1 数据源（六源聚合，事件驱动不轮询——轮询节奏由壳层 publisher 承担）
+ *   §10.1 数据源（五源聚合，事件驱动不轮询——轮询节奏由壳层 publisher 承担）
  *     会话列表/状态   ctx.sessionQuery.listSessions() + ctx.agents.list()/roots()
  *     子代理树        父子关系由壳层注入（agents ownership / session header 谱系）
  *     在途/排队/容量  网关 GET /scheduler/stats（upstreams.<id>.busy/sem/queues）
@@ -175,7 +175,9 @@ export type TaskWireFrame = TaskSnapshot | TaskDelta;
  *   admin-set                —— 热切键写值（key = 白名单键名，value = 新值；白名单
  *                               由壳层执行体持有：rpm / queueDeadlineMode /
  *                               reserveSlotForHigh / queueFullRatio /
- *                               budget.dayLimitTokens / budget.taskLimitTokens）。
+ *                               concurrency / gateway.enabled——v0.21.1 对齐
+ *                               task-actions.ts SCHEDULER_KEYS 实面，撤已砍的
+ *                               budget.* 死键）。
  */
 export type TaskAction =
   | 'interrupt'

@@ -29,7 +29,7 @@ function mkCfg(port, logDir, extra = {}) {
     logDir,
     rpm: null,
     upstreams: { u1: { baseUrl: 'http://127.0.0.1:1', apiKeyEnv: 'DS_KEY' } },
-    gateway: { mode: 'enforce', concurrency: 1, admissionTimeoutMs: 5000, watchdogMs: 10000, drainMs: 500 },
+    gateway: { concurrency: 1, admissionTimeoutMs: 5000, watchdogMs: 10000, drainMs: 500 },
     ...extra,
   })
 }

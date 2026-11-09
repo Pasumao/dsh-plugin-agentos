@@ -8,7 +8,7 @@
 ![Stars](https://img.shields.io/github/stars/Pasumao/dsh-plugin-agentos?style=social)
 ![AI Assisted](https://img.shields.io/badge/AI-Assisted-8A2BE2)
 ![dsh](https://img.shields.io/badge/dsh-0.2.1--rc.x-0969da?labelColor=161b22)
-![tests](https://img.shields.io/badge/tests-726%20passing-2f6f4f?labelColor=161b22)
+![tests](https://img.shields.io/badge/tests-741%20passing-2f6f4f?labelColor=161b22)
 ![Node](https://img.shields.io/badge/node-%E2%89%A518-0969da?labelColor=161b22)
 
 [中文](./README.md) | [**English**](./README.en.md)
@@ -31,7 +31,7 @@ per-version history [`CHANGELOG.md`](CHANGELOG.md).
   DRR fair scheduling (starve-aging) + adaptive deadlines + watchdog; Gate1/Gate2
   transparent retries with three-state 429 coordination (absorb / park /
   pass-through, Retry-After first); AIMD adaptive capacity + circuit breaker +
-  token-bucket RPM limiting; an 11-code error contract (HTTP status +
+  token-bucket RPM limiting; a 10-code error contract (HTTP status +
   `X-AgentOS-Error` header / fingerprint echo).
 - **Hybrid channel**: one click imports your configured dsh model providers as
   schedulable upstreams — the model picker gains an "AgentOS 混合通道" group:
@@ -60,6 +60,7 @@ per-version history [`CHANGELOG.md`](CHANGELOG.md).
 
 - **Host requirement**: dsh **0.2.1-rc.x** (hybrid channel locks
   `@deepseek-ai/dsh-llm 0.2.1-rc.5`; the gateway face is verified on 0.2.0-rc.2).
+- **Get the source**: `git clone https://github.com/Pasumao/dsh-plugin-agentos.git` (after the npm first release, `npm i dsh-plugin-agentos` works too — 0.21.0 is the first published version; mount the plugin via a profile `link:`/`file:` dependency, see below).
 - **Plugin mount**: add the package to your profile dependencies, then add
   `"dsh-plugin-agentos"` to `dsh.profile.bundles` — the bundled `cordis.patch.yml`
   applies the mount config (neutral defaults + upstream example). Personal config
@@ -97,7 +98,7 @@ npm run selfcheck  # 15 offline contract assertions
 npm run smoke      # 29 gateway integration assertions (embedded mock upstream)
 npm run shellcheck # 21 plugin-shell host-integration assertions
 node scripts/mix-shell-check.mjs  # 25 hybrid channel end-to-end assertions
-npm run test:node  # full unit suite (57 files / 726 tests; tests/mix/ = 25)
+npm run test:node  # full unit suite (60 files / 741 tests; tests/mix/ = 25)
 
 # standalone gateway
 DS_KEY=x node dist/gateway/index.js --config agentos.config.json
@@ -121,13 +122,12 @@ up); high/normal/batch sub-queues live inside one alias, no second alias needed.
 | Behavior | Target | Credentials |
 |---|---|---|
 | Scheduling forward (core) | **Only the upstream baseUrl you configure** | That upstream's credentials (resolved per request) |
-| Capacity probe (off by default) | Same (only after explicit opt-in; default `GET /models` RTT only) | Same |
 | Hybrid channel execution | **No egress** — in-process delegation through dsh's own provider stack | Keys stay in dsh credentials |
 | Singleton probe / panel data / audit | 127.0.0.1 loopback + local log dir | None |
 
 ## Verified
 
-- **726 tests / 57 files** green, plus four assertion suites: selfcheck 15 +
+- **741 tests / 60 files** green, plus four assertion suites: selfcheck 15 +
   smoke 29 + shellcheck 21 + mix-shell-check 25;
 - Real-machine GLM (low-concurrency account) at 10-way concurrency exercised the full
   scheduling semantics: queuing / 429 absorption / AIMD shrink / pool migration /

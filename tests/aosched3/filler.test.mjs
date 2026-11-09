@@ -115,7 +115,6 @@ test('Unit: classWeight / observeCompletion / reclassifyPrio hysteresis band', a
 
 function mkSched(policy, overrides = {}) {
   const s = new LlmScheduler(['u'], 4, {
-    mode: 'enforce',
     admissionTimeoutMs: 30000,
     queueHardCapMs: 600000,
     policy,

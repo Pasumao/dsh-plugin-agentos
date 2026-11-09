@@ -8,7 +8,7 @@
 ![Stars](https://img.shields.io/github/stars/Pasumao/dsh-plugin-agentos?style=social)
 ![AI Assisted](https://img.shields.io/badge/AI-Assisted-8A2BE2)
 ![dsh](https://img.shields.io/badge/dsh-0.2.1--rc.x-0969da?labelColor=161b22)
-![tests](https://img.shields.io/badge/tests-726%20passing-2f6f4f?labelColor=161b22)
+![tests](https://img.shields.io/badge/tests-741%20passing-2f6f4f?labelColor=161b22)
 ![Node](https://img.shields.io/badge/node-%E2%89%A518-0969da?labelColor=161b22)
 
 [**中文**](./README.md) | [English](./README.en.md)
@@ -28,7 +28,7 @@
 - **调度内核**：全局并发信号量 + high/normal/batch 三队列 DRR 公平调度（starve-aging
   防饿死）+ 自适应 deadline + watchdog；Gate1/Gate2 透明重试，429 吸收/搁置/透传三态
   协调（Retry-After 头优先）；AIMD 自适应伸缩 + 熔断器 + 令牌桶 RPM 限速；错误契约
-  11 码（HTTP 状态 + `X-AgentOS-Error` 头/指纹回声双面）。
+  10 码（HTTP 状态 + `X-AgentOS-Error` 头/指纹回声双面）。
 - **混合通道**：面板一键把 dsh 已配置的模型 provider 导入为可调度上游——模型选择器
   多出「AgentOS 混合通道」分组：`auto` = 智能调度（启用上游间按余量选源，会话绑定
   TTL 6h），选具体模型 = 绑定该上游；执行走进程内委托 `ctx.llm.stream`，协议转换与
@@ -51,6 +51,7 @@
 
 - **宿主版本要求**：dsh **0.2.1-rc.x**（混合通道面依赖 `@deepseek-ai/dsh-llm 0.2.1-rc.5`
   精确锁；网关面在 0.2.0-rc.2 实测可用）。
+- **获取源码**：`git clone https://github.com/Pasumao/dsh-plugin-agentos.git`（npm 首发后亦可 `npm i dsh-plugin-agentos`，0.21.0 为首发版；插件本体经 profile `link:`/`file:` 依赖挂载，见下）。
 - **插件挂载**：profile 依赖加入本包后，`dsh.profile.bundles` 加 `"dsh-plugin-agentos"`
   ——挂载配置由插件自带 `cordis.patch.yml` 自动应用（中性缺省 + 上游示例）。个人化
   配置在 **profile 层** `cordis.patch.yml` 写 `- id: dsh-plugin-agentos` + `config:`
@@ -83,7 +84,7 @@ npm run selfcheck  # 15 项离线契约断言
 npm run smoke      # 29 项网关集成断言（内嵌 mock 上游）
 npm run shellcheck # 21 项插件壳宿主接入断言
 node scripts/mix-shell-check.mjs  # 25 项混合通道全链断言（含 AG-4 三档闸锁面）
-npm run test:node  # 全量单测（57 文件 / 726 用例；tests/mix/ 为混合通道 25 例）
+npm run test:node  # 全量单测（60 文件 / 741 用例；tests/mix/ 为混合通道 25 例）
 
 # standalone 网关
 DS_KEY=x node dist/gateway/index.js --config agentos.config.json
@@ -107,13 +108,12 @@ high/normal/batch 子队列照常生效，无需第二个 alias。
 | 行为 | 出网目标 | 携带凭据 |
 |---|---|---|
 | 调度转发（核心功能） | **仅你在配置里填写的 upstream baseUrl** | 该 upstream 配置的凭据（按请求解析） |
-| 容量探测（默认关） | 同上（显式开启才发；默认只 `GET /models` 测 RTT） | 同上 |
 | 混合通道执行 | **不出网**——进程内委托 dsh 自身 provider 链路 | 密钥不出 dsh credentials |
 | 单例探活 / 面板数据 / 审计落盘 | 127.0.0.1 loopback + 本地日志目录 | 无 |
 
 ## 实测
 
-- 单测 **726 用例 / 57 文件**全绿，外加断言面四件套：selfcheck 15 + smoke 29 +
+- 单测 **741 用例 / 60 文件**全绿，外加断言面四件套：selfcheck 15 + smoke 29 +
   shellcheck 21 + mix-shell-check 25；
 - 真实上游（低并发账号）十并发实测全链调度语义：排队 / 429 吸收 / AIMD 降容 /
   池迁移 / 面板口径；

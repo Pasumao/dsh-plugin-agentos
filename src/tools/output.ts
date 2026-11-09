@@ -44,7 +44,7 @@ const NUM_OR_NULL = { oneOf: [{ type: 'number' }, { type: 'null' }] };
 
 /**
  * 全工具共用结果骨架 + 逐工具载荷键面。root required=['ok']：所有返回路径
- * （okResult/toResult/disabled/noPool/NO_SESSION）恒落 ok 布尔——宿主逐调用
+ * （okResult/toResult/disabled/NO_SESSION）恒落 ok 布尔——宿主逐调用
  * 校验对齐真实契约，载荷其余字段靠缺省的 additionalProperties 放开。
  */
 function okSchema(extra: Record<string, unknown> = {}): unknown {

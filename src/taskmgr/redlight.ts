@@ -7,7 +7,7 @@
  *                本层只做存取（不校验 key 形状、不感知网关）。
  *   TTL          置红 10min 自动过期；恢复自然到期，不主动撤红（面板自解释——
  *                §29.4-18 原文）。**零 setInterval**：过期靠读路径（list）顺手扫
- *                惰性清理，与 budget.ts「无后台定时器纪律」同款。
+ *                惰性清理，与 governance/modules.ts「无后台定时器纪律」同款。
  *   去重         同一行键只保一条红灯：同 key 重复 mark 刷新 until（t 保持首置
  *                时刻、detail 有新值则覆盖），不产生重复条目；换 reason 视为
  *                同一盏灯换语义（覆盖 reason + 刷新 until）——与 wire 的

@@ -169,8 +169,7 @@ function isTerminal(status: JobStatus): boolean {
   return status === 'completed' || status === 'failed' || status === 'killed' || status === 'downgraded';
 }
 
-// positiveOr（取整变体）收编 util/num.js positiveIntOr——与 capacity-probe 的
-// 不取整 positiveOr 同名不同义，收编时按语义各归各名。
+// positiveOr（取整变体）收编 util/num.js positiveIntOr（不取整 positiveOr 同在 util/num，按语义各归各名）。
 
 /**
  * job 的运行时内部态（record 为对外视图；其余为实现态，绝不外泄）。

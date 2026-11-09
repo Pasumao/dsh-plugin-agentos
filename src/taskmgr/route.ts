@@ -352,7 +352,7 @@ export function createTasksRoutes(
       return;
     }
     // AG-11：token-pending 闸——生成态回灌前（或 degraded/client 永不回灌）
-    // 动作口 503，不给本地无凭据进程 kill-subagent/热改预算的窗口。
+    // 动作口 503，不给本地无凭据进程 kill-subagent/热改上游的窗口。
     if (token === null && opts.tokenPending?.() === true) {
       jsonError(res, 503, { ok: false, action: 'interrupt', key: '', reason: 'token-pending (admin token not yet available; action surface closed)' });
       return;

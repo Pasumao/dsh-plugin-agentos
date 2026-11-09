@@ -742,8 +742,8 @@ dsh-plugin-agentos/
 │   ├── gateway.ts          #   网关装配：normalizeConfig/defaultConfig（§14 键面）/单例探活
 │   │                       #   （§5.9）/startGateway/VERSION 常量/管理面路由
 │   ├── index.ts            #   插件壳：apply + buildSys 总接线（全子系统 fail-open）/
-│   │                       #   mountOnService 服务晚激活（ctx.inject）/budget 限额解析/
-│   │                       #   网关事件三桥/mem＿＊+console＿＊ 工具注册/taskmgr 路由挂载
+│   │                       #   mountOnService 服务晚激活（ctx.inject）/
+│   │                       #   网关事件三桥/console＿＊ 工具注册/taskmgr 路由挂载
 │   ├── scheduler.ts        #   信号量三队列/DRR/starve/aging/watchdog/自适应 deadline+豁免/
 │   │                       #   T1 硬顶/429 吸收三态/pump/identityDispatchSnapshot/热切 appliers
 │   ├── retry.ts            #   Gate1/Gate2 状态机 + 提交前重试策略（B7）
@@ -757,8 +757,8 @@ dsh-plugin-agentos/
 │   ├── pool.ts / pool-persist.ts     # P2.5 池管理器（亲和绑定/big.LITTLE/work-steal）+ 持久化
 │   ├── reconcile.ts / events.ts             # P8 数据内核（对账/事件总线；budget v0.21.0 移除）
 │   ├── discipline.ts                 # AGENTS 纪律段（sentinel v0.21.0 移除）
-│   ├── gateway/            #   网关子件：index.ts（standalone CLI 入口）/shadow-telemetry/
-│   │                       #   shadow-report（E15 判据）/cache-telemetry/capacity-probe/dedup/
+│   ├── gateway/            #   网关子件：index.ts（standalone CLI 入口）/identity-ledger/
+│   │                       #   cache-telemetry/usage-adapter/dedup/
 │   │                       #   identity-ledger/usage-adapter/events
 │   ├── console/            #   console 托管内核（§8：host/ledger/text/types）
 │   ├── mem/                #   内存模块内核（§9：pool/types）
@@ -767,7 +767,7 @@ dsh-plugin-agentos/
 │   │                       #   scheduler（per-upstream 信号量+绑定 TTL+auto 选源）/
 │   │                       #   adapter（虚拟 provider，进程内委托 ctx.llm.stream）/types
 │   ├── upstream-admin.ts   #   HTTP 直连 upstream 面板覆盖面（候选先验证后落内存；§14.2）
-│   ├── tools/              #   mem＿＊（八件）+ console＿＊（两件）工具面 + steer 回投/
+│   ├── tools/              #   console＿＊（两件）工具面 + steer 回投/
 │   │                       #   归档互锁/GC 接线件（lifecycle.ts）
 │   └── types.ts            #   全量类型与配置形状（GatewayConfig 等）
 ├── lib/client.js           # 客户端侧（免构建 ModuleLoader）：右侧栏 keyed-slot
@@ -777,11 +777,10 @@ dsh-plugin-agentos/
 │   ├── smoke-gateway.mjs   #   29 项集成断言（内嵌 mock 上游，场景 A–G）
 │   ├── shell-check.mjs     #   21 项插件壳宿主接入断言（S1–S6，含服务晚激活）
 │   ├── mix-shell-check.mjs #   23 项混合通道全链断言（注册/导入/热改/委托/晚挂急挂）
-│   ├── shadow-capture.mjs / shadow-judge.mjs   # E15 采样器（单拍幂等）+ 序列判据 CLI
 │   └── e-gates/            #   真机门套件：e11-cell（八格装配+采证）/e14-doctor（双基址）/
 │                           #   m3-m8-pack/preflight + lib/（cells/doctor-core）
 ├── tests/                  # node:test 843 用例（60 文件，2026-11-06 实数）：sched/high2/
-│                           #   midbatch/p2a–p2e/p4/p5/p5b/p6/p8/policy/poolpersist/proxy/
+│                           #   midbatch/p2a–p2e/p4/p5/p5b/p8/policy/poolpersist/proxy/
 │                           #   stats/telemetry/keys/wsgw/e-gates/gateway/identity/mix
 └── dist/                   # tsc 产物（构建后生成；package.json main/bin 指向此处）
 ```
@@ -901,7 +900,6 @@ dsh-plugin-agentos/
   "aimd": { "successStreak": 20, "latencyTargetMs": 350, "settlementMs": 5000 },
                                      // latencyTargetMs 显式 null = 停用延迟通道；350 = M9 定版
   "gateway": {
-    "mode": "enforce",               // shadow | enforce（A2 双态；shadow sem=∞ 纯遥测）
     "concurrency": 4,                // 初始 sem（AIMD 动态调整起点）
     "admissionTimeoutMs": 120000,    // 自适应 deadline 基项（§5.2 估计基项；高-2 起不再承载网关先杀 race）
     "queueHardCapMs": 600000,        // T1 准入硬顶（到达→放行总排队硬顶，调度核 watchdog；机检 ≥ admissionTimeoutMs）
@@ -954,7 +952,7 @@ dsh-plugin-agentos/
 
 **常量化键（设计书旧键 → 现实现无配置口，登记 §29.5）**：`starveN`/`agingPromoteMs` 常量 8 / 30s；`retry` 退避参数（base/maxDelay、passThroughAfterS）与 `dshMaxRetries` 常量化——后者语义并入 `maxTotalAttempts ≤ 6` 机检；`failOpen`/`log`/`limits`（请求体 16MB 上限常量）/`retryAfterHeader`/`gateway.standalone`（**⑩ 2026-10-25 定版回写：CLI 自托管形态、插件侧无开关无此键**）均无配置口（~~`identity.mode`（⑱）/`usageInjection`（⑰）~~ 已于 v0.11.1 配置化——见上表顶层键位；`audit.maxFileBytes` 已于 v0.20.1 配置化）。~~`minConcurrency`/`maxConcurrency`（⑧）~~ 与 ~~`killAfterMs`（全局与 per-upstream）/ per-upstream `baseConcurrency`/`drainMs`（④）~~ 已于中批（v0.11）配置化：`gateway.{min,max}Concurrency` + `upstreams.<id>.{baseConcurrency,killAfterMs,drainMs}`（全局 watchdog 硬顶键 = `gateway.watchdogMs`，高-2 批拆分）。
 
-**常量值速查（⑫ 收尾，2026-10-25 抄自 src 实值）**：`starveN=8`、`agingPromoteMs=30000`（scheduler.ts 内联 readonly）；请求体上限 `MAX_BODY_BYTES = 16×1024×1024`（gateway.ts，§15-16）；Gate1 退避 `GATE1_BASE_DELAY_MS=1000` / `GATE1_MAX_DELAY_MS=30000`、直通阈值 `PASS_THROUGH_AFTER_S=120`（proxy.ts；retry.ts 同源缺省 baseDelayMs=1000/maxDelayMs=30000/DEFAULT_PASS_THROUGH_AFTER_S=120）；可重试码集 `DEFAULT_RETRYABLE_CODES=[500,502,503,504]`（retry.ts）；`gateway.maxResponseBytes` 缺省 `52428800`（50MB，normalizeConfig 内联）；池级缺省 `DEFAULT_PREFIX_BYTES=512` / `DEFAULT_LOAD_MARGIN=0.8` / `DEFAULT_BOUNDED_LOAD=1.25`、routing 缺省 `DEFAULT_ESCALATE_AFTER_RETRIES=2` / `DEFAULT_WORK_STEAL_SHARE=0.25`、持久化防抖 `DEFAULT_DEBOUNCE_MS=500`（pool.ts）；key 轮转复活 `DEFAULT_REVIVE_MS=60000`（keys.ts）；console 池 `DEFAULT_MAX_JOBS=6` / `DEFAULT_MAX_QUEUE=64` / `DEFAULT_RESULT_RETENTION_H=23` / `DEFAULT_ARCHIVE_BLOCK_MAX_MS=600000`（console/host.ts）；E15 判据 `SHADOW_JUDGE_DEFAULTS={minValidSamples:200, minFanout4Windows:20}`（shadow-report.ts）；loop-lag 阈值 `LOOP_LAG_P95_MAX_MS=250`（index.ts，C7/E8）。
+**常量值速查（⑫ 收尾，2026-10-25 抄自 src 实值）**：`starveN=8`、`agingPromoteMs=30000`（scheduler.ts 内联 readonly）；请求体上限 `MAX_BODY_BYTES = 16×1024×1024`（gateway.ts，§15-16）；Gate1 退避 `GATE1_BASE_DELAY_MS=1000` / `GATE1_MAX_DELAY_MS=30000`、直通阈值 `PASS_THROUGH_AFTER_S=120`（proxy.ts；retry.ts 同源缺省 baseDelayMs=1000/maxDelayMs=30000/DEFAULT_PASS_THROUGH_AFTER_S=120）；可重试码集 `DEFAULT_RETRYABLE_CODES=[500,502,503,504]`（retry.ts）；`gateway.maxResponseBytes` 缺省 `52428800`（50MB，normalizeConfig 内联）；池级缺省 `DEFAULT_PREFIX_BYTES=512` / `DEFAULT_LOAD_MARGIN=0.8` / `DEFAULT_BOUNDED_LOAD=1.25`、routing 缺省 `DEFAULT_ESCALATE_AFTER_RETRIES=2` / `DEFAULT_WORK_STEAL_SHARE=0.25`、持久化防抖 `DEFAULT_DEBOUNCE_MS=500`（pool.ts）；key 轮转复活 `DEFAULT_REVIVE_MS=60000`（keys.ts）；console 池 `DEFAULT_MAX_JOBS=6` / `DEFAULT_MAX_QUEUE=64` / `DEFAULT_RESULT_RETENTION_H=23` / `DEFAULT_ARCHIVE_BLOCK_MAX_MS=600000`（console/host.ts）；（v0.21.0 起原 E15 判据/loop-lag 阈值两常量随模块砍除移除。）
 
 **normalizeConfig 机检清单（拒启型）**：① `retry.maxTotalAttempts > 6` 拒启；② `gate1MaxAttempts ∉ [1, maxTotalAttempts]` 拒启；③ `gateway.queueHardCapMs < gateway.admissionTimeoutMs` 拒启（高-2 批拆分后的 T1 机检键面；`watchdogMs` 属 T2 在途域、与准入预算正交不设此机检）；④ `pools.<id>.members` 含未注册 alias 或为空数组拒启；⑤ `gateway.minConcurrency > gateway.maxConcurrency` 拒启（中批⑧，v0.11：静默交换/钳制会让容量口径漂移、验收不可复现——拍板随 deadlineMs 族走拒启）。**响亮忽略型（stderr 逐键告警不拒启）**：`upstreams.<id>.baseConcurrency/killAfterMs/drainMs` 形状或域非法、以及越界（baseConcurrency 出 [min,max] 界 / killAfterMs < admissionTimeoutMs）——响亮忽略不收回退全局（中批④，v0.11）。
 

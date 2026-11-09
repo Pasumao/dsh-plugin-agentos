@@ -1,3 +1,4 @@
+import { nonNegativeOr, positiveOr } from '../util/num.js'
 /**
  * tokenbucket.ts — 令牌桶原语（设计书 §5.6，RPM 维度第二道限流）
  *
@@ -190,17 +191,6 @@ export class TokenBucket {
   }
 }
 
-/** 数值参数兜底：非有限/非正数退默认。 */
-function positiveOr(v: number, fallback: number): number {
-  if (Number.isFinite(v) && v > 0) return v;
-  return fallback;
-}
-
-/** 数值参数兜底：非有限/负数退默认（允许 0）。 */
-function nonNegativeOr(v: number, fallback: number): number {
-  if (Number.isFinite(v) && v >= 0) return v;
-  return fallback;
-}
 
 /**
  * calibrateWindow 窗宽上限（P2-C，2026-11-08）：对齐 aimd.ts 观察间隔源钳位

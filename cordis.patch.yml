@@ -50,7 +50,6 @@
             defaultPriority: normal
             class: big
         gateway:
-          mode: enforce
           # policy 缺省 = guardian（AIMD 自适应伸缩）。另有 filler（填泵人：AIMD 不
           # 乘减、初始即填满 maxConcurrency、队列内最小 vruntime 选源 WFQ、未显式
           # 声明优先级的请求按 EMA(serviceMs) 观测浮沉）——适合「要把临界资源钉满」

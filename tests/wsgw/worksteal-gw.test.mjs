@@ -94,7 +94,7 @@ async function startEnv({ littleDelayMs = 300, big1DelayMs = 80, big2DelayMs = 0
       little: { members: [idOf('little1')], class: 'little' },
       big: { members: [idOf('big1'), idOf('big2')], class: 'big' },
     },
-    gateway: { mode: 'enforce', concurrency: 1, admissionTimeoutMs: 5000, deadlineMs: 15000, drainMs: 2000 },
+    gateway: { concurrency: 1, admissionTimeoutMs: 5000, deadlineMs: 15000, drainMs: 2000 },
     retry: { gate1MaxAttempts, maxTotalAttempts: Math.max(2, gate1MaxAttempts + 1), absorb429Max: 2 },
   }))
   const base = `http://127.0.0.1:${gw.port}`

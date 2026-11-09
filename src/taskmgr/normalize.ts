@@ -15,6 +15,7 @@
  * 按缺省收敛（stats 源在聚合层有 null 兜底，这里炸了等于白修）。
  * 零依赖纪律：仅 node: 内置类型；不 import 内核其他模块。
  */
+import { isObj } from '../util/obj.js'
 import type { SchedulerStatsSeed } from './types.js';
 
 /** 台账单身份视图的最小消费面（IdentityView 字段子集）。 */
@@ -33,8 +34,6 @@ interface LedgerTokens {
   cacheWrite?: unknown;
 }
 
-const isObj = (v: unknown): v is Record<string, unknown> =>
-  typeof v === 'object' && v !== null && !Array.isArray(v);
 
 /** 非负有限数（token/计数口径；NaN/负数/Infinity 一律不算）。 */
 function nonNegFinite(v: unknown): number | null {

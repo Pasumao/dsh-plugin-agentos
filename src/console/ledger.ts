@@ -13,7 +13,7 @@
  *                会带新 bootId 覆盖同 pid 条目）。
  *   损坏防线    台账损坏 → 空账重开（corrupt 计数），绝不 throw 拒启；
  *                temp+rename 同步原子写（Windows 安全——半截文件只出现在
- *                .tmp，rename 要么整新要么整旧，同 budget.ts 先例）。
+ *                .tmp，rename 要么整新要么整旧，同 governance/modules.ts 先例）。
  *   落盘纪律    register/unregister/reclaim/clear 后同步落盘（无定时器纪律）；
  *                落盘失败计数不抛（register 在 spawn 热路径上）。
  *
