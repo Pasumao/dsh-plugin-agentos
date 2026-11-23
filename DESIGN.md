@@ -1566,10 +1566,15 @@ node assert.mjs --exp E2-a --mock http://127.0.0.1:9001 --report <绝对路径>/
 > 出处：`WORKSPACE\docs\agentos全方位校对报告-2026-11-23.md` P2-4/P2-5。本节是设计修订
 > 记录（备案现状与理由），不改 §5/§14/§27 的既有语义条款。
 
-- **配置体系走手写 normalizeConfig，而非官方 Standard Schema Config / SettingsForms**
-  （P2-4）：脏输入防御（逐键归一 + 响亮忽略通道）与不变量违规拒启动已充分，功能可用；
-  代价是无宿主侧加载期校验/热替换/设置页集成（客户端设置走 localStorage）。迁移
-  schemastery 属排期事项，未排期前维持现状为有意选择。
+- **配置体系双层契约：官方 schemastery Config（形状层）+ 手写 normalizeConfig（语义层）**
+  （P2-4，已落地）：导出满足 Standard Schema 的 Config（`src/gateway/schema.ts`，
+  peer+dev 共享宿主 `@deepseek-ai/schemastery`），加载期形状校验 + 15 个用户可调键
+  `.volatile()` 进 SettingsForms 自动表单（`role('secret')` 脱敏 adminToken/apiKey）；
+  缺省/域防御/响亮忽略告警/不变量拒启机检的唯一事实源仍是 normalizeConfig（§14.1
+  语义与文案逐字不变，17 组双层等价矩阵单测锁定）。形状层全键 `.loose()` 且复合节点
+  显式压掉 schemastery 构造器自动默认（缺席不物化），脏输入永不因形状层拒启。
+  生效语义遵守 §14.3 收窄定版：apply 期解包 volatile 引用成快照消费，表单改动持久化
+  后重启/重载生效，不做白名单外热切；settings 服务缺席一切 fail-open（§12.4）。
 - **结构化状态自写 JSON（tmp+rename 原子写）+ 审计自写 ndjson，而非官方 storageDomain**
   （P2-5）：审计日志类自写为官方口径可接受；原子写与轮转/背压齐备，损坏隔离（空表/空账
   启动不拒启）已实现；文件名可预测 + Windows 下 0600 依赖目录 ACL 的局限已在 AG-13
