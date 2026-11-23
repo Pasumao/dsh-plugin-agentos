@@ -15,7 +15,10 @@
  *                           恒时比较（AG-12：sha256+timingSafeEqual）或 ？token=
  *                           查询参数（EventSource 无头通道）；webServer 挂的路由
  *                           不在 dsh 认证墙内，插件自行鉴权（KB §3.1 + AGENTS
- *                           0.2.0 实测）。无 token 配置 = 不启用鉴权（回环单机
+ *                           0.2.0 实测）。0.2.2-rc.2 起宿主准入缺省 required
+ *                           （无 authorize 决策即 503）⇒ 三路由显式声明
+ *                           auth:'anonymous'（P2-1；0.2.1 忽略该字段，零行为变化）。
+ *                           无 token 配置 = 不启用鉴权（回环单机
  *                           部署；P3-8 起 GET/SSE 读面另加 Host 回环硬锚——
  *                           有 Host 头且非 loopback 一律 401，堵 DNS rebinding
  *                           跨源读；Host 缺席无 rebinding 向量、照旧放行）。
@@ -71,6 +74,14 @@ export interface TasksRouteOptions {
 export interface TasksRouteEntry {
   kind: 'exact';
   path: string;
+  /**
+   * P2-1（dsh 0.2.2-rc.2 升级指南 connection-page-peer）：宿主准入策略显式声明。
+   * 0.2.2 起缺省 required——无 webserver/authorize 决策即 503；本三路由自鉴权
+   * （Bearer/Origin/Host 回环硬锚，见文件头「鉴权 seam」）⇒ 恒 'anonymous'
+   * （免宿主凭据，活动 Connection 来源策略仍适用）。0.2.1 register 只读
+   * kind/path/handler、对象原样入表（实现实证）——本字段被忽略，零行为变化。
+   */
+  auth: 'anonymous' | 'required' | 'deny';
   handler: (req: IncomingMessage, res: ServerResponse) => Promise<void>;
 }
 
@@ -427,9 +438,11 @@ export function createTasksRoutes(
   }
 
   const routes: readonly TasksRouteEntry[] = [
-    { kind: 'exact', path: TASKS_PATH, handler: handleSnapshot },
-    { kind: 'exact', path: TASKS_STREAM_PATH, handler: handleStream },
-    { kind: 'exact', path: TASKS_ACTION_PATH, handler: handleAction },
+    // P2-1：三路由一律显式 auth:'anonymous'（自鉴权在 handler 内；0.2.2 缺省
+    // required 无决策即 503，0.2.1 忽略本字段——见 TasksRouteEntry.auth 注）。
+    { kind: 'exact', path: TASKS_PATH, auth: 'anonymous', handler: handleSnapshot },
+    { kind: 'exact', path: TASKS_STREAM_PATH, auth: 'anonymous', handler: handleStream },
+    { kind: 'exact', path: TASKS_ACTION_PATH, auth: 'anonymous', handler: handleAction },
   ];
 
   return {

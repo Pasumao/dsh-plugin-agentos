@@ -16,10 +16,11 @@
  *
  * 失败语义：llm.stream 会把 adapter 失败折叠成 finish error chunk（不抛）；仅
  * 中间件/迭代器自身抛错冒出。两者都计 errors 并对调用方透传，本层不做故障转移
- * （v1 交给 dsh 既有重试）。
+ * （v1 交给 dsh 既有重试）。自定义码（MIX_*）构造走 P2-2 双路径工厂：0.2.2+
+ * LlmError.fromFailure / 0.2.1 现构造器（特性探测，错误形状两路径一致）。
  */
 import { MIX_AUTO_MODEL_ID, MIX_PROVIDER_ID } from './store.js'
-import type { LlmAdapter, GenerateOptions, StreamChunk, ResolvedRetryPolicy, LlmProviderInfo, LlmModelInfo, LlmResolvedModelInfo } from '@deepseek-ai/dsh-llm'
+import type { LlmAdapter, GenerateOptions, StreamChunk, ResolvedRetryPolicy, LlmProviderInfo, LlmModelInfo, LlmResolvedModelInfo, LlmError as LlmErrorShape } from '@deepseek-ai/dsh-llm'
 import type { MixScheduler } from './scheduler.js'
 import type { MixUpstream } from './types.js'
 
@@ -72,8 +73,9 @@ function zeroRetryPolicy(): ResolvedRetryPolicy {
 
 /** auto 模型在单上游上的落点（autoModel 优先，回退首个模型；无模型 = 不可执行）。
  *  P3-26：autoModel 失配（导入刷新后模型表不含它）回退首模型改为 **响亮**——
- *  stderr 告警一行，执行照常（不因陈旧决策炸 turn），但不再静默。 */
-function autoModelOf(u: MixUpstream, LlmErrorCtor: DshLlmRuntime['LlmError'], stderr: (line: string) => void): string {
+ *  stderr 告警一行，执行照常（不因陈旧决策炸 turn），但不再静默。
+ *  P2-2：自定义码错误经 mixError 双路径工厂构造（见 createMixAdapter 内注）。 */
+function autoModelOf(u: MixUpstream, mixError: (message: string, code: string) => LlmErrorShape, stderr: (line: string) => void): string {
   if (u.autoModel !== null && u.models.some((m) => m.id === u.autoModel)) return u.autoModel
   const first = u.models[0]
   if (first !== undefined) {
@@ -82,7 +84,7 @@ function autoModelOf(u: MixUpstream, LlmErrorCtor: DshLlmRuntime['LlmError'], st
     }
     return first.id
   }
-  throw new LlmErrorCtor(`混合上游 "${u.provider}" 没有可用模型（导入为空），无法执行智能调度请求`, 'MIX_NO_MODEL')
+  throw mixError(`混合上游 "${u.provider}" 没有可用模型（导入为空），无法执行智能调度请求`, 'MIX_NO_MODEL')
 }
 
 export function createMixAdapter(
@@ -90,6 +92,23 @@ export function createMixAdapter(
   rt: Pick<DshLlmRuntime, 'LlmAdapter' | 'LlmError'>,
 ): LlmAdapter {
   const { LlmAdapter, LlmError } = rt
+  // ---- P2-2（dsh 0.2.2-alpha.2 升级指南 llm-error-builtin-codes）----
+  // 0.2.2 起 `new LlmError` 的 code 收窄为内置码（BuiltinLlmFailureCode），自定义
+  // 码（MIX_*）须走 `LlmError.fromFailure({ message, code, ...facts }, { cause })`
+  // （failure 形状 = LlmFailure：message/code 必填 + status/providerRetryAfterMs/
+  // requestId/offloadImages 可选事实；本层四码均无附加事实）。特性探测双路径：
+  //   - fromFailure 在场（0.2.2+）→ 官方静态工厂构造；
+  //   - 缺席（0.2.1-rc.5 现状，devDep 钉 rc.5 无此类型）→ 现构造器。
+  // 两路径产物的 code/message/failure/instanceof 完全一致（fromFailure 语义 =
+  // 以同一 LlmFailure 事实构造同一 LlmError 类）。ABORTED 等内置码两版本都收，
+  // 继续走构造器不经本工厂。最小局部类型断言读取静态面，不引 any。
+  const llmErrorStatic = LlmError as unknown as {
+    fromFailure?: (failure: { readonly message: string; readonly code: string }, options?: { cause?: unknown }) => LlmErrorShape;
+  };
+  const mixError = (message: string, code: string): LlmErrorShape =>
+    typeof llmErrorStatic.fromFailure === 'function'
+      ? llmErrorStatic.fromFailure({ message, code })
+      : new LlmError(message, code);
   class MixAdapter extends LlmAdapter {
     /** 选择器分组显示名（providerInfo 是 llm 注册表取名的唯一口）。 */
     override providerInfo(_provider: string): LlmProviderInfo {
@@ -159,7 +178,7 @@ export function createMixAdapter(
         for (const u of ups.values()) {
           if (!model.startsWith(u.provider + '/')) continue
           if (!u.enabled) {
-            throw new LlmError(`混合上游 "${u.provider}" 已在 AgentOS 面板禁用`, 'MIX_TARGET_DISABLED')
+            throw mixError(`混合上游 "${u.provider}" 已在 AgentOS 面板禁用`, 'MIX_TARGET_DISABLED')
           }
           target = { provider: u.provider, model: model.slice(u.provider.length + 1) }
           if (sessionId !== undefined) deps.scheduler.bind(sessionId, u.provider)
@@ -170,13 +189,13 @@ export function createMixAdapter(
           // 响亮报错而非静默滑入 auto 换靶执行（总校验 P3：换上游花钱且无感知）。
           // 「绑定失效回退 auto」只覆盖 auto 路径的会话绑定（resolveBinding 返
           // null），不覆盖显式选择。
-          throw new LlmError(`混合通道目录中没有模型 "${model}"（上游可能已移除/改名/禁用）——请在模型选择器重新选择`, 'MIX_NO_MODEL')
+          throw mixError(`混合通道目录中没有模型 "${model}"（上游可能已移除/改名/禁用）——请在模型选择器重新选择`, 'MIX_NO_MODEL')
         }
       }
       if (target === null) {
         const enabled = [...ups.values()].filter((u) => u.enabled)
         if (enabled.length === 0) {
-          throw new LlmError('混合通道没有启用的上游（在 AgentOS 面板「上游」页导入/启用）', 'MIX_NO_UPSTREAM')
+          throw mixError('混合通道没有启用的上游（在 AgentOS 面板「上游」页导入/启用）', 'MIX_NO_UPSTREAM')
         }
         const enabledSet = new Set(enabled.map((u) => u.provider))
         const bound = deps.scheduler.resolveBinding(sessionId, enabledSet)
@@ -189,13 +208,13 @@ export function createMixAdapter(
           chosen = picked !== null ? enabled.find((x) => x.provider === picked) : undefined
         }
         if (chosen === undefined) {
-          throw new LlmError('混合通道选源失败（无可用上游）', 'MIX_NO_UPSTREAM')
+          throw mixError('混合通道选源失败（无可用上游）', 'MIX_NO_UPSTREAM')
         }
-        target = { provider: chosen.provider, model: autoModelOf(chosen, LlmError, deps.stderr) }
+        target = { provider: chosen.provider, model: autoModelOf(chosen, mixError, deps.stderr) }
       }
       if (target.provider === MIX_PROVIDER_ID) {
         // 自引用防护：混合上游目录永不收录 agentos-mix 自身（导入侧已滤）。
-        throw new LlmError('混合通道不能委托自身（自引用防护）', 'MIX_SELF_REFERENCE')
+        throw mixError('混合通道不能委托自身（自引用防护）', 'MIX_SELF_REFERENCE')
       }
 
       // ---- 名额 + 统计（isAborted 用函数读：绕开 TS 对同一引用的恒值窄化）----
@@ -208,7 +227,7 @@ export function createMixAdapter(
         // P3-16：等位 flush（dropProvider）拒绝此前用普通 Error——llm 归一化按
         // code 映射，普通 Error 落 UNKNOWN。此处翻成契约码 MIX_NO_UPSTREAM 上抛
         // （调度器保持 dsh-llm 零依赖，翻译在本层做）。
-        throw new LlmError((e as Error)?.message ?? '混合上游已移除，排队中的请求中止', 'MIX_NO_UPSTREAM')
+        throw mixError((e as Error)?.message ?? '混合上游已移除，排队中的请求中止', 'MIX_NO_UPSTREAM')
       }
       if (aborted()) {
         deps.scheduler.release(target.provider)

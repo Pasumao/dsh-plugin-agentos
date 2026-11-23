@@ -87,6 +87,18 @@ export interface WebRoute {
   kind: 'exact' | 'prefix'
   path: string
   handler: (req: IncomingMessage, res: ServerResponse) => void | Promise<void>
+  /**
+   * P2-1（dsh 0.2.2-rc.2 升级指南 connection-page-peer）：路由准入策略显式声明。
+   * 0.2.2 起 webServer.register 接受 `auth: 'anonymous' | 'required' | 'deny'`
+   * （或同步选择器），**缺省 required**——无 webserver/authorize 决策时 required
+   * 直接 503。本插件路由全部自鉴权（Bearer 恒时比对 / Origin 同源 / Host 回环
+   * 硬锚 / connection 裁决），不依赖宿主凭据墙 ⇒ 一律显式 'anonymous'（免宿主
+   * 凭据；活动 Connection 的来源策略仍适用——官方语义，防线叠加不冲突）。
+   * 0.2.1 系列无此字段：register 实现只读 kind/path/handler、路由对象原样入表
+   * （dsh-host-webserver 0.2.1 lib/index.js `table.set(route.path, route)` 实证，
+   * 无字段校验）——多出的 auth 键被忽略，现版本零行为变化。
+   */
+  auth?: 'anonymous' | 'required' | 'deny'
 }
 
 export interface WebServerService {
@@ -1501,6 +1513,9 @@ export function apply(ctx: HostContext, config: unknown): void {
     statusUnregister = ws.register({
     kind: 'exact',
     path: STATUS_PATH,
+    // P2-1：自鉴权路由（AG-4 三档闸在 handler 内）——显式匿名准入，不依赖宿主
+    // 凭据墙（0.2.2 缺省 required 无决策即 503；0.2.1 忽略本字段，见 WebRoute 注）。
+    auth: 'anonymous',
     handler: async (req, res) => {
       const writeJson = (status: number, body: unknown): void => {
         if (res.headersSent) { try { res.end() } catch { /* 忽略 */ } return }
