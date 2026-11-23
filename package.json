@@ -23,10 +23,10 @@
     "cordis.patch.yml",
     "README.md",
     "CHANGELOG.md",
+    "SECURITY.md",
     "agentos.config.json",
     "docs/banner.svg",
-    "docs/host-differences.md",
-    "docs/screenshots"
+    "docs/host-differences.md"
   ],
   "exports": {
     ".": "./dist/index.js",
@@ -44,7 +44,7 @@
   },
   "engines": {
     "node": ">=21",
-    "dsh": ">=0.2.1-rc.3 <0.3.0"
+    "dsh": ">=0.2.1-rc.3 <0.2.2-0"
   },
   "keywords": [
     "dsh",
@@ -65,18 +65,17 @@
     "type": "git",
     "url": "git+https://github.com/Pasumao/dsh-plugin-agentos.git"
   },
-  "homepage": "https://github.com/Pasumao/dsh-plugin-agentos",
+  "homepage": "https://github.com/Pasumao/dsh-plugin-agentos#readme",
   "bugs": {
     "url": "https://github.com/Pasumao/dsh-plugin-agentos/issues"
   },
   "license": "MIT",
-  "dependencies": {
-    "@deepseek-ai/dsh-llm": "0.2.1-rc.5"
-  },
   "peerDependencies": {
-    "@deepseek-ai/cordis": "^4.0.4"
+    "@deepseek-ai/cordis": "^4.0.4",
+    "@deepseek-ai/dsh-llm": ">=0.2.1-rc.3 <0.2.2-0"
   },
   "devDependencies": {
+    "@deepseek-ai/dsh-llm": "0.2.1-rc.5",
     "typescript": "^5.5.0",
     "@types/node": "^22.0.0"
   }
