@@ -522,9 +522,11 @@ export function apply(ctx: HostContext, config: unknown): void {
   // 壳层审计通道（AuditLog 同类复用）：落 MODULE_TOGGLE 等壳层事件行；独立文件
   // agentos-shell.ndjson 防与网关 scheduler.ndjson 双写交叉。logDir 未配置 →
   // 纯内存模式（recent/stats 仍计数，§13.2「无配置不报错」口径）。
-  const shellAudit = new AuditLog(cfg.logDir !== undefined ? join(cfg.logDir, 'agentos-shell.ndjson') : undefined,
+  const shellAudit = new AuditLog(cfg.logDir, {
+    fileName: 'agentos-shell.ndjson',
     // v0.20.1 DOC-2：壳层审计同源轮转上限（audit.maxFileBytes 配置面）
-    cfg.audit.maxFileBytes !== undefined ? { maxFileBytes: cfg.audit.maxFileBytes } : {})
+    ...(cfg.audit.maxFileBytes !== undefined ? { maxFileBytes: cfg.audit.maxFileBytes } : {}),
+  })
 
 
   // 红灯板（§29.4-18 判据在桥接处；板与 publisher 共享）

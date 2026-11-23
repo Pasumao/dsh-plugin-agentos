@@ -31,6 +31,13 @@ export interface AuditStats {
 }
 
 export interface AuditLogOptions {
+  /**
+   * 审计文件名（默认 'scheduler.ndjson'，网关调用点行为不变）：与 logDir join
+   * 成落盘路径。壳层审计传 'agentos-shell.ndjson' 落独立平铺文件（P2-3：此前
+   * 壳调用点把完整文件路径当 logDir 传入 ⇒ 实落 `<logDir>/agentos-shell.ndjson/
+   * scheduler.ndjson` 目录套文件）。
+   */
+  fileName?: string;
   /** 定时刷新间隔 ms（默认 0 = 仅 microtask 即时刷；>0 时启用 unref 定时器兜底）。 */
   flushEveryMs?: number;
   /** 缓冲上限行数（默认 256；超出丢最旧，dropped 计数）。 */
@@ -66,9 +73,9 @@ export class AuditLog {
   private dirEnsured = false;
   private timer: NodeJS.Timeout | undefined;
 
-  /** @param logDir 审计目录（undefined = 不落盘）；文件名固定 scheduler.ndjson。 */
+  /** @param logDir 审计目录（undefined = 不落盘）；文件名 opts.fileName（默认 scheduler.ndjson）。 */
   constructor(logDir: string | undefined, opts: AuditLogOptions = {}) {
-    this.file = logDir === undefined ? undefined : join(logDir, 'scheduler.ndjson');
+    this.file = logDir === undefined ? undefined : join(logDir, opts.fileName ?? 'scheduler.ndjson');
     this.maxBuffered = opts.maxBuffered ?? 256;
     this.recentMax = opts.recentMax ?? 100;
     this.maxFileBytes = opts.maxFileBytes === null ? null : opts.maxFileBytes ?? 16 * 1024 * 1024;

@@ -541,7 +541,7 @@ export declare class LlmScheduler {
 // ---------- stats（§11 / C9） ----------
 
 export declare class AuditLog {
-  constructor(logDir: string | undefined, opts?: { flushEveryMs?: number; maxBuffered?: number });
+  constructor(logDir: string | undefined, opts?: { fileName?: string; flushEveryMs?: number; maxBuffered?: number });
   write(entry: Record<string, unknown>): void;
   dispose(): Promise<void>;
 }
