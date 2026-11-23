@@ -29,11 +29,11 @@ npm run test:node                  # 全量单测（67 文件 / 790 用例）
 
 ## 安装与挂载（给 agent 的操作序列）
 
-宿主要求：支持区间 **0.2.1-rc.3 ≤ dsh < 0.2.2**（`engines.dsh` 兼容闸门；0.2.2 系列
-有已知破坏点尚未适配，闸门会拒装）。混合通道面依赖 `@deepseek-ai/dsh-llm`：
-peerDependencies 声明（区间与 engines 一致）+ devDependencies 钉 0.2.1-rc.5 供测试，
-运行时共享宿主实例。网关面在 0.2.0-rc.2 实测可用，但 0.2.0 安装会被兼容闸门拒，
-需 `allow-version` 显式豁免。
+宿主要求：支持区间 **0.2.1-rc.3 ≤ dsh < 0.2.3**（含 0.2.1/0.2.2 两条预发布线；
+`engines.dsh` 兼容闸门显式双分支声明，0.2.2-rc.5 桌面真机实证）。混合通道面依赖
+`@deepseek-ai/dsh-llm`：peerDependencies 声明（区间与 engines 一致）+ devDependencies
+钉 0.2.2-rc.5 供测试，运行时共享宿主实例。网关面在 0.2.0-rc.2 实测可用，但 0.2.0
+安装会被兼容闸门拒，需 `allow-version` 显式豁免。
 
 1. 确认 dsh 版本；不满足则如实说明能力差异，不要硬装。
 2. 把本仓库（或 npm 包）以 `link:`/`file:` 依赖写进 profile 的 `package.json`

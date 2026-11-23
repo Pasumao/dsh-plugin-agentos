@@ -26,12 +26,25 @@
   `LlmError.fromFailure` 在场（0.2.2+）走官方新契约、缺席走现构造器，两路径错误
   形状一致（ABORTED 恒构造器）；③ lib/client.js 双兼容重构：CSS/injectCss 提升入
   IIFE，注册附 meta.stylesheets（0.2.2-rc.2 新 loader renderer 装样式），injectCss
-  见 renderer 节点即让位、旧 loader 照旧自注入。新增测试 18 例。engines 保持
-  `<0.2.2-0`（无法真机验证 0.2.2，闸门续挡；fromFailure 实际签名与 renderer 装
-  样式时序待宿主升级后复核）。
+  见 renderer 节点即让位、旧 loader 照旧自注入。新增测试 18 例。
+- **0.2.2-rc.5 真机适配（同日晚些，发布前实证）**：本机桌面客户端实为
+  **dsh 0.2.2-rc.5**（app.asar 内核验：dsh/dsh-llm/desktop-host 均 0.2.2-rc.5、
+  schemastery 3.19.0、cordis 4.1.0；nightly 通道 2026-11-18 已更新，重启后才生效）
+  ——批G 的 `<0.2.2-0` 闸门把自家挂载静默跳过（不崩但功能全无）。修法：
+  ① engines.dsh / peer dsh-llm 改双分支显式预发布区间
+  `>=0.2.1-rc.3 <0.2.2-0 || >=0.2.2-rc.0 <0.2.3-0`（node-semver 预发布元组规则：
+  单支 `<0.3.0` 不含 0.2.2-rc.x，0.2.2 元组须有自己的带预发布比较器）；
+  ② peer schemastery `~3.18.5` → `^3.18.5`（宿主 3.19.0）；③ devDeps 对齐宿主
+  真版（dsh-llm 0.2.2-rc.5 / schemastery 3.19.0 / cordis 4.1.0 新钉）全量重验；
+  ④ mixError 回退支按 0.2.1 构造器签名局部定型（0.2.2 类型收窄后直传自定义码
+  编译不过；运行时该支只在 0.2.1 宿主走）。对照 dev-kb v0.2.2-alpha.2→rc.5 全部
+  升级指南逐条核对本插件暴露面（loader 条目校验/包出口清理/设置分区/系统章节/
+  客户端元数据/LlmError 内置码），无其余未适配破坏点。version-contract AG-33
+  同步锁双分支区间 + peer 一致性。
 - **回归**：build、selfcheck 15/15、shellcheck 21/21、mix-shell-check 25/25、
-  smoke 29/29、全量单测 **790/790（67 文件）**。DESIGN 附录 D 两条偏离记录更新为
-  已落地形态；README 中英/AGENTS 测试数刷新。
+  smoke 29/29、全量单测 **790/790（67 文件）**——全部在 devDeps 对齐宿主真版
+  （dsh-llm 0.2.2-rc.5 / schemastery 3.19.0 / cordis 4.1.0）下重验通过。DESIGN
+  附录 D 两条偏离记录更新为已落地形态；README 中英/AGENTS 测试数与兼容区间刷新。
 - **待真机目检（重启 desktop 后）**：设置页 AgentOS 表单投影、面板样式无重复节点、
   storage 缺席回退路径（desktop 现状）。
 

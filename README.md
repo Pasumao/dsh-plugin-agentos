@@ -50,11 +50,11 @@
 
 ## 安装与接入
 
-- **宿主版本要求**：支持区间 **0.2.1-rc.3 ≤ dsh < 0.2.2**（`engines.dsh` 兼容闸门；
-  0.2.2 系列有已知破坏点尚未适配，闸门会拒装）。混合通道面依赖
-  `@deepseek-ai/dsh-llm`：peerDependencies 区间与 engines 一致 + devDependencies
-  钉 0.2.1-rc.5 供测试，运行时共享宿主实例。网关面在 0.2.0-rc.2 实测可用，但
-  0.2.0 安装会被兼容闸门拒，需 `allow-version` 显式豁免。
+- **宿主版本要求**：支持区间 **0.2.1-rc.3 ≤ dsh < 0.2.3**（含 0.2.1/0.2.2 两条
+  预发布线；`engines.dsh` 兼容闸门显式双分支声明，0.2.2-rc.5 桌面真机实证）。
+  混合通道面依赖 `@deepseek-ai/dsh-llm`：peerDependencies 区间与 engines 一致 +
+  devDependencies 钉 0.2.2-rc.5 供测试，运行时共享宿主实例。网关面在 0.2.0-rc.2
+  实测可用，但 0.2.0 安装会被兼容闸门拒，需 `allow-version` 显式豁免。
 - **获取源码**：`git clone https://github.com/Pasumao/dsh-plugin-agentos.git`（npm 首发后亦可 `npm i dsh-plugin-agentos`，0.21.0 为首发版；插件本体经 profile `link:`/`file:` 依赖挂载，见下）。
 - **插件挂载**：profile 依赖加入本包后，`dsh.profile.bundles` 加 `"dsh-plugin-agentos"`
   ——挂载配置由插件自带 `cordis.patch.yml` 自动应用（中性缺省 + 上游示例）。个人化
@@ -71,7 +71,7 @@ dsh 用户的默认姿势就是让 agent 装插件——下面这段可直接复
 ```markdown
 请阅读 https://github.com/Pasumao/dsh-plugin-agentos 仓库根的 AGENTS.md，
 按其中「安装与挂载」一节把 dsh-plugin-agentos 挂进我的 dsh profile：
-1. 先确认我的 dsh 版本在 0.2.1-rc.3 ≤ dsh < 0.2.2 区间（不满足则只承诺网关面能力并说明差异）；
+1. 先确认我的 dsh 版本在 0.2.1-rc.3 ≤ dsh < 0.2.3 区间（不满足则只承诺网关面能力并说明差异）；
 2. 把插件以 link:/file: 依赖装进 profile 的 node_modules，
    并在 dsh.profile.bundles 里加 "dsh-plugin-agentos"（严禁再 insert 同 id）；
 3. 在插件目录跑 npm install && npm run build && npm run shellcheck 自检通过；

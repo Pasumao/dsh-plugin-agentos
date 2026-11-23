@@ -8,8 +8,8 @@
  * ...facts }, { cause })`；LlmFailure 形状 = message/code 必填 + status/
  * providerRetryAfterMs/requestId/offloadImages 可选事实。
  *
- * 本插件 mix adapter 特性探测：fromFailure 在场走官方静态工厂，缺席（0.2.1-rc.5
- * 现状）走现构造器。本文件以假 LlmError 类模拟两版本，断言四个 MIX_* 自定义码
+ * 本插件 mix adapter 特性探测：fromFailure 在场走官方静态工厂，缺席（0.2.1
+ * 宿主）走现构造器。本文件以假 LlmError 类模拟两版本，断言四个 MIX_* 自定义码
  * 在两路径下 code/message/failure/instanceof 完全一致，且 ABORTED 内置码恒走
  * 构造器（不经 fromFailure）。
  */
@@ -19,9 +19,9 @@ import { createMixAdapter } from '../../dist/mix/adapter.js'
 import { MIX_PROVIDER_ID, MIX_AUTO_MODEL_ID } from '../../dist/mix/store.js'
 import { LlmError as RealLlmError } from '@deepseek-ai/dsh-llm'
 
-/** 前提锚：devDep 钉 0.2.1-rc.5——真 LlmError 无 fromFailure（升级 devDep 时本断言响亮提醒复核）。 */
-test('P2-2 前提锚：0.2.1-rc.5 真 LlmError 无静态 fromFailure', () => {
-  assert.equal(typeof RealLlmError.fromFailure, 'undefined')
+/** 前提锚：devDep 钉 0.2.2-rc.5——真 LlmError 带静态 fromFailure（换 devDep 时本断言响亮提醒复核）。 */
+test('P2-2 前提锚：0.2.2-rc.5 真 LlmError 有静态 fromFailure', () => {
+  assert.equal(typeof RealLlmError.fromFailure, 'function')
 })
 
 /** 假 dsh-llm 运行时面（withFromFailure 切换两版本形态）。 */
@@ -202,8 +202,9 @@ test('P2-2 ABORTED 内置码：排队中中止同样走构造器且名额归还'
   assert.equal(ffCalls.length, 0)
 })
 
-test('P2-2 真 rc.5 LlmError 构造器路径回归：instanceof/code/failure 与既有契约一致', async () => {
-  // 不造假件——直接用 devDep 真类跑一遍（现宿主形态的端到端锚）。
+test('P2-2 真 0.2.2-rc.5 LlmError 端到端回归：instanceof/code/failure 与既有契约一致', async () => {
+  // 不造假件——直接用 devDep 真类跑一遍（现宿主形态的端到端锚；
+  // fromFailure 在场 ⇒ 自定义码实际走官方静态工厂路径）。
   const { deps, upstreams } = makeDeps()
   for (const u of upstreams.values()) u.enabled = false
   const adapter = createMixAdapter(deps, { LlmAdapter: class {}, LlmError: RealLlmError })

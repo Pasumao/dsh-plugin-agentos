@@ -60,13 +60,14 @@ per-version history [`CHANGELOG.md`](CHANGELOG.md).
 
 ## Install
 
-- **Host requirement**: supported range **0.2.1-rc.3 ≤ dsh < 0.2.2** (the
-  `engines.dsh` compatibility gate; the 0.2.2 series has known breaking changes not
-  yet adapted, so the gate rejects installation). The hybrid channel face depends
-  on `@deepseek-ai/dsh-llm` via peerDependencies (range aligned with engines) +
-  devDependencies (pinned 0.2.1-rc.5 for tests), sharing the host instance at
-  runtime. The gateway face is verified on 0.2.0-rc.2, but installing on 0.2.0 is
-  rejected by the compatibility gate and needs an explicit `allow-version` exemption.
+- **Host requirement**: supported range **0.2.1-rc.3 ≤ dsh < 0.2.3** (covering both
+  the 0.2.1 and 0.2.2 prerelease lines; the `engines.dsh` compatibility gate declares
+  this as two explicit branches, verified on a real 0.2.2-rc.5 desktop). The hybrid
+  channel face depends on `@deepseek-ai/dsh-llm` via peerDependencies (range aligned
+  with engines) + devDependencies (pinned 0.2.2-rc.5 for tests), sharing the host
+  instance at runtime. The gateway face is verified on 0.2.0-rc.2, but installing on
+  0.2.0 is rejected by the compatibility gate and needs an explicit `allow-version`
+  exemption.
 - **Get the source**: `git clone https://github.com/Pasumao/dsh-plugin-agentos.git` (after the npm first release, `npm i dsh-plugin-agentos` works too — 0.21.0 is the first published version; mount the plugin via a profile `link:`/`file:` dependency, see below).
 - **Plugin mount**: add the package to your profile dependencies, then add
   `"dsh-plugin-agentos"` to `dsh.profile.bundles` — the bundled `cordis.patch.yml`
@@ -86,7 +87,7 @@ coding agent:
 ```markdown
 Read AGENTS.md at https://github.com/Pasumao/dsh-plugin-agentos and follow its
 「安装与挂载」section to mount dsh-plugin-agentos into my dsh profile:
-1. Check my dsh version is within 0.2.1-rc.3 ≤ dsh < 0.2.2 (if not, promise gateway-face-only and explain);
+1. Check my dsh version is within 0.2.1-rc.3 ≤ dsh < 0.2.3 (if not, promise gateway-face-only and explain);
 2. Install the plugin as a link:/file: dependency into the profile node_modules,
    add "dsh-plugin-agentos" to dsh.profile.bundles (never insert the same id twice);
 3. In the plugin dir run npm install && npm run build && npm run shellcheck until green;

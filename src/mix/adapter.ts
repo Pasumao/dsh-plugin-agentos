@@ -98,17 +98,21 @@ export function createMixAdapter(
   // （failure 形状 = LlmFailure：message/code 必填 + status/providerRetryAfterMs/
   // requestId/offloadImages 可选事实；本层四码均无附加事实）。特性探测双路径：
   //   - fromFailure 在场（0.2.2+）→ 官方静态工厂构造；
-  //   - 缺席（0.2.1-rc.5 现状，devDep 钉 rc.5 无此类型）→ 现构造器。
+  //   - 缺席（0.2.1 宿主）→ 现构造器。
   // 两路径产物的 code/message/failure/instanceof 完全一致（fromFailure 语义 =
   // 以同一 LlmFailure 事实构造同一 LlmError 类）。ABORTED 等内置码两版本都收，
   // 继续走构造器不经本工厂。最小局部类型断言读取静态面，不引 any。
+  // 回退支按 0.2.1 构造器签名（code: string）局部定型——devDep 钉 0.2.2-rc.5
+  // 后官方类型已收窄为 BuiltinLlmFailureCode，直传自定义码编译不过；运行时该支
+  // 只在 fromFailure 缺席的 0.2.1 宿主上走，彼处构造器本就收 string。
   const llmErrorStatic = LlmError as unknown as {
     fromFailure?: (failure: { readonly message: string; readonly code: string }, options?: { cause?: unknown }) => LlmErrorShape;
   };
+  const LegacyLlmError = LlmError as unknown as new (message: string, code: string) => LlmErrorShape;
   const mixError = (message: string, code: string): LlmErrorShape =>
     typeof llmErrorStatic.fromFailure === 'function'
       ? llmErrorStatic.fromFailure({ message, code })
-      : new LlmError(message, code);
+      : new LegacyLlmError(message, code);
   class MixAdapter extends LlmAdapter {
     /** 选择器分组显示名（providerInfo 是 llm 注册表取名的唯一口）。 */
     override providerInfo(_provider: string): LlmProviderInfo {
