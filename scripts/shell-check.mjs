@@ -104,7 +104,7 @@ console.log('shell-check（插件壳宿主接入）')
   mod.apply(host.ctx, { port, upstreams: { t: { baseUrl: 'http://127.0.0.1:1', apiKeyEnv: 'NOPE' } } })
   check('S1a /agentos/status 已注册', host.routes.has('/agentos/status'))
   check('S1b 路由 kind=exact', host.routes.get('/agentos/status')?.kind === 'exact')
-  check('S1c effect 清理已收集', host.cleanups.length === 1)
+  check('S1c effect 清理已收集（P2-4 起两件：设置接线 + 网关生命周期）', host.cleanups.length === 2)
 
   const st = await new Promise((resolve) => {
     const res = { headersSent: false, writeHead(s, h) { this.s = s; this.h = h }, end(b) { resolve({ status: this.s, body: b }) } }
@@ -115,7 +115,7 @@ console.log('shell-check（插件壳宿主接入）')
   check('S2b status 透传网关 health', body.gateway?.plugin === 'dsh-plugin-agentos')
   check('S2c 健康端点直接可达', (await httpGet(port, '/__agentos/health')).status === 200)
 
-  await host.cleanups[0]()
+  for (const c of host.cleanups) await c() // P2-4：设置接线 effect 先注册，网关 drain 在后——全量执行
   await new Promise((r) => setTimeout(r, 80))
   check('S3 effect 停机后端口释放', !(await portOpen(port)))
 }
@@ -138,7 +138,7 @@ console.log('shell-check（插件壳宿主接入）')
   await new Promise((r) => setTimeout(r, 120))
   check('S4b 网关仍起监听', await portOpen(port))
   check('S4c 路由未注册（无服务则跳过）', !host.routes.has('/agentos/status'))
-  await host.cleanups[0]()
+  for (const c of host.cleanups) await c()
   await new Promise((r) => setTimeout(r, 80))
   check('S4d effect 停机', !(await portOpen(port)))
 }
@@ -153,7 +153,7 @@ console.log('shell-check（插件壳宿主接入）')
   host.provide('webServer', { register(route) { host.routes.set(route.path, route); return () => host.routes.delete(route.path) } })
   check('S6b 服务到场 → /agentos/status 补挂', host.routes.has('/agentos/status'))
   check('S6c 服务到场 → /agentos/tasks 三路由补挂', host.routes.has('/agentos/tasks'))
-  await host.cleanups[0]()
+  for (const c of host.cleanups) await c()
   await new Promise((r) => setTimeout(r, 80))
   check('S6d effect 停机', !(await portOpen(port)))
 }
@@ -174,7 +174,7 @@ console.log('shell-check（插件壳宿主接入）')
   })
   const body = JSON.parse(st.body)
   check('S5b status 报 degraded 503', st.status === 503 && body.degraded === true)
-  await host.cleanups[0]()
+  for (const c of host.cleanups) await c()
   await new Promise((r) => srv.close(r))
 }
 

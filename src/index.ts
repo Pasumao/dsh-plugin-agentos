@@ -32,6 +32,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { defaultConfig, HEALTH_PATH, normalizeConfig, PLUGIN_ID, startGateway, VERSION } from './gateway/core.js'
+import { unwrapVolatileConfig } from './gateway/schema.js'
 import type { GatewayConfig, StartedGateway } from './types.js'
 import { AgentosBus } from './governance/events.js'
 import { DeliveryLedger } from './governance/reconcile.js'
@@ -65,6 +66,10 @@ import { errText } from './util/err.js'
 import { createTaskActions } from './shell/task-actions.js'
 
 export { defaultConfig, HEALTH_PATH, normalizeConfig, PLUGIN_ID, startGateway, VERSION } from './gateway/core.js'
+// P2-4 配置体系官方化：Config = schemastery Standard Schema（加载期形状校验 +
+// 设置页 volatile 投影；归一/防御/拒启机检仍单源 normalizeConfig，双层不冲突）。
+// Config 的值/类型两义随本再导出同时出门（schema.ts 同名 const + type）。
+export { Config, unwrapVolatileConfig } from './gateway/schema.js'
 export type { GatewayConfig, StartedGateway } from './types.js'
 
 export const name = PLUGIN_ID
@@ -172,7 +177,10 @@ export function apply(ctx: HostContext, config: unknown): void {
   // 给 gw 赋值的第一个 then 不短路——dispose 体要 await started 拿到网关引用
   // 才能关闭它。
   let disposed = false
-  const cfg: GatewayConfig = normalizeConfig(config)
+  // P2-4：经 cordis 加载链进场时 config 是 Config schema 输出（volatile 键为稳定
+  // 引用）——先解包成普通快照再喂 normalizeConfig（§14.3 快照消费，不做白名单外
+  // 热切）。直接调 apply 的裸 config（测试/假宿主）原样通过，行为逐字不变。
+  const cfg: GatewayConfig = normalizeConfig(unwrapVolatileConfig(config))
 
   // ============ 0-) 上游覆盖合并（v0.19.0：面板「上游」页栏的持久化） ============
   // <logDir>/agentos-upstreams.json（与 agentos-modules.json 同款运行目录状态文件
@@ -573,6 +581,46 @@ export function apply(ctx: HostContext, config: unknown): void {
       stderr(`no ${svcName} service — ${label} not mounted (host?)`)
     }
   }
+
+  // ============ 3b) 设置表单接入（P2-4 配置体系官方化；可选依赖 fail-open） ============
+  // 官方形态（KB reference/subsystems/settings.md + cookbook/adding-a-settings-card.md）：
+  // SettingsForms 从本插件导出的 Config schema **自动投影 .volatile() 字段**成设置页
+  // 表单（按 profile 条目 id 命名空间；role('secret') 脱敏；写入经全量 Config 校验 +
+  // 修订号冲突检测后由 ConfigEditor 持久化进 profile patch）——表单本身无需插件注册，
+  // 声明 volatile 字段即接入（schema.ts）。此处只做三件可选接线，缺席一切照旧：
+  //  1. ctx.get('settings') 探测（mountOnService：在场即挂、晚到急挂、真缺席跳过）；
+  //  2. configure({auto:true}) 显式认领自动页策略（官方缺省即 true；显式注册换取
+  //     disposer 卫生——卸载即撤策略，防 presentations 表跨重载残留）；
+  //  3. 'loader/volatile-update' 监听：表单改动提交进运行引用后如实披露——本网关
+  //     按 §14.3 收窄定版不做白名单外热切，运行值保持到重启/重载（快照消费）。
+  // 清理走独立 ctx.effect（不触碰 §12 既有清理序）。
+  let settingsOff: (() => void) | null = null
+  mountOnService('settings', 'settings forms', (svcInstance) => {
+    const svc = svcInstance as { configure?: (presentation: { auto?: boolean }) => unknown }
+    if (typeof svc.configure !== 'function') {
+      stderr('settings service has no configure — forms rely on schema projection only (fail-open)')
+      return
+    }
+    const off = svc.configure({ auto: true })
+    if (typeof off === 'function') settingsOff = off as () => void
+    stderr('settings forms wired (volatile Config fields projected; secret fields redacted)')
+  })
+  let offVolatileUpdate: (() => void) | null = null
+  try {
+    const off = ctx.on('loader/volatile-update', (paths: unknown) => {
+      const keys = Array.isArray(paths) ? paths.map((p) => Array.isArray(p) ? p.join('.') : String(p)).join(', ') : ''
+      stderr(`config form updated${keys !== '' ? ` (${keys})` : ''} — running gateway keeps current values until restart/reload (§14.3 hot-update whitelist unchanged)`)
+    })
+    offVolatileUpdate = typeof off === 'function' ? off as () => void : null
+  } catch (e: unknown) {
+    stderr(`volatile-update wiring failed: ${errText(e)} (§12.4 fail-open)`)
+  }
+  // async 形态：既有假宿主清理链按 `off().catch(…)` 消费（alias-guard/dispose 等），
+  // 同步返回 undefined 会炸链且漏掉后续网关 drain（悬空监听）。
+  ctx.effect(() => async () => {
+    if (settingsOff !== null) { try { settingsOff() } catch { /* 已被宿主先行卸载 */ } settingsOff = null }
+    if (offVolatileUpdate !== null) { try { offVolatileUpdate() } catch { /* 忽略 */ } offVolatileUpdate = null }
+  })
 
   // ============ 4) steer 回投（§8.3；console 完成回调的出口） ============
   const agentsFace = {
