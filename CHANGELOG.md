@@ -1,5 +1,52 @@
 # Changelog
 
+## 0.21.2（审计对齐批 2026-11-23：dev-kb 知识库全方位校对后的修复批，npm 待发）
+
+> 依据：`WORKSPACE\docs\agentos全方位校对报告-2026-11-23.md`（基准 = dev-kb 同步至
+> 官方上游 master 4b399c3 的规范面）。git worktree 三批并行修复 + 主代理合并验证。
+> 0.2.2 适配（路由 auth 显式声明 / LlmError.fromFailure / 客户端 bundle 元数据）
+> 不在本批——engines 上界收紧后由兼容闸门挡住，适配批另行排期。
+
+- **P2-3 壳审计落盘路径缺陷（实证修复）**：壳调用点把完整文件路径当 logDir 传给
+  AuditLog（构造器视首参为目录再拼 scheduler.ndjson）⇒ 实落
+  `<logDir>/agentos-shell.ndjson/scheduler.ndjson` 目录套文件。修法：AuditLogOptions
+  新增可选 `fileName`（缺省 'scheduler.ndjson'，网关调用点行为不变），壳层传
+  `fileName: 'agentos-shell.ndjson'` 落平铺独立文件，与随包 cordis.patch.yml 产物
+  清单一致。新增回归 5 用例（平铺非嵌套 / 缺省不变 / 双通道不交叉 / 纯内存口径 /
+  fileName 通道轮转）。旧嵌套目录里的历史数据未动，待宿主重启后自行迁移。
+- **P1-4 兼容区间收紧 + 依赖声明归位**：`engines.dsh` 上界 `<0.3.0` → `<0.2.2-0`
+  （0.2.2 已知破坏点未适配，诚实声明已验证范围）；`@deepseek-ai/dsh-llm` 从
+  dependencies 精确钉迁 **peerDependencies（区间与 engines 一致）+ devDependencies
+  （钉 0.2.1-rc.5 供测试）**——官方 publish.md L108 共享实例口径，消除双实例
+  instanceof 静默失效隐患（src 仅动态 fail-open import + 编译期类型引用，迁移安全）。
+  version-contract 测试同步锁新区间。
+- **P3-6 随包面修正**：files 补 `SECURITY.md`（README 链接不再包内死链）、删幻影
+  `docs/screenshots`（目录不存在）；homepage 补 `#readme` 后缀。
+- **P1-2 密钥口径统一（文档）**：README 中英 + AGENTS.md 第 6 步「credentials ref
+  或环境变量名」统一为**仅环境变量名**（启动期一次性 process.env 解析，凭据库 ref
+  解析不到，轮换须重启）——与实现和 cordis.patch.yml AG-14 注释一致。
+- **P1-3 / P2-6 数字口径统一（文档）**：测试数 README 中英 + 徽章 741 → **736**
+  （61 文件，本批新增 5 用例后实测）；AGENTS.md 67/916 旧数 → 61/736；Node 徽章
+  与 DESIGN 环境行 ≥18 → ≥21（与 engines.node 一致）。
+- **P3-1~5 / P3-7 文档残留清理**：AGENTS 简介去已删「预算」；设计说明批次映射补
+  v0.20.3~v0.21.0、tsc 产物口径改 dist/、删 mem-tools.ts 死映射；DESIGN §27 E12/E15
+  就地标注作废、「675 测试」注历史数；docs/host-differences bigmodel.cn 行改中性化
+  口径；README/AGENTS 宿主要求写明 0.2.1-rc.3 ≤ dsh < 0.2.2 + 0.2.0 需 allow-version
+  豁免。（本地件 docs/INTEGRATION.md shadow 契约行同步标注作废，不入库。）
+- **设计偏离记录（P2-4/P2-5）**：DESIGN.md 新增附录 D——手写 normalizeConfig 而非
+  Standard Schema Config/SettingsForms、结构化状态自写 JSON/ndjson 而非 storageDomain，
+  记为有意偏离及理由，迁移待评估。未动冻结语义条款。
+- **回归**：build、selfcheck 15/15、shellcheck 21/21、mix-shell-check 25/25、
+  smoke 29/29、全量单测 **736/736（61 文件）**。
+- **生态互引同步（工作区侧，随本批）**：release-audit PUBLISHED_PLUGINS 补登
+  agentos；7 家已发布插件 README 中英互引段补 agentos、choice-refresh 按规范统一
+  移除；工作区手册过时条目更新；desktop profile 删废键 gateway.mode。
+
+## 0.21.1（npm republish 2026-11-11，补记于 2026-11-23 审计批）
+
+> 与 0.21.0 同 gitHead（9d37dd9）的版本号字符串级 republish（包差 393 字节，
+> 无代码变更）。当时仓库未回写版本记录与 tag，本批补齐：tag v0.21.1 打在 9d37dd9。
+
 ## 0.21.0（精简批 2026-11-08 + 审查修复批 2026-11-09：移除 mem 内存池 / shadow 工具链 / capacity-probe / sentinel / budget 五个外围子系统）
 
 > npm 首发：2026-11-11（首发过程遭遇 bypass-token 暂存占位波折，见仓库 docs 发布记录）。

@@ -6,8 +6,9 @@
  * ——scripts/gen-version.mjs 在 build 前生成 src/version.gen.ts（gitignore），
  * gateway.ts 转发导出。本测试锁「dist 常量 === package.json」。
  * AG-33：未声明任何 dsh 版本契约 → 0.2.0 兼容闸门无从校验（KB publish.md：
- * engines.dsh → peer 回退链两环皆空）。修复：engines.dsh = ">=0.2.1-rc.3 <0.3.0"
+ * engines.dsh → peer 回退链两环皆空）。修复：engines.dsh 显式区间
  * （必须覆盖当前桌面挂载环境 0.2.1-rc.3，别把自家挂载弄失效）。
+ * 2026-11-23 审计批 P1-4：上界收紧 <0.2.2-0（0.2.2 已知破坏点未适配，诚实声明）。
  *
  * 运行：`node --test tests/engineering/version-contract.test.mjs`（不依赖 dist 重建
  * ——VERSION 断言读 dist 产物，需先 npm run build）。
@@ -35,8 +36,8 @@ test('AG-32: 仓库根 VERSION 文件与 package.json 同步（仓库面顺手�
 test('AG-33: engines.dsh 契约在场且覆盖当前桌面挂载环境 0.2.1-rc.3', () => {
   const range = pkg.engines?.dsh
   assert.equal(typeof range, 'string', 'engines.dsh 必须声明（KB publish.md 兼容闸门主环）')
-  assert.equal(range, '>=0.2.1-rc.3 <0.3.0', '范围锁定：下界 = 当前桌面环境 0.2.1-rc.3（覆盖，勿失效自家挂载），上界 <0.3.0')
+  assert.equal(range, '>=0.2.1-rc.3 <0.2.2-0', '范围锁定：下界 = 当前桌面环境 0.2.1-rc.3（覆盖，勿失效自家挂载），上界 <0.2.2-0（0.2.2 破坏点未适配，P1-4）')
   // 形状自检：范围含显式下界与上界（防手滑删半边）。
   assert.ok(range.startsWith('>='), '下界必须显式（>=0.2.1-rc.3）')
-  assert.ok(range.includes('<0.3.0'), '上界必须显式（<0.3.0）')
+  assert.ok(range.includes('<0.2.2-0'), '上界必须显式（<0.2.2-0）')
 })
