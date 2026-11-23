@@ -8,8 +8,8 @@
 ![Stars](https://img.shields.io/github/stars/Pasumao/dsh-plugin-agentos?style=social)
 ![AI Assisted](https://img.shields.io/badge/AI-Assisted-8A2BE2)
 ![dsh](https://img.shields.io/badge/dsh-0.2.1--rc.x-0969da?labelColor=161b22)
-![tests](https://img.shields.io/badge/tests-741%20passing-2f6f4f?labelColor=161b22)
-![Node](https://img.shields.io/badge/node-%E2%89%A518-0969da?labelColor=161b22)
+![tests](https://img.shields.io/badge/tests-736%20passing-2f6f4f?labelColor=161b22)
+![Node](https://img.shields.io/badge/node-%E2%89%A521-0969da?labelColor=161b22)
 
 [中文](./README.md) | [**English**](./README.en.md)
 
@@ -20,8 +20,10 @@
 > your configured dsh providers into schedulable upstreams.
 
 Pure TypeScript: the gateway face has zero npm runtime dependencies (Node built-ins
-only); the hybrid channel face depends solely on `@deepseek-ai/dsh-llm` (exact lock
-with the host, fail-open when absent). Design doc [`DESIGN.md`](DESIGN.md) (v2.4,
+only); the hybrid channel face depends solely on `@deepseek-ai/dsh-llm` (declared in
+peerDependencies with the same range as engines.dsh, sharing the host instance at
+runtime, fail-open when absent; devDependencies pin 0.2.1-rc.5 for build and tests).
+Design doc [`DESIGN.md`](DESIGN.md) (v2.4,
 the single source of semantic truth) · code map [`设计说明.md`](设计说明.md) ·
 per-version history [`CHANGELOG.md`](CHANGELOG.md).
 
@@ -58,8 +60,13 @@ per-version history [`CHANGELOG.md`](CHANGELOG.md).
 
 ## Install
 
-- **Host requirement**: dsh **0.2.1-rc.x** (hybrid channel locks
-  `@deepseek-ai/dsh-llm 0.2.1-rc.5`; the gateway face is verified on 0.2.0-rc.2).
+- **Host requirement**: supported range **0.2.1-rc.3 ≤ dsh < 0.2.2** (the
+  `engines.dsh` compatibility gate; the 0.2.2 series has known breaking changes not
+  yet adapted, so the gate rejects installation). The hybrid channel face depends
+  on `@deepseek-ai/dsh-llm` via peerDependencies (range aligned with engines) +
+  devDependencies (pinned 0.2.1-rc.5 for tests), sharing the host instance at
+  runtime. The gateway face is verified on 0.2.0-rc.2, but installing on 0.2.0 is
+  rejected by the compatibility gate and needs an explicit `allow-version` exemption.
 - **Get the source**: `git clone https://github.com/Pasumao/dsh-plugin-agentos.git` (after the npm first release, `npm i dsh-plugin-agentos` works too — 0.21.0 is the first published version; mount the plugin via a profile `link:`/`file:` dependency, see below).
 - **Plugin mount**: add the package to your profile dependencies, then add
   `"dsh-plugin-agentos"` to `dsh.profile.bundles` — the bundled `cordis.patch.yml`
@@ -79,14 +86,16 @@ coding agent:
 ```markdown
 Read AGENTS.md at https://github.com/Pasumao/dsh-plugin-agentos and follow its
 「安装与挂载」section to mount dsh-plugin-agentos into my dsh profile:
-1. Check my dsh version ≥ 0.2.1-rc.x (if lower, promise gateway-face-only and explain);
+1. Check my dsh version is within 0.2.1-rc.3 ≤ dsh < 0.2.2 (if not, promise gateway-face-only and explain);
 2. Install the plugin as a link:/file: dependency into the profile node_modules,
    add "dsh-plugin-agentos" to dsh.profile.bundles (never insert the same id twice);
 3. In the plugin dir run npm install && npm run build && npm run shellcheck until green;
 4. After restarting dsh verify the「AgentOS」chip next to the chat input and the
    three-panel tabs;
-5. Configure my model providers as schedulable upstreams (credentials via
-   credential refs, never plaintext).
+5. Configure my model providers as schedulable upstreams (credentials via apiKeyEnv
+   environment variable names, never plaintext; note it is resolved once from
+   process.env at startup — dsh credential-store refs never resolve, and rotating
+   a key requires a restart).
 ```
 
 ## Quick start (development)
@@ -98,7 +107,7 @@ npm run selfcheck  # 15 offline contract assertions
 npm run smoke      # 29 gateway integration assertions (embedded mock upstream)
 npm run shellcheck # 21 plugin-shell host-integration assertions
 node scripts/mix-shell-check.mjs  # 25 hybrid channel end-to-end assertions
-npm run test:node  # full unit suite (60 files / 741 tests; tests/mix/ = 25)
+npm run test:node  # full unit suite (61 files / 736 tests; tests/mix/ = 25)
 
 # standalone gateway
 DS_KEY=x node dist/gateway/index.js --config agentos.config.json
@@ -108,7 +117,7 @@ DS_KEY=x node dist/gateway/index.js --config agentos.config.json
 
 | Key | Default | Notes |
 |---|---|---|
-| `upstreams.<alias>.apiKeyEnv` | — | Credential ref name (credentials ref / env var), **recommended**; inline `apiKey` is for local testing only (⚠️ persisted) |
+| `upstreams.<alias>.apiKeyEnv` | — | **Environment variable name** (resolved once from `process.env` at startup, not via the dsh credential store — a credentials ref stored there never resolves; rotating a key requires a restart), **recommended**; inline `apiKey` is for local testing only (⚠️ persisted) |
 | `gateway.concurrency` | 4 | Concurrency slots; **the critical resource = your upstream account's real concurrency cap** (hot-tunable via admin key) |
 | `logDir` | unset = in-memory | Root dir for audit / ledger / override files |
 
@@ -127,7 +136,7 @@ up); high/normal/batch sub-queues live inside one alias, no second alias needed.
 
 ## Verified
 
-- **741 tests / 60 files** green, plus four assertion suites: selfcheck 15 +
+- **736 tests / 61 files** green, plus four assertion suites: selfcheck 15 +
   smoke 29 + shellcheck 21 + mix-shell-check 25;
 - Real-machine GLM (low-concurrency account) at 10-way concurrency exercised the full
   scheduling semantics: queuing / 429 absorption / AIMD shrink / pool migration /
@@ -138,7 +147,8 @@ up); high/normal/batch sub-queues live inside one alias, no second alias needed.
 ## Known limits (honesty clauses)
 
 - The hybrid channel face is verified on dsh 0.2.1-rc.x only (gateway face verified
-  on 0.2.0-rc.2).
+  on 0.2.0-rc.2 — but installing on 0.2.0 is rejected by the engines compatibility
+  gate and needs an explicit `allow-version` exemption).
 - pi-ai direct providers don't send `x-agentos-session` yet ⇒ session-domain fairness
   degrades to identity-key granularity there (account-domain fairness unaffected).
 - Two AgentOS instances on one profile share port 8391 and recognize each other as

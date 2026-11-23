@@ -25,7 +25,9 @@ dsh-plugin-agentos 激活成功、未进 waiting 列表；知识库 web-server.m
 
 ## 上游端点示例（0.4.1 起）
 
-- cordis.patch.yml 指向 `open.bigmodel.cn`，`upstreams[].rewrite` 把客户端的 `/v1/...`
+- 真机测试配置指向 `open.bigmodel.cn`（本地配置；v0.20.2 起随包 cordis.patch.yml
+  缺省已中性化为 `example.invalid` 占位，真实端点迁 profile 层覆盖），
+  `upstreams[].rewrite` 把客户端的 `/v1/...`
   改写为 GLM 版本路径（默认 `/api/coding/paas/v4` = 编码计划端点；普通 API key 把 `to`
   改成 `/api/paas/v4`，装反会 401/403），模型实测可用 `glm-5.3-flash`。
 - key 两种给法（0.4.2 起）：`apiKeyEnv: GLM_API_KEY`（密文纪律首选）或 `apiKey` 内联

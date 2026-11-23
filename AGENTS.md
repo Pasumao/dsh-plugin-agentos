@@ -1,7 +1,7 @@
 # AGENTS.md — dsh-plugin-agentos 仓库说明书（写给 coding agent）
 
 > 你（coding agent）在读一个 DeepSeek Harness (dsh) 插件仓库：**dsh-plugin-agentos**，
-> host 侧 LLM 调度网关（并发/队列/重试/预算/面板 + 混合通道）。本文件告诉你怎么构建、
+> host 侧 LLM 调度网关（并发/队列/重试/面板 + 混合通道）。本文件告诉你怎么构建、
 > 怎么验证、怎么挂载、哪些红线不能碰。用户向说明在 [`README.md`](README.md)
 > （English: [`README.en.md`](README.en.md)）。
 
@@ -21,7 +21,7 @@ npm run selfcheck                  # 15 项断言（含 lib 零 @deepseek-ai/* i
 npm run smoke                      # 29 项网关断言
 npm run shellcheck                 # 21 项插件壳断言（cordis 代理假宿主/路由/降级/配置机检）
 node scripts/mix-shell-check.mjs   # 25 项混合通道断言（含 AG-4 三档闸锁面）
-npm run test:node                  # 全量单测（67 文件 / 916 用例）
+npm run test:node                  # 全量单测（61 文件 / 736 用例）
 ```
 
 **完成的定义 = 五段断言面 + 全量单测全绿。** 改了 `src/` 必须先 `npm run build`；
@@ -29,8 +29,11 @@ npm run test:node                  # 全量单测（67 文件 / 916 用例）
 
 ## 安装与挂载（给 agent 的操作序列）
 
-宿主要求：dsh **0.2.1-rc.x**（混合通道面依赖 `@deepseek-ai/dsh-llm 0.2.1-rc.5` 精确锁；
-网关面在 0.2.0-rc.2 实测可用）。
+宿主要求：支持区间 **0.2.1-rc.3 ≤ dsh < 0.2.2**（`engines.dsh` 兼容闸门；0.2.2 系列
+有已知破坏点尚未适配，闸门会拒装）。混合通道面依赖 `@deepseek-ai/dsh-llm`：
+peerDependencies 声明（区间与 engines 一致）+ devDependencies 钉 0.2.1-rc.5 供测试，
+运行时共享宿主实例。网关面在 0.2.0-rc.2 实测可用，但 0.2.0 安装会被兼容闸门拒，
+需 `allow-version` 显式豁免。
 
 1. 确认 dsh 版本；不满足则如实说明能力差异，不要硬装。
 2. 把本仓库（或 npm 包）以 `link:`/`file:` 依赖写进 profile 的 `package.json`
@@ -42,8 +45,9 @@ npm run test:node                  # 全量单测（67 文件 / 916 用例）
    cordis.patch.yml 抄底再改）。
 5. 自检通过后重启 dsh（desktop 端），验证：会话输入区左侧出现「AgentOS」chip → 点开
    面板三 tab 可见；`/agentos/status` 诊断路由有响应。
-6. 帮用户配置 upstream 时**凭据一律走 `apiKeyEnv`（credentials ref 或环境变量名）**，
-   不要把明文写进任何会落盘的配置。
+6. 帮用户配置 upstream 时**凭据一律走 `apiKeyEnv`（仅环境变量名）**——启动期一次性
+   `process.env` 解析，不走 ctx.credentials：把 credentials ref 存进 dsh 凭据库永远
+   解析不到，轮换密钥须重启。不要把明文写进任何会落盘的配置。
 
 ## 红线（违反 = 启动事故或凭据泄露）
 

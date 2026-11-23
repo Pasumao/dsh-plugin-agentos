@@ -8,8 +8,8 @@
 ![Stars](https://img.shields.io/github/stars/Pasumao/dsh-plugin-agentos?style=social)
 ![AI Assisted](https://img.shields.io/badge/AI-Assisted-8A2BE2)
 ![dsh](https://img.shields.io/badge/dsh-0.2.1--rc.x-0969da?labelColor=161b22)
-![tests](https://img.shields.io/badge/tests-741%20passing-2f6f4f?labelColor=161b22)
-![Node](https://img.shields.io/badge/node-%E2%89%A518-0969da?labelColor=161b22)
+![tests](https://img.shields.io/badge/tests-736%20passing-2f6f4f?labelColor=161b22)
+![Node](https://img.shields.io/badge/node-%E2%89%A521-0969da?labelColor=161b22)
 
 [**中文**](./README.md) | [English](./README.en.md)
 
@@ -19,7 +19,8 @@
 > 可调度上游的**混合通道**。
 
 纯 TypeScript：网关面零 npm 运行时依赖（仅 `node:` 内置模块）；混合通道面唯一依赖
-`@deepseek-ai/dsh-llm`（与宿主精确锁，缺席 fail-open）。设计文档
+`@deepseek-ai/dsh-llm`（peerDependencies 声明、区间与 engines.dsh 一致，运行时共享
+宿主实例，缺席 fail-open；devDependencies 钉 0.2.1-rc.5 供编译与测试）。设计文档
 [`DESIGN.md`](DESIGN.md)（v2.4，唯一语义事实来源）· 代码对照
 [`设计说明.md`](设计说明.md) · 逐版发行史 [`CHANGELOG.md`](CHANGELOG.md)。
 
@@ -49,8 +50,11 @@
 
 ## 安装与接入
 
-- **宿主版本要求**：dsh **0.2.1-rc.x**（混合通道面依赖 `@deepseek-ai/dsh-llm 0.2.1-rc.5`
-  精确锁；网关面在 0.2.0-rc.2 实测可用）。
+- **宿主版本要求**：支持区间 **0.2.1-rc.3 ≤ dsh < 0.2.2**（`engines.dsh` 兼容闸门；
+  0.2.2 系列有已知破坏点尚未适配，闸门会拒装）。混合通道面依赖
+  `@deepseek-ai/dsh-llm`：peerDependencies 区间与 engines 一致 + devDependencies
+  钉 0.2.1-rc.5 供测试，运行时共享宿主实例。网关面在 0.2.0-rc.2 实测可用，但
+  0.2.0 安装会被兼容闸门拒，需 `allow-version` 显式豁免。
 - **获取源码**：`git clone https://github.com/Pasumao/dsh-plugin-agentos.git`（npm 首发后亦可 `npm i dsh-plugin-agentos`，0.21.0 为首发版；插件本体经 profile `link:`/`file:` 依赖挂载，见下）。
 - **插件挂载**：profile 依赖加入本包后，`dsh.profile.bundles` 加 `"dsh-plugin-agentos"`
   ——挂载配置由插件自带 `cordis.patch.yml` 自动应用（中性缺省 + 上游示例）。个人化
@@ -67,12 +71,13 @@ dsh 用户的默认姿势就是让 agent 装插件——下面这段可直接复
 ```markdown
 请阅读 https://github.com/Pasumao/dsh-plugin-agentos 仓库根的 AGENTS.md，
 按其中「安装与挂载」一节把 dsh-plugin-agentos 挂进我的 dsh profile：
-1. 先确认我的 dsh 版本 ≥ 0.2.1-rc.x（不满足则只承诺网关面能力并说明差异）；
+1. 先确认我的 dsh 版本在 0.2.1-rc.3 ≤ dsh < 0.2.2 区间（不满足则只承诺网关面能力并说明差异）；
 2. 把插件以 link:/file: 依赖装进 profile 的 node_modules，
    并在 dsh.profile.bundles 里加 "dsh-plugin-agentos"（严禁再 insert 同 id）；
 3. 在插件目录跑 npm install && npm run build && npm run shellcheck 自检通过；
 4. 重启 dsh 后验证：会话输入区左侧出现「AgentOS」chip，点开面板三 tab 可见；
-5. 帮我把我的模型 provider 配置成可调度 upstream（凭据走 credentials 引用，不要明文）。
+5. 帮我把我的模型 provider 配置成可调度 upstream（凭据走 apiKeyEnv 环境变量名，不要明文；
+   注意它只在启动期从 process.env 解析一次，存进 dsh 凭据库的 ref 解析不到，轮换密钥须重启）。
 ```
 
 ## 快速开始（开发与验证）
@@ -84,7 +89,7 @@ npm run selfcheck  # 15 项离线契约断言
 npm run smoke      # 29 项网关集成断言（内嵌 mock 上游）
 npm run shellcheck # 21 项插件壳宿主接入断言
 node scripts/mix-shell-check.mjs  # 25 项混合通道全链断言（含 AG-4 三档闸锁面）
-npm run test:node  # 全量单测（60 文件 / 741 用例；tests/mix/ 为混合通道 25 例）
+npm run test:node  # 全量单测（61 文件 / 736 用例；tests/mix/ 为混合通道 25 例）
 
 # standalone 网关
 DS_KEY=x node dist/gateway/index.js --config agentos.config.json
@@ -94,7 +99,7 @@ DS_KEY=x node dist/gateway/index.js --config agentos.config.json
 
 | 键 | 缺省 | 说明 |
 |---|---|---|
-| `upstreams.<alias>.apiKeyEnv` | — | 凭据引用名（credentials ref / 环境变量），**推荐**；`apiKey` 内联明文仅本地测试（⚠️ 落盘） |
+| `upstreams.<alias>.apiKeyEnv` | — | **环境变量名**（启动期一次性 `process.env` 解析，不走 dsh 凭据库——存 credentials ref 永远解析不到；轮换密钥须重启），**推荐**；`apiKey` 内联明文仅本地测试（⚠️ 落盘） |
 | `gateway.concurrency` | 4 | 并发 slot 数；**临界资源 = 上游账号真实并发上限，按自家套餐改**（admin 热切键免重启可调） |
 | `logDir` | 不配 = 纯内存 | 审计/台账/覆盖文件落盘根目录 |
 
@@ -113,7 +118,7 @@ high/normal/batch 子队列照常生效，无需第二个 alias。
 
 ## 实测
 
-- 单测 **741 用例 / 60 文件**全绿，外加断言面四件套：selfcheck 15 + smoke 29 +
+- 单测 **736 用例 / 61 文件**全绿，外加断言面四件套：selfcheck 15 + smoke 29 +
   shellcheck 21 + mix-shell-check 25；
 - 真实上游（低并发账号）十并发实测全链调度语义：排队 / 429 吸收 / AIMD 降容 /
   池迁移 / 面板口径；
@@ -122,7 +127,8 @@ high/normal/batch 子队列照常生效，无需第二个 alias。
 
 ## 已知边界（诚实条款）
 
-- 混合通道面仅在 dsh 0.2.1-rc.x 验证，未在 0.2.0 验证（网关面 0.2.0-rc.2 实测可用）。
+- 混合通道面仅在 dsh 0.2.1-rc.x 验证，未在 0.2.0 验证（网关面 0.2.0-rc.2 实测可用，
+  但 0.2.0 安装会被 engines 兼容闸门拒，需 `allow-version` 显式豁免）。
 - pi-ai provider 直连暂不带 `x-agentos-session` 头 ⇒ 该路径会话域公平降级为按身份键
   记（账号域公平不受影响）。
 - 同 profile 两个 AgentOS 实例默认同端口互认 foreign，后启动者拒绝接管降级 503
