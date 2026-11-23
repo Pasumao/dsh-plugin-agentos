@@ -1,6 +1,41 @@
 # Changelog
 
-## 0.21.2（审计对齐批 2026-11-23：dev-kb 知识库全方位校对后的修复批，npm 待发）
+## 0.22.0（官方化深修批 2026-11-23：配置/持久化迁官方通道 + 0.2.2 前向兼容，npm 待发）
+
+> 依据官方文档（dev-kb 当日同步上游 4b399c3）对审计遗留三项的重点修复，git
+> worktree 三批并行（E 配置 / F 持久化 / G 前向兼容）+ 主代理合并验证。
+> 0.21.2 未单独发布，随本版纳入 npm 发布列车。
+
+- **P2-4 配置体系官方化（批E）**：新增 `src/gateway/schema.ts`——schemastery
+  Config 导出（Standard Schema 形状层，宿主共享实例 peer+dev 同 dsh-llm 模式），
+  15 个用户可调键 `.volatile()` 进 SettingsForms 自动表单（adminToken/apiKey
+  `role('secret')` 脱敏）；缺省/防御/拒启/告警唯一事实源仍是 normalizeConfig
+  （§14.1 语义逐字不变，17 组双层等价矩阵锁定）；复合节点显式压掉 schemastery
+  自动默认（缺席不物化）；apply 解包 volatile 快照，遵守 §14.3 重启/重载生效；
+  settings 缺席/残缺/抛错全 fail-open。顺手修一真缺陷：设置清理须 async 形态，
+  否则炸既有 off().catch 清理链致网关悬空。新增测试 24 例。
+- **P2-5 结构化持久化官方化（批F）**：新增 `src/governance/state-storage.ts`——
+  三份结构化状态（upstreams/mix/modules）在宿主提供 storageDomain 时走官方三领域
+  （version 1，schema 复用既有 sanitize）；global InitMarker 首启从旧文件一次性
+  导入，旧文件保留并镜像双写；缺席/单领域损坏逐域 fail-open 回退自写文件（行为
+  同今）；boot 门控 5s 兜底 + 晚激活热 reconcile；status 增 stateStorage 观测。
+  审计 ndjson 保持自写（官方口径可接受）。新增测试 12 例。
+- **0.2.2 前向兼容（批G，现版本 0.2.1-rc.5 零行为变化）**：① 四条 webServer 路由
+  显式 `auth:'anonymous'`（自鉴权路由；实查 0.2.1 register 忽略多余键，0.2.2-rc.2
+  默认 required 不再 503）；② mix 适配器 MIX_* 自定义码经 mixError 特性探测工厂：
+  `LlmError.fromFailure` 在场（0.2.2+）走官方新契约、缺席走现构造器，两路径错误
+  形状一致（ABORTED 恒构造器）；③ lib/client.js 双兼容重构：CSS/injectCss 提升入
+  IIFE，注册附 meta.stylesheets（0.2.2-rc.2 新 loader renderer 装样式），injectCss
+  见 renderer 节点即让位、旧 loader 照旧自注入。新增测试 18 例。engines 保持
+  `<0.2.2-0`（无法真机验证 0.2.2，闸门续挡；fromFailure 实际签名与 renderer 装
+  样式时序待宿主升级后复核）。
+- **回归**：build、selfcheck 15/15、shellcheck 21/21、mix-shell-check 25/25、
+  smoke 29/29、全量单测 **790/790（67 文件）**。DESIGN 附录 D 两条偏离记录更新为
+  已落地形态；README 中英/AGENTS 测试数刷新。
+- **待真机目检（重启 desktop 后）**：设置页 AgentOS 表单投影、面板样式无重复节点、
+  storage 缺席回退路径（desktop 现状）。
+
+## 0.21.2（审计对齐批 2026-11-23：dev-kb 知识库全方位校对后的修复批；未单独发布，随 0.22.0 纳入发布列车）
 
 > 依据：`WORKSPACE\docs\agentos全方位校对报告-2026-11-23.md`（基准 = dev-kb 同步至
 > 官方上游 master 4b399c3 的规范面）。git worktree 三批并行修复 + 主代理合并验证。

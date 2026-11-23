@@ -21,7 +21,7 @@ npm run selfcheck                  # 15 项断言（含 lib 零 @deepseek-ai/* i
 npm run smoke                      # 29 项网关断言
 npm run shellcheck                 # 21 项插件壳断言（cordis 代理假宿主/路由/降级/配置机检）
 node scripts/mix-shell-check.mjs   # 25 项混合通道断言（含 AG-4 三档闸锁面）
-npm run test:node                  # 全量单测（61 文件 / 736 用例）
+npm run test:node                  # 全量单测（67 文件 / 790 用例）
 ```
 
 **完成的定义 = 五段断言面 + 全量单测全绿。** 改了 `src/` 必须先 `npm run build`；

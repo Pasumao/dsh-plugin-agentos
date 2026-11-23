@@ -8,7 +8,7 @@
 ![Stars](https://img.shields.io/github/stars/Pasumao/dsh-plugin-agentos?style=social)
 ![AI Assisted](https://img.shields.io/badge/AI-Assisted-8A2BE2)
 ![dsh](https://img.shields.io/badge/dsh-0.2.1--rc.x-0969da?labelColor=161b22)
-![tests](https://img.shields.io/badge/tests-736%20passing-2f6f4f?labelColor=161b22)
+![tests](https://img.shields.io/badge/tests-790%20passing-2f6f4f?labelColor=161b22)
 ![Node](https://img.shields.io/badge/node-%E2%89%A521-0969da?labelColor=161b22)
 
 [中文](./README.md) | [**English**](./README.en.md)
@@ -107,7 +107,7 @@ npm run selfcheck  # 15 offline contract assertions
 npm run smoke      # 29 gateway integration assertions (embedded mock upstream)
 npm run shellcheck # 21 plugin-shell host-integration assertions
 node scripts/mix-shell-check.mjs  # 25 hybrid channel end-to-end assertions
-npm run test:node  # full unit suite (61 files / 736 tests; tests/mix/ = 25)
+npm run test:node  # full unit suite (67 files / 790 tests; tests/mix/ = 25)
 
 # standalone gateway
 DS_KEY=x node dist/gateway/index.js --config agentos.config.json
@@ -136,7 +136,7 @@ up); high/normal/batch sub-queues live inside one alias, no second alias needed.
 
 ## Verified
 
-- **736 tests / 61 files** green, plus four assertion suites: selfcheck 15 +
+- **790 tests / 67 files** green, plus four assertion suites: selfcheck 15 +
   smoke 29 + shellcheck 21 + mix-shell-check 25;
 - Real-machine GLM (low-concurrency account) at 10-way concurrency exercised the full
   scheduling semantics: queuing / 429 absorption / AIMD shrink / pool migration /
