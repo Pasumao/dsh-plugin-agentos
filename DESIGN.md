@@ -1575,8 +1575,14 @@ node assert.mjs --exp E2-a --mock http://127.0.0.1:9001 --report <绝对路径>/
   显式压掉 schemastery 构造器自动默认（缺席不物化），脏输入永不因形状层拒启。
   生效语义遵守 §14.3 收窄定版：apply 期解包 volatile 引用成快照消费，表单改动持久化
   后重启/重载生效，不做白名单外热切；settings 服务缺席一切 fail-open（§12.4）。
-- **结构化状态自写 JSON（tmp+rename 原子写）+ 审计自写 ndjson，而非官方 storageDomain**
-  （P2-5）：审计日志类自写为官方口径可接受；原子写与轮转/背压齐备，损坏隔离（空表/空账
-  启动不拒启）已实现；文件名可预测 + Windows 下 0600 依赖目录 ACL 的局限已在 AG-13
-  诚实注明，风险受控。结构化状态（尤其含密钥引用的 agentos-upstreams.json）迁
-  storageDomain 待评估。
+- **结构化状态可选接入官方 storageDomain + 文件镜像双写；审计仍自写 ndjson**
+  （P2-5，2026-11-23 落地）：三份结构化状态（agentos-upstreams / agentos-mix /
+  agentos-modules）在宿主提供 `storageDomain` 时经官方领域持久化（三领域
+  `agentos_upstreams`/`agentos_mix`/`agentos_modules`，version 1，结构化 `{parse}`
+  schema 复用既有 sanitize，零依赖）；首次启用经 global InitMarker 从旧文件一次性
+  导入，旧文件保留并持续镜像双写（宿主日后撤走 storage 时回退不丢近期变更）。
+  storage 缺席（如 desktop）或单领域损坏（invalid-record/version-mismatch）时
+  fail-open 回退既有 tmp+rename 自写文件通道，行为与迁移前一致；逐领域隔离，
+  status 增 `stateStorage` 观测字段。审计日志类自写为官方口径可接受，保持不动；
+  密钥卫生不降级：storage 介质（$DSH_HOME/storages）与 logDir 同属目录 ACL
+  保护级，Windows 下 0600 局限仍按 AG-13 诚实注明。
