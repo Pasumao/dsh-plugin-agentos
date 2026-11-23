@@ -30,12 +30,19 @@ export interface TaskActionsDeps {
   /** 上游覆盖文件内存态 + 落盘路径。 */
   upstreamOverridePatch: Record<string, UpstreamPatch>
   overrideFile: string | null
+  /**
+   * P2-5 覆盖落盘出口（壳层注入的通道 saver：storage 在场 = 领域权威 + 文件镜像；
+   * 缺席 = saveUpstreamOverride(overrideFile,…) 原样）。缺省回退旧自写路径。
+   */
+  saveOverride?: (patches: Record<string, UpstreamPatch>) => Promise<void>
   /** 混合通道：现读 dsh provider 目录导入 + 注册面 + 上游表 + 并发限流器 + 状态文件路径。 */
   mixImport: () => Promise<{ ok: boolean; imported?: number; reason?: string; warning?: string }>
   mixFace: { replace?: (() => void) | null }
   mixUpstreams: Map<string, MixUpstream>
   mixScheduler: Pick<MixScheduler, 'setLimit'>
   mixOverride: string | undefined
+  /** P2-5 混合状态落盘出口（同 saveOverride 口径；缺省回退 saveMixState）。 */
+  saveMix?: (upstreams: Map<string, MixUpstream>) => Promise<void>
   /** agents 服务面（kill-subagent 取消子会话）。 */
   agentsGet: (id: string) => { cancel?: (reason: string) => void } | undefined
   /** stderr 行出口。 */
@@ -126,7 +133,8 @@ export function createTaskActions(deps: TaskActionsDeps): { execute(req: TaskAct
           deps.upstreamOverridePatch[alias] = { ...(deps.upstreamOverridePatch[alias] ?? {}), ...patch }
           let persisted = true
           try {
-            await saveUpstreamOverride(deps.overrideFile, deps.upstreamOverridePatch)
+            if (deps.saveOverride !== undefined) await deps.saveOverride(deps.upstreamOverridePatch)
+            else await saveUpstreamOverride(deps.overrideFile, deps.upstreamOverridePatch)
           } catch (e: unknown) {
             persisted = false
             deps.stderr(`upstream override persist failed (${errText(e)}) — hot-applied only`)
@@ -190,7 +198,8 @@ export function createTaskActions(deps: TaskActionsDeps): { execute(req: TaskAct
           if (autoModel !== undefined) u.autoModel = autoModel
           let persisted = true
           try {
-            await saveMixState(deps.mixOverride, deps.mixUpstreams)
+            if (deps.saveMix !== undefined) await deps.saveMix(deps.mixUpstreams)
+            else await saveMixState(deps.mixOverride, deps.mixUpstreams)
           } catch (e: unknown) {
             persisted = false
             deps.stderr(`mix state persist failed (${errText(e)}) — hot-applied only`)

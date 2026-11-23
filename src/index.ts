@@ -32,7 +32,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { defaultConfig, HEALTH_PATH, normalizeConfig, PLUGIN_ID, startGateway, VERSION } from './gateway/core.js'
-import type { GatewayConfig, StartedGateway } from './types.js'
+import type { GatewayConfig, StartedGateway, UpstreamConfig } from './types.js'
 import { AgentosBus } from './governance/events.js'
 import { DeliveryLedger } from './governance/reconcile.js'
 import { AuditLog } from './governance/stats.js'
@@ -54,15 +54,21 @@ import { loadMixState, mixOverridePath, mergeMixImport, saveMixState, sanitizeMo
 import { MixScheduler } from './mix/scheduler.js'
 import { createMixAdapter } from './mix/adapter.js'
 import type { DshLlmRuntime, LlmRuntimeFace } from './mix/adapter.js'
-import type { MixStatusView } from './mix/types.js'
+import type { MixStatusView, MixUpstream } from './mix/types.js'
 import { createConsoleTools } from './tools/console-tools.js'
 import { steerCompletion, createArchiveWiring } from './tools/lifecycle.js'
 import type { SteerPayload } from './tools/lifecycle.js'
 import type { RawToolDef } from './tools/types.js'
 import { MODULE_NAMES, isModuleName, loadModuleStates, saveModuleStates } from './governance/modules.js'
-import type { ModuleName, ModulesStore } from './governance/modules.js'
+import type { ModuleName, ModulesStore, ModuleStates } from './governance/modules.js'
 import { errText } from './util/err.js'
 import { createTaskActions } from './shell/task-actions.js'
+import {
+  asStorageFacility, isInitialized, markInitialized, syncTable,
+  readUpstreamPatches, readMixUpstreams, readModuleStates, moduleStatesRecord,
+  UPSTREAMS_DOMAIN_SPEC, MIX_DOMAIN_SPEC, MODULES_DOMAIN_SPEC, MODULES_STATES_KEY,
+} from './governance/state-storage.js'
+import type { StorageDomainFacility, StorageDomainHandle, StateDomainSpec } from './governance/state-storage.js'
 
 export { defaultConfig, HEALTH_PATH, normalizeConfig, PLUGIN_ID, startGateway, VERSION } from './gateway/core.js'
 export type { GatewayConfig, StartedGateway } from './types.js'
@@ -174,6 +180,35 @@ export function apply(ctx: HostContext, config: unknown): void {
   let disposed = false
   const cfg: GatewayConfig = normalizeConfig(config)
 
+  // ============ P2-5：结构化状态官方 storageDomain 通道（可选能力，缺席全回退） ============
+  // 三领域 agentos_upstreams / agentos_mix / agentos_modules（spec、schema 与迁移
+  // 策略见 governance/state-storage.ts；官方依据 kb storage.md + dsh-storage-domain
+  // 0.2.1-rc.5 实核）。探测整体 try 包裹（ctx.get 经 cordis 代理可能抛 without-inject）；
+  // 缺席/形状漂移 → undefined = 完全回退自写文件通道，行为与迁移前一致。
+  let storageFacility: StorageDomainFacility | undefined
+  try { storageFacility = asStorageFacility(ctx.get('storageDomain')) } catch { /* 受限宿主形态 → 文件通道 */ }
+  // 启动闸：storage 在场时网关启动等 attach 落定（权威覆盖值先合并、unit 构建才
+  // 吃到 baseConcurrency 等启动期键）；缺席 = 立即兑现（旧时序不变）。attach 挂起
+  // 由 5s 超时 fail-open 兜底（见 §9+ 接线），绝不把网关扣为人质。
+  let markStateReady!: () => void
+  const stateReady = new Promise<void>((resolve) => { markStateReady = resolve })
+  /** 覆盖合并恰一次（boot 闸 / 超时兜底 / 缺席旧路径共用；幂等闸防双合并）。 */
+  let upstreamMerged = false
+  const mergeOverrideOnce = (patches: Record<string, UpstreamPatch>): void => {
+    if (upstreamMerged) return
+    upstreamMerged = true
+    for (const line of mergeUpstreamOverride(cfg, patches)) stderr(line)
+  }
+  //  pristine 配置快照：晚到 attach 的热 reconcile 用它重置文件 patch 触过的字段
+  //（防「文件旧值已合并、领域新值缺该键」的残值污染）。纯 JSON 克隆，零语义改动。
+  const pristineUpstreams = JSON.parse(JSON.stringify(cfg.upstreams)) as Record<string, UpstreamConfig>
+  /** 三领域运行态句柄（null = 该状态仍走自写文件通道；逐领域独立降级）。 */
+  const storageState: {
+    upstreams: StorageDomainHandle | null
+    mix: StorageDomainHandle | null
+    modules: StorageDomainHandle | null
+  } = { upstreams: null, mix: null, modules: null }
+
   // ============ 0-) 上游覆盖合并（v0.19.0：面板「上游」页栏的持久化） ============
   // <logDir>/agentos-upstreams.json（与 agentos-modules.json 同款运行目录状态文件
   // 先例）：启动时读覆盖 patch 合并进 cfg.upstreams（**原对象字段赋值**——startGateway
@@ -183,7 +218,9 @@ export function apply(ctx: HostContext, config: unknown): void {
   const upstreamOverrideLoaded = loadUpstreamOverride(overrideFile)
   const upstreamOverridePatch: Record<string, UpstreamPatch> = upstreamOverrideLoaded.upstreams
   for (const line of upstreamOverrideLoaded.invalid) stderr(`upstream override ignored: ${line}`)
-  for (const line of mergeUpstreamOverride(cfg, upstreamOverridePatch)) stderr(line)
+  // P2-5：storage 在场时合并推迟到 attach 落定（领域快照可能比旧文件新——权威值
+  // 由 boot 闸合并）；缺席 = 立即合并（迁移前语义原样）。
+  if (storageFacility === undefined) mergeOverrideOnce(upstreamOverridePatch)
 
   // dsh provider 目录带出（面板「上游」页栏预填源；v0.19.0）：best-effort 读
   // LlmRuntime.listConfigurableProviders()（cordis 服务名 'llm'；缺席/未挂/形状
@@ -230,6 +267,44 @@ export function apply(ctx: HostContext, config: unknown): void {
   const mixUpstreams = mixLoaded.upstreams
   const mixScheduler = new MixScheduler()
   for (const [p, u] of mixUpstreams) mixScheduler.setLimit(p, u.concurrency)
+
+  // ---- P2-5 持久化通道出口（热改路径共用：改完即持久化、重启回读一致） ----
+  // storage 在场 → 领域写链为权威（syncTable diff：删缺席键/put 变更键，官方托管
+  // 串行化），**同时镜像写旧自写文件**——旧文件保留不删且保鲜，宿主日后撤掉
+  // storage 服务时回退读到的仍是现值。领域写被拒 → 按既有 persist-FAILED 语义
+  // 上抛（镜像仍尽力落盘）；缺席 → 原自写函数原样（现有测试锁定）。
+  const saveOverrideChannel = async (patches: Record<string, UpstreamPatch>): Promise<void> => {
+    const d = storageState.upstreams
+    if (d === null) return saveUpstreamOverride(overrideFile, patches)
+    let storageErr: unknown = null
+    try { await syncTable(d.table('overrides'), new Map(Object.entries(patches))) } catch (e: unknown) { storageErr = e }
+    try { await saveUpstreamOverride(overrideFile, patches) } catch (e: unknown) {
+      if (storageErr === null) stderr(`upstream override file mirror failed (${errText(e)}) — storage domain authoritative`)
+    }
+    if (storageErr !== null) throw storageErr
+  }
+  const saveMixChannel = async (upstreams: Map<string, MixUpstream>): Promise<void> => {
+    const d = storageState.mix
+    if (d === null) return saveMixState(mixOverride, upstreams)
+    let storageErr: unknown = null
+    try { await syncTable(d.table('upstreams'), upstreams) } catch (e: unknown) { storageErr = e }
+    try { await saveMixState(mixOverride, upstreams) } catch (e: unknown) {
+      if (storageErr === null) stderr(`mix state file mirror failed (${errText(e)}) — storage domain authoritative`)
+    }
+    if (storageErr !== null) throw storageErr
+  }
+  // 模块开关板保存是同步 boolean 语义（切换绝不阻断）：领域写链异步——入队即回
+  // true（dispose 经 Domain.close() drain 落盘），失败响亮 stderr（§12.4 同哲学）。
+  // 文件镜像同步照写（logDir 未配置时镜像静默失败，storage 仍承担持久化）。
+  const saveModulesChannel = (store: ModulesStore): boolean => {
+    const fileOk = saveModuleStates(store)
+    const d = storageState.modules
+    if (d === null) return fileOk
+    void d.table('states').put(MODULES_STATES_KEY, moduleStatesRecord(store.states)).catch((e: unknown) => {
+      stderr(`modules state storage persist failed (${errText(e)}) — file mirror ${fileOk ? 'ok' : 'also failed'}`)
+    })
+    return true
+  }
   // AG-29/P3-27：注册态绑定 llm 实例身份 + 在刷护栏——mixFace.registered 此前是
   // 一次性标志，llm 服务重建（cordis inject「服务变化即重跑回调」）后旧注册随旧
   // 服务消亡、新注册永不发生（面板 registered:true 与真值翻转，replace 静默吃
@@ -366,7 +441,7 @@ export function apply(ctx: HostContext, config: unknown): void {
       for (const p of retiredFinal) mixScheduler.dropProvider(p)
       let persisted = true
       try {
-        await saveMixState(mixOverride, mixUpstreams)
+        await saveMixChannel(mixUpstreams)
       } catch (e: unknown) {
         persisted = false
         stderr(`mix state persist failed (${errText(e)}) — in-memory only`)
@@ -479,7 +554,7 @@ export function apply(ctx: HostContext, config: unknown): void {
   const modEnabled = (n: ModuleName): boolean => modStore.states[n]
   const setModuleState = (n: ModuleName, v: boolean): boolean => {
     modStore.states[n] = v
-    return saveModuleStates(modStore)
+    return saveModulesChannel(modStore)
   }
   /**
    * 纪律段子开关出口（此处先声明占位——动作面在 §7 定义但调用发生在
@@ -489,8 +564,14 @@ export function apply(ctx: HostContext, config: unknown): void {
 
   // ============ 1) 网关内核（v1 原样） ============
   let gw: StartedGateway | null = null
-  const started: Promise<StartedGateway | null> = startGateway(cfg)
+  // P2-5 boot 闸：storage 在场时等 attach 落定再启动（权威覆盖先合并，unit 构建
+  // 吃到 baseConcurrency 等启动期键）；缺席 = stateReady 已同步兑现，时序如旧。
+  // disposed 闸：清理先于闸兑现时不再起网关（AG-9 同哲学；dispose 体 await started
+  // 得 null 即无网关可关）。
+  const started: Promise<StartedGateway | null> = stateReady
+    .then(() => (disposed ? null : startGateway(cfg)))
     .then((g) => {
+      if (g === null) return null
       gw = g
       stderr(`gateway ${g.mode} on port ${g.port} (plugin=${name} v${VERSION})`)
       return g
@@ -961,11 +1042,14 @@ export function apply(ctx: HostContext, config: unknown): void {
       upstreams: cfg.upstreams,
       upstreamOverridePatch,
       overrideFile,
+      // P2-5：落盘出口走通道（storage 在场 = 领域权威 + 文件镜像；缺席 = 旧自写）。
+      saveOverride: saveOverrideChannel,
       mixImport,
       mixFace,
       mixUpstreams,
       mixScheduler,
       mixOverride,
+      saveMix: saveMixChannel,
       agentsGet: agentsFace.get,
       stderr,
     })
@@ -1079,6 +1163,178 @@ export function apply(ctx: HostContext, config: unknown): void {
     disciplineFace.switch = disciplineSwitch
   } catch (e: unknown) {
     stderr(`discipline section failed: ${errText(e)} (§12.4 fail-open)`)
+  }
+
+  // ============ 9+) P2-5：storageDomain attach（boot 闸 / 晚激活 / 损坏隔离） ============
+  // 逐领域独立 open：一个损坏（invalid-record / version-mismatch / malformed-medium）
+  // 只降级它自己回文件通道，其余照常（官方「其他单元隔离」口径）。首次 attach 从
+  // 自写文件基线一次性导入（global 标记防重复导入——旧文件保留不删，空表 ≠ 未导入）；
+  // 已初始化领域 = 权威快照，就地 reconcile 内存态（热改语义：数据面逐请求现读活对象）。
+  let storageAttached = false
+  /** upstreams reconcile：boot 闸路径换 patch 表待合并；热路径重置 pristine 后落权威值。 */
+  const reconcileUpstreams = (patches: Record<string, UpstreamPatch>): void => {
+    const touched = new Set([...Object.keys(upstreamOverridePatch), ...Object.keys(patches)])
+    for (const k of Object.keys(upstreamOverridePatch)) delete upstreamOverridePatch[k]
+    for (const [k, v] of Object.entries(patches)) upstreamOverridePatch[k] = v
+    if (!upstreamMerged) return // boot 闸路径：attach 落定后 mergeOverrideOnce 统一合并（unit 未构建）
+    // 热路径（晚到 attach / 超时兜底后 attach 才落定）：网关已起——文件 patch 已
+    // 合并进活对象，先重置 pristine 配置值再落领域权威 patch（防旧值残留）；
+    // key 池重建交 rebuildUpstreamKeys（重置冷却态，reconcile 期可接受）。
+    const g = gw
+    for (const alias of touched) {
+      if (!isSafeUpstreamAlias(alias) || !Object.hasOwn(cfg.upstreams, alias)) continue
+      const u = cfg.upstreams[alias]
+      const pristine = pristineUpstreams[alias]
+      if (u === undefined || pristine === undefined) continue
+      for (const k of Object.keys(u)) {
+        if (!Object.hasOwn(pristine, k)) delete (u as unknown as Record<string, unknown>)[k]
+      }
+      Object.assign(u, JSON.parse(JSON.stringify(pristine)) as Record<string, unknown>)
+      const patch = patches[alias]
+      if (patch !== undefined) applyPatchTo(u, patch)
+      if (g !== null && typeof g.rebuildUpstreamKeys === 'function') {
+        try { g.rebuildUpstreamKeys(alias) } catch { /* 尽力而为 */ }
+      }
+    }
+    stderr('state storage: upstream overrides reconciled from domain (baseConcurrency applies next restart)')
+  }
+  /** mix reconcile：全量表就地替换 + 限流器同步 + 清退者 drop（选择器广播刷新）。 */
+  const reconcileMix = (entries: Map<string, MixUpstream>): void => {
+    const prev = [...mixUpstreams.keys()]
+    mixUpstreams.clear()
+    for (const [p, u] of entries) {
+      mixUpstreams.set(p, u)
+      mixScheduler.setLimit(p, u.concurrency)
+    }
+    for (const p of prev) if (!entries.has(p)) mixScheduler.dropProvider(p)
+    try { mixFace.replace?.() } catch { /* 尽力而为 */ }
+  }
+  /** modules reconcile：逐键比对落值 + 运行时效果（不持久化——值来自存储；非用户切换不落审计）。 */
+  const reconcileModules = (states: ModuleStates): void => {
+    for (const n of MODULE_NAMES) {
+      const v = states[n]
+      if (modStore.states[n] === v) continue
+      modStore.states[n] = v
+      if (n === 'gateway') {
+        const g = gw
+        // 网关未起：boot 钩子（started.then）读 modEnabled 应用关态，无需动作。
+        if (g !== null && typeof g.setEnabled === 'function') {
+          try { g.setEnabled(v) } catch (e: unknown) { stderr(`state storage: gateway reconcile failed (${errText(e)})`) }
+        }
+      } else if (n === 'discipline') {
+        try { disciplineFace.switch?.(v) } catch (e: unknown) { stderr(`state storage: discipline reconcile failed (${errText(e)})`) }
+      }
+      // taskmgr/console：消费点直读 modEnabled，无独立动作。
+      stderr(`state storage: module ${n} reconciled -> ${v ? 'on' : 'off'}`)
+    }
+    modStore.loaded = true
+  }
+  const attachStorage = async (): Promise<void> => {
+    const facility = storageFacility
+    if (facility === undefined || storageAttached || disposed) return
+    storageAttached = true
+    const openOne = async (spec: StateDomainSpec): Promise<StorageDomainHandle | null> => {
+      try { return await facility.open(spec) } catch (e: unknown) {
+        stderr(`state storage: open ${spec.name} failed (${errText(e)}) — file channel retained (§12.4 fail-open)`)
+        return null
+      }
+    }
+    const [du, dm, dmod] = await Promise.all([
+      openOne(UPSTREAMS_DOMAIN_SPEC), openOne(MIX_DOMAIN_SPEC), openOne(MODULES_DOMAIN_SPEC),
+    ])
+    if (disposed) {
+      // AG-9：清理先跑、open 后兑现——不 engage，直接释放已开单元。
+      for (const d of [du, dm, dmod]) if (d !== null) { try { await d.close() } catch { /* 尽力而为 */ } }
+      return
+    }
+    if (du !== null) {
+      try {
+        if (!isInitialized(du)) {
+          await syncTable(du.table('overrides'), new Map(Object.entries(upstreamOverridePatch)))
+          await markInitialized(du)
+          stderr('state storage: agentos_upstreams imported from legacy file (file retained as mirror)')
+        } else {
+          const { patches, invalid } = readUpstreamPatches(du)
+          for (const line of invalid) stderr(`state storage: upstream record ignored: ${line}`)
+          reconcileUpstreams(patches)
+        }
+        storageState.upstreams = du
+      } catch (e: unknown) {
+        stderr(`state storage: upstreams engage failed (${errText(e)}) — file channel`)
+        try { await du.close() } catch { /* 尽力而为 */ }
+      }
+    }
+    if (dm !== null) {
+      try {
+        if (!isInitialized(dm)) {
+          await syncTable(dm.table('upstreams'), mixUpstreams)
+          await markInitialized(dm)
+          stderr('state storage: agentos_mix imported from legacy file (file retained as mirror)')
+        } else {
+          const { upstreams, invalid } = readMixUpstreams(dm)
+          for (const line of invalid) stderr(`state storage: mix record ignored: ${line}`)
+          reconcileMix(upstreams)
+        }
+        storageState.mix = dm
+      } catch (e: unknown) {
+        stderr(`state storage: mix engage failed (${errText(e)}) — file channel`)
+        try { await dm.close() } catch { /* 尽力而为 */ }
+      }
+    }
+    if (dmod !== null) {
+      try {
+        if (!isInitialized(dmod)) {
+          await dmod.table('states').put(MODULES_STATES_KEY, moduleStatesRecord(modStore.states))
+          await markInitialized(dmod)
+          stderr('state storage: agentos_modules imported from legacy file (file retained as mirror)')
+        } else {
+          const states = readModuleStates(dmod)
+          if (states === undefined) stderr('state storage: modules states record missing — defaults kept')
+          else reconcileModules(states)
+        }
+        storageState.modules = dmod
+      } catch (e: unknown) {
+        stderr(`state storage: modules engage failed (${errText(e)}) — file channel`)
+        try { await dmod.close() } catch { /* 尽力而为 */ }
+      }
+    }
+  }
+  if (storageFacility !== undefined) {
+    // boot 闸：attach 落定 → 合并权威覆盖 → 放行网关启动。5s 超时 fail-open：
+    // open 挂起（后端介质异常等）不扣网关人质——先按文件基线启动，attach 晚到
+    // 再走热 reconcile。attachStorage 内部全 try/catch，boot 链 rejection 仅兜底。
+    const boot = (async () => {
+      await attachStorage()
+      mergeOverrideOnce(upstreamOverridePatch)
+    })()
+    const bootTimer = setTimeout(() => {
+      if (!upstreamMerged) {
+        stderr('state storage: attach timeout (5s) — booting on file channel (storage may engage later)')
+        mergeOverrideOnce(upstreamOverridePatch)
+      }
+      markStateReady()
+    }, 5_000)
+    bootTimer.unref?.()
+    void boot.then(
+      () => { clearTimeout(bootTimer); markStateReady() },
+      (e: unknown) => {
+        stderr(`state storage: attach failed (${errText(e)}) — file channel`)
+        mergeOverrideOnce(upstreamOverridePatch)
+        clearTimeout(bootTimer)
+        markStateReady()
+      },
+    )
+  } else {
+    markStateReady()
+    // 晚激活兼容（E14 desktop 时序先例）：storageDomain 可能晚于本壳到场——
+    // ctx.inject 等到场再 attach（导入当前内存态 = 最新值；此后保存走领域）。
+    try {
+      ctx.inject?.(['storageDomain'], () => {
+        if (disposed || storageAttached) return
+        try { storageFacility = asStorageFacility(ctx.get('storageDomain')) } catch { return }
+        if (storageFacility !== undefined) void attachStorage()
+      })
+    } catch { /* inject 不可用 → 维持缺席跳过（fail-open） */ }
   }
 
   // ============ 10) 网关事件三桥（P8 壳层桥接；primary 态才有 telemetry） ============
@@ -1264,6 +1520,13 @@ export function apply(ctx: HostContext, config: unknown): void {
         },
         modules: { ...modStore.states } as Record<ModuleName, boolean>,
         modulesState: { path: modStore.path ?? null, loaded: modStore.loaded, invalid: modStore.invalid },
+        // P2-5（additive）：结构化状态持久化通道披露——storage = 官方 storageDomain
+        // 权威 + 旧文件镜像；file = 自写文件（服务缺席/损坏隔离降级）。
+        stateStorage: {
+          upstreams: storageState.upstreams !== null ? 'storage' : 'file',
+          mix: storageState.mix !== null ? 'storage' : 'file',
+          modules: storageState.modules !== null ? 'storage' : 'file',
+        },
         // v0.14.0 面板设置页「运行时调参」读面：热切键现值（调度键经 adminSnapshot
         // ——client 模式/旧版缺席）。客户端以「有键才显示现值」降级渲染，不炸面板。
         runtime: (() => {
@@ -1340,6 +1603,11 @@ export function apply(ctx: HostContext, config: unknown): void {
       const g = gw ?? await started.catch(() => null)
       if (g) {
         await g.close().catch(() => { /* 尽力而为 */ })
+      }
+      // P2-5：领域写链 drain + 单元释放（Domain.close 幂等；排队中的保存在释放前
+      // 持久化——重启回读一致的收口点）。fail-open：关闭失败不阻断其余清理。
+      for (const d of [storageState.upstreams, storageState.mix, storageState.modules]) {
+        if (d !== null) { try { await d.close() } catch { /* 尽力而为 */ } }
       }
       // P3-5（卸载卫生）：壳层审计通道冲刷落盘——AuditLog.dispose 循环冲到缓冲
       // 清空（网关侧 audit 在网关 disposeAll 有对称调用，唯独壳层实例此前漏挂）。
