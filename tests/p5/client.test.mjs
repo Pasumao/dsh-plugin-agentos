@@ -578,9 +578,9 @@ test('可视化批 displayTitle/basename/shortId/fmtTokens：人读信息纯函�
   assert.equal(displayTitle({ title: null, name: '#abc12345' }), '#abc12345');
   assert.equal(displayTitle({}), '未命名会话');
   // 工作区 basename：Windows \ 与 POSIX / 通吃
-  assert.equal(basename('WORKSPACE\\plugins'), 'plugins');
+  assert.equal(basename('C:\\workspace\\plugins'), 'plugins');
   assert.equal(basename('/home/u/proj'), 'proj');
-  assert.equal(basename('WORKSPACE\\'), 'dsh');
+  assert.equal(basename('C:\\workspace\\dsh\\'), 'dsh');
   assert.equal(basename(''), null);
   assert.equal(basename(undefined), null);
   assert.equal(basename('plain'), 'plain');
