@@ -14,8 +14,8 @@
 ## 声明 `dsh.client` 就必须导出 `exports["./client"]`
 
 （知识库 `reference/subsystems/client-modules.md`）否则拖垮必需插件 client-modules、
-整个宿主启动失败回落无插件模式（0.2.0 实炸根因之二）。本插件纯 host 侧，0.2.1 起
-不再声明。
+整个宿主启动失败回落无插件模式（0.2.0 实炸根因之二）。本插件客户端半边由
+`exports["./client"]` 指向 `lib/client.js`，并与 `dsh.client` 声明同时提供。
 
 ## Desktop 宿主提供 webServer 服务
 
@@ -23,20 +23,16 @@ crash log 佐证：同 boot 内硬 `inject=['webServer','tools','systemPrompt']`
 dsh-plugin-agentos 激活成功、未进 waiting 列表；知识库 web-server.md「Electron 不使用
 本服务器」说的是 UI 装载方式，不是服务不存在。
 
-## 上游端点示例（0.4.1 起）
+## 上游端点与凭据示例
 
-- 真机测试配置指向 `open.bigmodel.cn`（本地配置；v0.20.2 起随包 cordis.patch.yml
-  缺省已中性化为 `example.invalid` 占位，真实端点迁 profile 层覆盖），
-  `upstreams[].rewrite` 把客户端的 `/v1/...`
-  改写为 GLM 版本路径（默认 `/api/coding/paas/v4` = 编码计划端点；普通 API key 把 `to`
-  改成 `/api/paas/v4`，装反会 401/403），模型实测可用 `glm-5.3-flash`。
-- key 两种给法（0.4.2 起）：`apiKeyEnv: GLM_API_KEY`（密文纪律首选）或 `apiKey` 内联
-  明文（本地测试便捷，⚠️ 随配置落盘）；两者皆缺该 upstream 按 §14.2 拒绝启用、调度端点
-  503 响亮失败。仓库根 `agentos.config.glm.json`（已 gitignore）是 standalone 真机测试
-  配置样例。
-- 选 GLM 弃 DeepSeek：GLM 账号并发上限低（≈5），网关 4 并发即可真实触发排队/429/AIMD
-  ——DeepSeek 200 并发压不出调度语义。
-- **单账号只开一个 upstream alias**（并发是 per-upstream 信号量，多 alias 会合计超限）。
+- 不同供应商的 OpenAI 兼容端点可能要求不同的 rewrite 路径；请以供应商当前文档为准，
+  不要把某个账号的编码计划端点当作通用默认值。随包 `cordis.patch.yml` 仅保留
+  `example.invalid` 占位与 mock 示例，真实端点写 profile 层覆盖。
+- key 两种给法（0.4.2 起）：`apiKeyEnv: <环境变量名>`（凭据纪律首选）或 `apiKey` 内联
+  明文（仅本地测试，⚠️ 随配置落盘）；两者皆缺该 upstream 按 §14.2 拒绝启用、调度端点
+  503 响亮失败。真实 standalone 配置应使用 `agentos.config.<名称>.json`，已被
+  `.gitignore` 覆盖。
+- 并发是 per-upstream 信号量；单账号只开一个 upstream alias，多 alias 会合计超限。
   `agentos.config.json` 的 `deepseek-main` 是 agentos-sim **mock 驱动**配置，别名沿用。
 
 ## 与其它 AgentOS 实例不可同 profile 同时当 primary 挂载
@@ -46,8 +42,8 @@ PLUGIN_ID 识别自身），后启动者按 §5.9 拒绝接管、降级 503。�
 
 ## Desktop 挂载形态与 pnpm 副本行为
 
-- 宿主实际加载的 desktop profile 是 `~\.dsh\profiles\desktop`（`DeepSeek Harness.exe`
-  启动参数第三项），插件以 `file:WORKSPACE/plugins/...` + bundles 挂载。
+- 宿主实际加载的 desktop profile 是 `~\.dsh\profiles\desktop`，插件可用绝对或相对
+  `file:` 依赖 + bundles 挂载；仓库内不记录作者本机路径。
 - **pnpm 对 `file:` 依赖不会自动刷新副本**：源码 rebuild 后需
   `Remove-Item -Recurse -Force node_modules\dsh-plugin-agentos` 再 `pnpm install`。
 

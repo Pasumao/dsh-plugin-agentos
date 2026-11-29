@@ -22,12 +22,12 @@
 Pure TypeScript: the gateway face has zero npm runtime dependencies (Node built-ins
 only); the hybrid channel face depends solely on `@deepseek-ai/dsh-llm` (declared in
 peerDependencies with the same range as engines.dsh, sharing the host instance at
-runtime, fail-open when absent; devDependencies pin 0.2.1-rc.5 for build and tests).
+runtime, fail-open when absent; devDependencies pin 0.2.2-rc.5 for build and tests).
 Design doc [`DESIGN.md`](DESIGN.md) (v2.4,
 the single source of semantic truth) · code map [`设计说明.md`](设计说明.md) ·
 per-version history [`CHANGELOG.md`](CHANGELOG.md).
 
-## Highlights
+## Features
 
 - **Scheduling kernel**: global concurrency semaphore + high/normal/batch three-queue
   DRR fair scheduling (starve-aging) + adaptive deadlines + watchdog; Gate1/Gate2
@@ -68,7 +68,8 @@ per-version history [`CHANGELOG.md`](CHANGELOG.md).
   instance at runtime. The gateway face is verified on 0.2.0-rc.2, but installing on
   0.2.0 is rejected by the compatibility gate and needs an explicit `allow-version`
   exemption.
-- **Get the source**: `git clone https://github.com/Pasumao/dsh-plugin-agentos.git` (after the npm first release, `npm i dsh-plugin-agentos` works too — 0.21.0 is the first published version; mount the plugin via a profile `link:`/`file:` dependency, see below).
+- **Get the source**: `git clone https://github.com/Pasumao/dsh-plugin-agentos.git`; install from npm:
+  `npm i dsh-plugin-agentos`. Mount the plugin via a profile `link:`/`file:` dependency, see below.
 - **Plugin mount**: add the package to your profile dependencies, then add
   `"dsh-plugin-agentos"` to `dsh.profile.bundles` — the bundled `cordis.patch.yml`
   applies the mount config (neutral defaults + upstream example). Personal config
@@ -131,7 +132,7 @@ up); high/normal/batch sub-queues live inside one alias, no second alias needed.
 
 | Behavior | Target | Credentials |
 |---|---|---|
-| Scheduling forward (core) | **Only the upstream baseUrl you configure** | That upstream's credentials (resolved per request) |
+| Scheduling forward (core) | **Only the upstream baseUrl you configure** | Credentials resolved at startup and sent with each request |
 | Hybrid channel execution | **No egress** — in-process delegation through dsh's own provider stack | Keys stay in dsh credentials |
 | Singleton probe / panel data / audit | 127.0.0.1 loopback + local log dir | None |
 
@@ -139,7 +140,7 @@ up); high/normal/batch sub-queues live inside one alias, no second alias needed.
 
 - **790 tests / 67 files** green, plus four assertion suites: selfcheck 15 +
   smoke 29 + shellcheck 21 + mix-shell-check 25;
-- Real-machine GLM (low-concurrency account) at 10-way concurrency exercised the full
+- A real low-concurrency upstream account at 10-way concurrency exercised the full
   scheduling semantics: queuing / 429 absorption / AIMD shrink / pool migration /
   panel views;
 - agentos-sim testbed E2-a semaphore scenario PASS: interactive-idle P95 added
@@ -147,9 +148,9 @@ up); high/normal/batch sub-queues live inside one alias, no second alias needed.
 
 ## Known limits (honesty clauses)
 
-- The hybrid channel face is verified on dsh 0.2.1-rc.x only (gateway face verified
-  on 0.2.0-rc.2 — but installing on 0.2.0 is rejected by the engines compatibility
-  gate and needs an explicit `allow-version` exemption).
+- The hybrid channel face is verified on dsh 0.2.1-rc.x and 0.2.2-rc.5 (gateway face
+  verified on 0.2.0-rc.2 — but installing on 0.2.0 is rejected by the engines
+  compatibility gate and needs an explicit `allow-version` exemption).
 - pi-ai direct providers don't send `x-agentos-session` yet ⇒ session-domain fairness
   degrades to identity-key granularity there (account-domain fairness unaffected).
 - Two AgentOS instances on one profile share port 8391 and recognize each other as

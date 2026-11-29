@@ -15,7 +15,7 @@
 ## 常用命令（全部仓库根运行）
 
 ```bash
-npm install                        # devDeps（typescript + @types/node）
+npm install                        # devDeps（typescript + @types/node + dsh-llm/schemastery 宿主真版钉）
 npm run build                      # tsc → dist/（改 src/ 后必须）
 npm run selfcheck                  # 15 项断言（含 lib 零 @deepseek-ai/* import 机检）
 npm run smoke                      # 29 项网关断言
@@ -53,8 +53,8 @@ npm run test:node                  # 全量单测（67 文件 / 790 用例）
 
 1. **严禁双挂载**：插件经 `dsh.profile.bundles` 进场（自带 patch 自注册）后，profile 层
    不得再 insert 同 id——`duplicate loader entry id` 启动即崩。
-2. **密钥纪律**：真实凭据不进任何入库文件（`agentos.config.glm.json`、
-   `gateway-token.txt` 已 gitignore；`agentos.config.json` 是 mock 形态示例）；优先
+2. **密钥纪律**：真实凭据不进任何入库文件（`agentos.config.*.json`、
+   `gateway-token.txt` 与运行态文件已 gitignore；`agentos.config.json` 是 mock 形态示例）；优先
    `apiKeyEnv`，内联 `apiKey` 仅本地测试；`agentos-upstreams.json` 落盘 0600。
 3. **冻结区**：`DESIGN.md` 的语义条款（§5 网关 / §14 配置 / §27 验收）不随代码改动顺手
    改——语义变更走设计修订，并在 CHANGELOG 记录漂移与理由。
@@ -72,8 +72,8 @@ npm run test:node                  # 全量单测（67 文件 / 790 用例）
   验证口径）。
 - tag 一律 `v0.x.y` 形态（勿混用无 v 前缀）。
 - `npm publish` 前 `npm pack --dry-run` 核对 `files` 字段（含 `dist`、`lib`、`scripts`、
-  `docs`、`cordis.patch.yml`、config 示例；**不含** DESIGN.md/设计说明.md——内部
-  文档不随包分发）。
+  `docs`、`cordis.patch.yml`、config 示例；**不含** DESIGN.md/设计说明.md——设计文档
+  只在仓库内提供，不随 npm 包分发）。
 - README 变更后对照 `docs/发布评分规范.md`（工作区级文档，不在本仓库）逐项核对。
 
 ## 已知行为边界（别把它们当 bug 修）

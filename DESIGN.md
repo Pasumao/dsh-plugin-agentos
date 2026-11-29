@@ -4,11 +4,11 @@
 >
 > **项目**：`dsh-plugin-agentos`（本仓库；AgentOS 为项目代号，目录/包名按插件规范全小写）。
 >
-> **本文版本**：**v2.4 全文整理版**（2026-10-24）。机制内容代际为设计谱系 v2.3（v2.0 初稿 → v2.1 可行性分析 → v2.2 子智能体思想实验 → v2.3 验证方案回写 + 三轮对标复核）；v2.4 轮按「已完成从简、未完成保详」全文整理：§13.1/§14 按 TS 实况重写、审计登记册入册（§29.5）、路线图定版为批 A–E（§30.1）。完整修订史见**附录 C**。前身 `WORKSPACE\DSH_AGENTOS_DESIGN.md`（总整理版 v1.3）及四份前身文档的内容已全部并入本文，工作区原件已退役。
+> **本文版本**：**v2.4 全文整理版**（2026-10-24）。机制内容代际为设计谱系 v2.3（v2.0 初稿 → v2.1 可行性分析 → v2.2 子智能体思想实验 → v2.3 验证方案回写 + 三轮对标复核）；v2.4 轮按「已完成从简、未完成保详」全文整理：§13.1/§14 按 TS 实况重写、审计登记册入册（§29.5）、路线图定版为批 A–E（§30.1）。完整修订史见**附录 C**。前身 `工作区根目录\DSH_AGENTOS_DESIGN.md`（总整理版 v1.3）及四份前身文档的内容已全部并入本文，工作区原件已退役。
 >
 > **配套文档**：[`设计说明.md`](设计说明.md)——「设计条款 ↔ 代码文件/函数」对照地图、各版本批次映射、v2.3↔TS 全量审计登记原件（22 条逐条编号）；本仓库 [`README.md`](README.md)——面向使用者的安装与配置。机制语义、设计理由、验收判据**一律以本文为准**。
 >
-> **环境**：DSH Desktop（cordis 4.0.4；**实证宿主最高 0.2.1-rc.5**，0.2.0-rc.2 为本文早期基线），工作区 `WORKSPACE`，Windows 10，Node ≥ 21（与 engines.node 一致；当前 v24）。
+> **环境**：DSH Desktop（cordis 4.0.4；**实证宿主最高 0.2.1-rc.5**，0.2.0-rc.2 为本文早期基线），工作区 `工作区根目录`，Windows 10，Node ≥ 21（与 engines.node 一致；当前 v24）。
 >
 > **当前状态速览**（详见 §4 与 §29.5/§30.1）：
 > - ✅ **代码侧至 v0.10.0 全部落地**：P0.5 测试床 + E1–E10 基线（13 PASS）+ P1/P2/P2.5 网关全机制 + P4–P8 内核与壳接线（console/mem/taskmgr/遥测/总线/预算/对账/哨兵/纪律段/工具面/客户端面板）——全量回归 **675 测试 + selfcheck 15 + smoke 29 + shellcheck 21 全绿**（675 为历史数，最新见 CHANGELOG/README；672 为 v0.10.0 提交基线，+3 属真机修正批）；
@@ -194,7 +194,7 @@ agentos-sim 测试床（§24）对上述问题模型做了机判复现（详见 
 | 审计登记 | 📋 22 条（高×2/中×9/低×11） | v0.10.0 修 4、v2.4 清文档债 3，余 15 条；§29.5 逐条 |
 | E15/E16/P3 终验收 | ⏸ 依赖批 B（用户重启链） | §30.1 |
 
-材料地图：本文为唯一设计事实来源，收录了四份前身文档（设计书 v2.2 / 验证方案 / 兼容性分析 / HiveMind 对标复核）与三轮对标复核的全部结论（修订史见附录 C）；代码落点对照见 [`设计说明.md`](设计说明.md)；验证地基见 `WORKSPACE\agentos-sim\`（§24）；逐项索引见附录 B。
+材料地图：本文为唯一设计事实来源，收录了四份前身文档（设计书 v2.2 / 验证方案 / 兼容性分析 / HiveMind 对标复核）与三轮对标复核的全部结论（修订史见附录 C）；代码落点对照见 [`设计说明.md`](设计说明.md)；验证地基见 `工作区根目录\agentos-sim\`（§24）；逐项索引见附录 B。
 
 ---
 
@@ -731,10 +731,10 @@ OS 类比：任务管理器/进程表。**阶段 P5——内核+壳接线完成�
 
 ```
 dsh-plugin-agentos/
-├── package.json            # peerDependencies: @deepseek-ai/cordis ^4.0.4；dependencies:
-│                           #   @deepseek-ai/dsh-llm（v0.20.0 起混合通道面专用、动态 import +
-│                           #   缺席 fail-open——网关面仍零运行时依赖，§13.5）；
-│                           #   bin: agentos-gateway → dist/gateway/index.js；main → dist/index.js
+├── package.json            # peerDependencies: @deepseek-ai/dsh-llm（区间随 engines.dsh）+
+│                           #   @deepseek-ai/schemastery（Config schema 官方化）；cordis peer/dev
+│                           #   已删（2026-11-28 体检：全仓零 import）；devDependencies 钉宿主真版
+│                           #   供测试；bin: agentos-gateway → dist/gateway/index.js；main → dist/index.js
 ├── cordis.patch.yml        # 自注册进 bundles；挂载态配置块（port/upstreams/logDir 等）
 ├── DESIGN.md / 设计说明.md / README.md / CHANGELOG.md / VERSION
 ├── agentos.config.json     # standalone CLI 示例配置（另有 .glm.json 变体）
@@ -965,7 +965,7 @@ dsh-plugin-agentos/
 ### 14.3 生效语义与热更边界
 
 > **收窄定版（⑤ 销账，2026-10-25）**：旧表把十余键笼统列为「热更」，与实现不符——TS 版实际热切面 = **admin 白名单 6 键**（内置 4 + 壳层预算 2；**v0.11.0 未新增任何 admin 热切键**——`gateway.{min,max}Concurrency` 与 per-upstream 三键带拒启/交叉机检语义，热切会漂移验收口径，刻意不进 seam）。其余配置键一律走「宿主 Config 表单改 → 插件重载（apply 重跑 = 网关重建）」或重启生效。**拍板：收窄回写、不做逐键补 applier**——理由：热更面越大验收面越大（每个热切键都要进 `/scheduler/admin/config` 白名单机检、207 多态收敛与非法值逐条拒绝的测试面），收窄是安全侧；后续确需扩面时按 §29.4-16 `registerAdminApplier` seam 逐键立项，不走隐式热更。
-> **扩面第一次（v0.18.0，用户拍板）**：+ `gateway.concurrency`（内置第五键，合计 7 键）——并发核心数 = 最依赖用户自家上游厂商账号真实上限的参数（低并发账号、DeepSeek 远高于此），只有「改配置文件+重启」一条路不合理。按预留的 seam 逐键立项路径落地：per-upstream `baseConcurrency` 显式覆盖者跳过（容量意图优先，§14 语义与 rpm 同款）、运行时值不回写配置文件（重启回配置值，验收口径不漂移）、快照透出 `concurrency/aimdMin/aimdMax` 现值（面板显示真值）、filler 档 `forceC` 即时钉核 / guardian 档只改界（AIMD 探测语义保持）。
+> **扩面第一次（v0.18.0，用户拍板）**：+ `gateway.concurrency`（内置第五键，合计 7 键）——并发核心数 = 最依赖用户自家上游厂商账号真实上限的参数（不同供应商账号额度差异很大），只有「改配置文件+重启」一条路不合理。按预留的 seam 逐键立项路径落地：per-upstream `baseConcurrency` 显式覆盖者跳过（容量意图优先，§14 语义与 rpm 同款）、运行时值不回写配置文件（重启回配置值，验收口径不漂移）、快照透出 `concurrency/aimdMin/aimdMax` 现值（面板显示真值）、filler 档 `forceC` 即时钉核 / guardian 档只改界（AIMD 探测语义保持）。
 
 | 类别 | 键 | 生效方式 |
 |---|---|---|
@@ -1184,7 +1184,7 @@ dsh-plugin-agentos/
 
 ## 24. agentos-sim 测试床
 
-**状态：✅ 已建成（P0.5，2026-10-09）**，位于 `WORKSPACE\agentos-sim\`。零 npm 依赖（只用 `node:` 内置模块），Node ≥ 18。接口唯一基准 `CONTRACT.md`（改任何组件先改它）。
+**状态：✅ 已建成（P0.5，2026-10-09）**，位于 `工作区根目录\agentos-sim\`。零 npm 依赖（只用 `node:` 内置模块），Node ≥ 18。接口唯一基准 `CONTRACT.md`（改任何组件先改它）。
 
 ### 24.1 组件
 
@@ -1458,7 +1458,7 @@ node assert.mjs --exp E2-a --mock http://127.0.0.1:9001 --report <绝对路径>/
 - 发版三件套纪律（v0.9.0 VERSION 漏升教训；AG-32 单源化后收口为两件套 + 生成物）：`VERSION` 文件 + `package.json` **同步**升版（`src/version.gen.ts` 由 `scripts/gen-version.mjs` 在 build 前生成，勿手改）；CHANGELOG 条目 + 设计说明批次映射 + §4 状态行同步。
 
 **批 B｜用户操作解锁链（一次重启解锁全部真机门）**
-1. **重挂副本三件套**：删 profile `node_modules/dsh-plugin-agentos` → `pnpm install` → check-profile 自检通过再重启；
+1. **重挂副本两件**：删 profile `node_modules/dsh-plugin-agentos` → `pnpm install` 再重启（check-profile 自检脚本已随工作区 scripts/ 移除，此步作废）；
 2. 重启 desktop，启动日志逐条核对：无 `skipping profile bundle`、无 `duplicate loader entry id`（E14 人工判据①）；
 3. **真机门序列**：`e14-doctor --base <GUI端口>`（双基址）→ E11 八格（修正版判据，worksheet 判定回填）→ E12/E13 真机核验（P4–P8 各 ◐ 验收项随此收口）→ E8 插件形态对比轮；
 4. **M3/M8-live（M4/M5 同批）**：改 live provider 配置**须用户点头**（`docs/m3-m8-live-pack.md`）——M3 是 identityOf 默认档（F1/F7）终裁点；
@@ -1531,16 +1531,16 @@ node assert.mjs --exp E2-a --mock http://127.0.0.1:9001 --report <绝对路径>/
 | 本设计书 | 本仓库 `DESIGN.md` | 唯一设计事实来源（v2.4 全文整理版 + v2.4.1 定版批） |
 | 设计 ↔ 代码对照 | 本仓库 [`设计说明.md`](设计说明.md) | 设计条款落点、各版本批次映射、**v0.10.0 审计登记原件（§29.5 的逐条编号来源）** |
 | 变更日志 | 本仓库 `CHANGELOG.md` | v0.6.0 起逐版条目（更早见 docs/CHANGELOG-legacy.md） |
-| 插件仓库 | `WORKSPACE\plugins\dsh-plugin-agentos\`（本地 git，**无远程未发布 npm**） | desktop profile 以 `file:` + bundles 挂载；rebuild 后须删 profile `node_modules/` 副本再 `pnpm install` |
-| 测试床 | `WORKSPACE\agentos-sim\`（`CONTRACT.md` / `README.md` 为入口） | 零依赖可复跑；E1–E10 场景 + 断言器 |
+| 插件仓库 | 本仓库（公开 Git 仓库；npm 最新版以 registry 为准） | desktop profile 以 `file:` + bundles 挂载；rebuild 后须删 profile `node_modules/` 副本再 `pnpm install` |
+| 测试床 | `工作区根目录\agentos-sim\`（`CONTRACT.md` / `README.md` 为入口） | 零依赖可复跑；E1–E10 场景 + 断言器 |
 | E1/E2–E10 实测 | `agentos-sim/reports/E1-RUNLOG.md`、`E2-E10-RUNLOG.md` + verdict/stats JSON | 全记录（含调参与集成 bug 修复） |
 | M 系列实测 | `agentos-sim/m-results/`（results md + raw json + 复跑脚本） | M1/M2/M6/M7/M9 已测（27 请求，脱敏）；M3/M4/M5/M8-live 待批 B |
 | E 系真机门套件 | 本仓库 `docs/e-gates.md`、`docs/e-series-device-checklist.md` + `scripts/e-gates/` | E11 八格装配采证 / E14 双基址机判 / preflight；执行单含人工判据 |
 | E11 采证产物 | 本仓库 `reports/e11-runs/`（9 格）+ `reports/e11-worksheet.md` | 2026-10-21 真实进程网关侧采证；判定列待批 B 回填 |
 | 实现笔记 | 本仓库 `docs/*-notes.md`（p2b/telemetry/rt3/shadow-seq/budget-enforce/budget-limits 等） | 各批次机制拍板记录；`docs/e-gates.md` 亦有判据修订注 |
-| dsh 插件规范 | `WORKSPACE\plugins\README.md` + `WORKSPACE\docs\发布评分规范.md` | 工程规范、发布流程、互引纪律 |
+| dsh 插件规范 | `工作区根目录\plugins\README.md` + `工作区根目录\docs\发布评分规范.md` | 工程规范、发布流程、互引纪律 |
 
-**历史材料去向说明**：四份前身文档（设计书 v2.2 `DSH_AGENT_CONCURRENCY_SCHEDULER_DESIGN.md`、验证方案 `…_VALIDATION_PLAN.md`、兼容性分析 `…_COMPAT_ANALYSIS.md`、HiveMind 对标复核 `DSH_AGENTOS_VS_HIVEMIND.md`）、第三轮审计记录 `DSH_AGENTOS_AUDIT_v1.3.md` 与 SAGA/HiveMind 调研目录（`docs/对标调研/`，含论文全文与仓库克隆）的内容均已并入本文对应章节（§12/§20–§22/§25–§28 与附录 C），原件已从工作区移除。前身总整理版 `WORKSPACE\DSH_AGENTOS_DESIGN.md`（v1.3）内容已全部并入本文（其引用的上述前身文档现只存在于本文存档）——**已被本文取代，可删除**。两篇论文本体：SAGA arXiv 2605.00528、HiveMind arXiv 2604.17111（官方仓库 github.com/jayluxferro/hivemind，MIT，本地曾克隆 commit 5393713）。
+**历史材料去向说明**：四份前身文档（设计书 v2.2 `DSH_AGENT_CONCURRENCY_SCHEDULER_DESIGN.md`、验证方案 `…_VALIDATION_PLAN.md`、兼容性分析 `…_COMPAT_ANALYSIS.md`、HiveMind 对标复核 `DSH_AGENTOS_VS_HIVEMIND.md`）、第三轮审计记录 `DSH_AGENTOS_AUDIT_v1.3.md` 与 SAGA/HiveMind 调研目录（`docs/对标调研/`，含论文全文与仓库克隆）的内容均已并入本文对应章节（§12/§20–§22/§25–§28 与附录 C），原件已从工作区移除。前身总整理版 `工作区根目录\DSH_AGENTOS_DESIGN.md`（v1.3）内容已全部并入本文（其引用的上述前身文档现只存在于本文存档）——**已被本文取代，可删除**。两篇论文本体：SAGA arXiv 2605.00528、HiveMind arXiv 2604.17111（官方仓库 github.com/jayluxferro/hivemind，MIT，本地曾克隆 commit 5393713）。
 
 # 附录 C. 修订史
 
@@ -1563,7 +1563,7 @@ node assert.mjs --exp E2-a --mock http://127.0.0.1:9001 --report <绝对路径>/
 
 # 附录 D. 有意偏离记录（2026-11-23 审计）
 
-> 出处：`WORKSPACE\docs\agentos全方位校对报告-2026-11-23.md` P2-4/P2-5。本节是设计修订
+> 出处：`工作区根目录\docs\agentos全方位校对报告-2026-11-23.md` P2-4/P2-5。本节是设计修订
 > 记录（备案现状与理由），不改 §5/§14/§27 的既有语义条款。
 
 - **配置体系双层契约：官方 schemastery Config（形状层）+ 手写 normalizeConfig（语义层）**

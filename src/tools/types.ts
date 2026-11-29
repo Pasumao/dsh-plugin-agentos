@@ -2,7 +2,7 @@
  * tools/types.ts — console＿＊ 工具面 + steer 回投 + 归档互锁/GC 接线件的
  * 结构化契约（设计书 §8.1/§8.2/§8.3 壳后半）。
  *
- * 零依赖惯例（KB §2.1 + WORKSPACE\plugins\README.md）：工具用**原始 JSON Schema
+ * 零依赖惯例（KB §2.1 + 工作区插件规范）：工具用**原始 JSON Schema
  * definition** 形状注册（ctx.tools.register 原生通道）——自动享受权限闸门
  *（tools/pre-execute，windows-guard 同闸）、context-trim 门控、工具展示层；
  * 不 import ＠deepseek-ai/*。

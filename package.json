@@ -71,12 +71,10 @@
   },
   "license": "MIT",
   "peerDependencies": {
-    "@deepseek-ai/cordis": "^4.0.4",
     "@deepseek-ai/dsh-llm": ">=0.2.1-rc.3 <0.2.2-0 || >=0.2.2-rc.0 <0.2.3-0",
     "@deepseek-ai/schemastery": "^3.18.5"
   },
   "devDependencies": {
-    "@deepseek-ai/cordis": "4.1.0",
     "@deepseek-ai/dsh-llm": "0.2.2-rc.5",
     "@deepseek-ai/schemastery": "3.19.0",
     "typescript": "^5.5.0",

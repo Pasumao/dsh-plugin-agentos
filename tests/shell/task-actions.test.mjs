@@ -134,10 +134,12 @@ test('admin-set 白名单桥：白名单外键拒绝、网关缺席拒绝、在�
 test('kill-subagent：sess: 前缀剥壳 + agent 不在场响亮失败', async () => {
   {
     let cancelled = null;
-    const { deps } = makeDeps({ deps: { agentsGet: (id) => { cancelled = id; return { cancel: () => {} }; } } });
+    let cancelCause = null;
+    const { deps } = makeDeps({ deps: { agentsGet: (id) => { cancelled = id; return { cancel: (cause) => { cancelCause = cause; } }; } } });
     const r = await act(createTaskActions(deps), 'kill-subagent', 'sess:abc-123');
     assert.equal(r.ok, true);
     assert.equal(cancelled, 'abc-123', 'sess: 前缀剥壳后取消子会话');
+    assert.deepEqual(cancelCause, { kind: 'user' }, 'cause 必须是封闭联合对象（dsh 0.2.2-rc.5 字符串 cause 落 assertNever）');
   }
   {
     const { deps } = makeDeps({});

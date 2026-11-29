@@ -2,7 +2,7 @@
  * client.test.mjs — 免构建客户端面板 lib/client.js 单测（全局 shim，零浏览器）
  *
  * 测试 ↔ 设计条款对照（DESIGN.md §10.2 / wire 契约 src/taskmgr/types.ts /
- * WORKSPACE\plugins\README.md 免构建 client.js 惯例 / KB §3.2 slots）：
+ * 工作区插件免构建 client.js 惯例 / KB §3.2 slots）：
  *   1  README   ModuleLoader 注册：恰一次 load、id='dsh-plugin-agentos'、factory 函数
  *   2  README   factory 返回 module.exports：apply 函数 + inject=['slots'] + __internals
  *   3  README   require 白名单：factory 只 require 'react'

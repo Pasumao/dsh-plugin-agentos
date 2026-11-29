@@ -7,7 +7,7 @@
  *
  * 条款 ↔ 契约对照（DESIGN §10 / §29.4-18）：
  *   §10.1 数据源（五源聚合，事件驱动不轮询——轮询节奏由壳层 publisher 承担）
- *     会话列表/状态   ctx.sessionQuery.listSessions() + ctx.agents.list()/roots()
+ *     会话列表/状态   ctx.sessionQuery.listSessions() + ctx.agents.list()（0.2.2-rc.5 注册表无 roots()）
  *     子代理树        父子关系由壳层注入（agents ownership / session header 谱系）
  *     在途/排队/容量  网关 GET /scheduler/stats（upstreams.<id>.busy/sem/queues）
  *     console job     ConsoleHost.listJobs()

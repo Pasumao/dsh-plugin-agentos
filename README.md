@@ -20,11 +20,11 @@
 
 纯 TypeScript：网关面零 npm 运行时依赖（仅 `node:` 内置模块）；混合通道面唯一依赖
 `@deepseek-ai/dsh-llm`（peerDependencies 声明、区间与 engines.dsh 一致，运行时共享
-宿主实例，缺席 fail-open；devDependencies 钉 0.2.1-rc.5 供编译与测试）。设计文档
+宿主实例，缺席 fail-open；devDependencies 钉 0.2.2-rc.5 供编译与测试）。设计文档
 [`DESIGN.md`](DESIGN.md)（v2.4，唯一语义事实来源）· 代码对照
 [`设计说明.md`](设计说明.md) · 逐版发行史 [`CHANGELOG.md`](CHANGELOG.md)。
 
-## 亮点
+## 功能
 
 - **调度内核**：全局并发信号量 + high/normal/batch 三队列 DRR 公平调度（starve-aging
   防饿死）+ 自适应 deadline + watchdog；Gate1/Gate2 透明重试，429 吸收/搁置/透传三态
@@ -55,7 +55,8 @@
   混合通道面依赖 `@deepseek-ai/dsh-llm`：peerDependencies 区间与 engines 一致 +
   devDependencies 钉 0.2.2-rc.5 供测试，运行时共享宿主实例。网关面在 0.2.0-rc.2
   实测可用，但 0.2.0 安装会被兼容闸门拒，需 `allow-version` 显式豁免。
-- **获取源码**：`git clone https://github.com/Pasumao/dsh-plugin-agentos.git`（npm 首发后亦可 `npm i dsh-plugin-agentos`，0.21.0 为首发版；插件本体经 profile `link:`/`file:` 依赖挂载，见下）。
+- **获取源码**：`git clone https://github.com/Pasumao/dsh-plugin-agentos.git`；npm 安装：
+  `npm i dsh-plugin-agentos`。插件本体经 profile `link:`/`file:` 依赖挂载，见下。
 - **插件挂载**：profile 依赖加入本包后，`dsh.profile.bundles` 加 `"dsh-plugin-agentos"`
   ——挂载配置由插件自带 `cordis.patch.yml` 自动应用（中性缺省 + 上游示例）。个人化
   配置在 **profile 层** `cordis.patch.yml` 写 `- id: dsh-plugin-agentos` + `config:`
@@ -112,7 +113,7 @@ high/normal/batch 子队列照常生效，无需第二个 alias。
 
 | 行为 | 出网目标 | 携带凭据 |
 |---|---|---|
-| 调度转发（核心功能） | **仅你在配置里填写的 upstream baseUrl** | 该 upstream 配置的凭据（按请求解析） |
+| 调度转发（核心功能） | **仅你在配置里填写的 upstream baseUrl** | 启动期解析的凭据，随请求发送 |
 | 混合通道执行 | **不出网**——进程内委托 dsh 自身 provider 链路 | 密钥不出 dsh credentials |
 | 单例探活 / 面板数据 / 审计落盘 | 127.0.0.1 loopback + 本地日志目录 | 无 |
 
@@ -120,14 +121,14 @@ high/normal/batch 子队列照常生效，无需第二个 alias。
 
 - 单测 **790 用例 / 67 文件**全绿，外加断言面四件套：selfcheck 15 + smoke 29 +
   shellcheck 21 + mix-shell-check 25；
-- 真实上游（低并发账号）十并发实测全链调度语义：排队 / 429 吸收 / AIMD 降容 /
+- 真实低并发上游账号十并发实测全链调度语义：排队 / 429 吸收 / AIMD 降容 /
   池迁移 / 面板口径；
 - agentos-sim 测试床 E2-a 信号量场景 PASS：交互空闲档 P95 附加延迟 **193ms**
   （判据 2000ms）。
 
 ## 已知边界（诚实条款）
 
-- 混合通道面仅在 dsh 0.2.1-rc.x 验证，未在 0.2.0 验证（网关面 0.2.0-rc.2 实测可用，
+- 混合通道面已在 dsh 0.2.1-rc.x 与 0.2.2-rc.5 验证（网关面 0.2.0-rc.2 实测可用，
   但 0.2.0 安装会被 engines 兼容闸门拒，需 `allow-version` 显式豁免）。
 - pi-ai provider 直连暂不带 `x-agentos-session` 头 ⇒ 该路径会话域公平降级为按身份键
   记（账号域公平不受影响）。

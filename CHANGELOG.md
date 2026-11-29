@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.22.0（官方化深修批 2026-11-23：配置/持久化迁官方通道 + 0.2.2 前向兼容，npm 待发）
+## 0.22.0（官方化深修批 2026-11-23：配置/持久化迁官方通道 + 0.2.2 前向兼容）
 
 > 依据官方文档（dev-kb 当日同步上游 4b399c3）对审计遗留三项的重点修复，git
 > worktree 三批并行（E 配置 / F 持久化 / G 前向兼容）+ 主代理合并验证。
@@ -47,10 +47,25 @@
   附录 D 两条偏离记录更新为已落地形态；README 中英/AGENTS 测试数与兼容区间刷新。
 - **待真机目检（重启 desktop 后）**：设置页 AgentOS 表单投影、面板样式无重复节点、
   storage 缺席回退路径（desktop 现状）。
+- **收尾体检补记（2026-11-28，现代化收尾批，随本版并入）**：
+  ① 真缺陷——taskmgr「终止子代理」向宿主 `agent.cancel()` 传字符串 cause
+  `'agentos-taskmgr:kill-subagent'`；dsh 0.2.2-rc.5 的 `AgentCancelCause` 是封闭
+  对象联合 `{kind:'user'|'parent'|'hook'|'disposed'}`，字符串 cause 落
+  dsh-agent-loop `abortedCancelCause()` 的 `assertNever` 抛 `unreachable variant`
+  （rc.5 dsh-session / dsh-agent 类型实证）。改传 `{ kind: 'user' }`（面板 kill =
+  用户发起），deps 类型面同步收窄为封闭联合，测试锁定 cause 形状。② package.json
+  删 `@deepseek-ai/cordis` peer+dev（体检：全仓零 import；兼容闸门也不参与 cordis
+  peer）。③ taskmgr/types.ts 数据源注释去掉 rc.5 注册表不存在的 `roots()`。
+  ④ 文档过时事实清理：DESIGN 批 B / e-series-device-checklist 不再引用已删除的
+  `工作区根目录\scripts\check-profile.mjs`；DESIGN §13.1 布局图的 package.json peer
+  描述对齐现状；AGENTS devDeps 说明补全。
+  ⑤ 公开前卫生：`.gitignore` 覆盖真实 standalone 配置、上游覆盖表、审计日志与
+  `.env`；README / SECURITY / host-differences 统一凭据启动期解析口径，移除作者
+  本机路径、本地上游账号与未发布状态描述；DESIGN 保持语义条款不变。
 
 ## 0.21.2（审计对齐批 2026-11-23：dev-kb 知识库全方位校对后的修复批；未单独发布，随 0.22.0 纳入发布列车）
 
-> 依据：`WORKSPACE\docs\agentos全方位校对报告-2026-11-23.md`（基准 = dev-kb 同步至
+> 依据：`工作区根目录\docs\agentos全方位校对报告-2026-11-23.md`（基准 = dev-kb 同步至
 > 官方上游 master 4b399c3 的规范面）。git worktree 三批并行修复 + 主代理合并验证。
 > 0.2.2 适配（路由 auth 显式声明 / LlmError.fromFailure / 客户端 bundle 元数据）
 > 不在本批——engines 上界收紧后由兼容闸门挡住，适配批另行排期。
@@ -456,7 +471,7 @@
   lifecycle.test.mjs` 断言 id 非空字符串 + role 'user'（回归锁定）。
 - **验证**：`npm run build` + `npm run selfcheck`（15 项）+ `node --test
   tests/p5b/lifecycle.test.mjs`（8/8）全绿；历史坏会话已用一次性脚本补
-  id/role 修复（原件备份 `WORKSPACE\session-repair\backups\`，全盘 280 会话复扫 0 坏点）；
+  id/role 修复（原件备份 `工作区根目录\session-repair\backups\`，全盘 280 会话复扫 0 坏点）；
   desktop profile `file:` 陈旧副本（0.20.0）已删并 `pnpm install` 刷新为 0.20.4。
 
 ## 0.20.3（门面装修批：README 按头部仓门面公式重构 + agent 入仓文档 + docs 编号导读）
@@ -602,7 +617,7 @@
   单例探活——共享 logDir 下每个 client boot 都覆写主实例真实 token。落盘与 stderr
   自曝移到 listen 确认 primary 之后（两条 client 路径都在落盘前 return）。
 - **🟠 A-D4 filler 档 429 并发域仍乘减 sem（设计违反）**：`report429`/`onConcurrency429`
-  并发域分支无 policy 判别——GLM 账号 429 风暴照样把 filler 钉满的 maxC 打塌回
+  并发域分支无 policy 判别——低并发账号 429 风暴照样把 filler 钉满的 maxC 打塌回
   minC（v0.15.0 反塌缩残余面，核验实证 4→1）。现在 filler 三通道（timeout/延迟/
   并发域 429）**全部只记账容忍**（归因 action='tolerated'、trace `429-concurrency-
   tolerated`、计数不变）；速率域 429 照常委托令牌桶（RPM 是另一维资源）。
@@ -861,7 +876,7 @@
   `effectiveSemLimit = min(unit.semLimit(), cap) = min(concurrency, 1) = 1` ⇒ 泵循环
   `while (unit.busy < effectiveSemLimit)` **任意时刻在途 ≤1**——10 子代理请求全串行，
   `concurrency=5`/filler/AIMD 全被这一层压死。
-- **真机证据链**（`DSH_HOME\agentos\scheduler.ndjson` + 2026-10-30 两轮实测）：
+- **真机证据链**（`用户 DSH 数据目录\agentos\scheduler.ndjson` + 2026-10-30 两轮实测）：
   ① 21:26 压测「面板只有一个核心亮」（busy ≤1）当时归因 AIMD 塌缩，实为 cap=1 常驻地板
   （AIMD 只是叠加项）；② 22:12–22:26 filler/5 核生效后的验证轮：36 请求 20 ok /
   7 WATCHDOG / 9 QUEUE_TIMEOUT（44% 失败）、排队中位 14.1s / max 143.3s——5 真并发槽
@@ -890,7 +905,7 @@
 ## 0.15.0（AOSched-3 调度器重设计批 — filler 策略档）
 
 > 2026-10-30：以 10 并发压测 + 面板「只有一个核心」排查定档的重设计批。诊断与设计：
-> `WORKSPACE\agentos-test-20261030-2126\DIAGNOSIS.md` / `SCHEDULER-V3-DESIGN.md` / `sim-results.md`。
+> `工作区根目录\agentos-test-20261030-2126\DIAGNOSIS.md` / `SCHEDULER-V3-DESIGN.md` / `sim-results.md`。
 > 根因链：上游 60s 挂起 → watchdog 杀 → **AIMD 通道一 timeout 乘减 sem 4→2→1**（aimd.ts
 > `onTimeout()`）→ 深队列自锁（avgQ 50s）→ fixed 60s T1 硬顶误杀队尾 16 条 → dsh 透明
 > 重试掩盖。stats `sem:4` 与 `aimd.current:1` 口径分裂使面板核数失真。
@@ -920,7 +935,7 @@
 
 > 2026-10-30：以 10 并发子代理实测（163 请求：29% QUEUE_TIMEOUT、中位排队 16.5s、
 > 10 子代理塌缩成 1 个 `pfx:` 身份）定档的修复批。分析报告：
-> `WORKSPACE\agentos-test-20261030\agentos-analysis.md`。
+> `工作区根目录\agentos-test-20261030\agentos-analysis.md`。
 
 - **身份塌缩（网关侧，根因三治本第一步）**：`src/gateway.ts` 新增 `sessionSaltOf()`——
   请求带 `x-agentos-session`（首选）/`x-deepseek-harness-session-id`（兼容）头且身份
@@ -1504,22 +1519,19 @@
   空串丢弃。⚠️ 内联 key 会随配置文件落盘（profile 副本/仓库）——本地测试便捷形态，
   生产挂载仍建议 apiKeyEnv。
 - **真实上游首打（standalone 网关 + gitignore 的 `agentos.config.glm.json`）**：
-  本地测试使用供应商文档中的 OpenAI 兼容端点；凭据只存本机忽略的配置，不入库。旧配置片段：
-  `https://open.bigmodel.cn` + rewrite `/v1 → /api/coding/paas/v4` + 模型
-  `glm-5.3-flash`（凭据库里的 key 是 enc:v1 加密态不可用；`/api/anthropic` 是
-  harness 专用形态，OpenAI 兼容面走 /api/coding/paas/v4）。实测（sem=4）：
-  顺序单发 200/4.6s；8 连发 6×200 + 2×503 QUEUE_TIMEOUT（admissionTimeoutMs=10s
-  硬顶，排队→放行→超时三级语义逐字复现）；AIMD 延迟通道**实弹触发**——TTFT
-  median 5091ms > L_target 350ms 且积压正增 → sem 4→2（双条件门控工作），
-  streak=6 被延迟门槛拦住（加性增双门槛工作）；circuit 全程 closed（GLM 未 429，
-  sem=4 恰在其 ~5 并发上限内）；零 429/零泄漏（admitted=completed=9）。
+  本地测试使用供应商文档中的 OpenAI 兼容端点与 rewrite 路径；凭据只存本机忽略的
+  配置文件，不入库。实测（sem=4）：顺序单发 200/4.6s；8 连发 6×200 + 2×503
+  QUEUE_TIMEOUT（admissionTimeoutMs=10s 硬顶，排队→放行→超时三级语义逐字复现）；
+  AIMD 延迟通道**实弹触发**——TTFT median 5091ms > L_target 350ms 且积压正增 →
+  sem 4→2（双条件门控工作），streak=6 被延迟门槛拦住（加性增双门槛工作）；
+  circuit 全程 closed，零 429/零泄漏（admitted=completed=9）。
 - 回归 = build + selfcheck 15 + smoke 29 + shellcheck 17 + node:test 87 套件全绿。
 - `agentos.config.glm.json` 已 gitignore（含明文 key，永不入库）；提交面只有
   代码/测试/文档。
 
 ## 0.4.1（真机上游切 GLM：rewrite 路径改写 + 单 upstream 4 并发）
 
-用户拍板（2026-10-11）：DeepSeek 200 并发压不出调度语义，测试与真机上游改用 GLM
+用户拍板（2026-10-11）：高并发账号压不出调度语义，测试与真机上游改用低并发账号
 （低并发账号，网关 4 并发即可真实触发排队/429/AIMD 降容）：
 
 - **`upstreams[].rewrite` 新配置**（OpenAI 兼容上游版本前缀适配）：rest 前缀

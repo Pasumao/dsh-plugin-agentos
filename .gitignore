@@ -9,7 +9,16 @@ reports/E2A-verdict.json
 reports/E2a-stats.json
 reports/E2a-gwstats.json
 reports/E2a-ts-*.json
-agentos.config.glm.json
+agentos.config.*.json
+!agentos.config.json
+agentos-upstreams.json
+agentos-shell.ndjson
+delivery.ndjson
+pool*.json
+.env
+.env.*
+!.env.example
+*.tmp
 
 reports/e11-runs/
 reports/e11-worksheet.md

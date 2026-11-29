@@ -43,8 +43,8 @@ export interface TaskActionsDeps {
   mixOverride: string | undefined
   /** P2-5 混合状态落盘出口（同 saveOverride 口径；缺省回退 saveMixState）。 */
   saveMix?: (upstreams: Map<string, MixUpstream>) => Promise<void>
-  /** agents 服务面（kill-subagent 取消子会话）。 */
-  agentsGet: (id: string) => { cancel?: (reason: string) => void } | undefined
+  /** agents 服务面（kill-subagent 取消子会话）。cause = dsh 0.2.x 封闭联合 AgentCancelCause（0.2.2-rc.5 实证：字符串 cause 落 dsh-agent-loop assertNever 抛 unreachable variant）。 */
+  agentsGet: (id: string) => { cancel?: (cause: { readonly kind: 'user' | 'parent' | 'disposed' } | { readonly kind: 'hook'; readonly reason: string }) => void } | undefined
   /** stderr 行出口。 */
   stderr: (line: string) => void
 }
@@ -216,7 +216,8 @@ export function createTaskActions(deps: TaskActionsDeps): { execute(req: TaskAct
           try {
             const handle = deps.agentsGet(child)
             if (handle !== undefined && typeof handle.cancel === 'function') {
-              handle.cancel('agentos-taskmgr:kill-subagent')
+              // dsh 0.2.2-rc.5：cancel(cause) 只收封闭联合 AgentCancelCause，字符串 cause 落 assertNever；面板 kill = 用户发起 → { kind: 'user' }
+              handle.cancel({ kind: 'user' })
               return { ok: true, action: req.action, key: req.key }
             }
             return { ok: false, action: req.action, key: req.key, reason: 'agent-not-live' }

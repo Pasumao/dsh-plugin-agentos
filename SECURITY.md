@@ -5,13 +5,14 @@
 
 ## 凭据处理
 
-- **首选姿势（`apiKeyEnv`）**：upstream 配置只写凭据**引用名**（`ctx.credentials` 的 ref
-  或同名环境变量），插件按请求经 credentials 解析——**明文不落本插件的任何文件**。
+- **首选姿势（`apiKeyEnv`）**：upstream 配置只写**环境变量名**，插件在启动期一次性
+  从 `process.env` 解析；不走 dsh credentials 的 ref 解析，轮换密钥须重启。**明文不落
+  本插件的任何入库文件**。
 - **内联 `apiKey` 仅限本地测试**：明文会随配置文件落盘（profile 层或 standalone config），
   请勿在共享环境或入库文件使用。
 - **落盘文件与权限**：面板覆盖面写 `agentos-upstreams.json`（0600）；admin 令牌写
   `<logDir>/gateway-token.txt`——两者都**不得提交入库**（`.gitignore` 已覆盖
-  `gateway-token.txt` 与真实上游配置 `agentos.config.glm.json`；请核对你的 profile 层
+  `gateway-token.txt`、`agentos.config.*.json` 与运行态文件；请核对你的 profile 层
   配置不被任何仓库跟踪）。
 - 面板/status 的明细接口对凭据值脱敏（key 值不出门）。
 - 通知类兄弟插件（dsh-notify）对子进程环境变量做 KEY/SECRET/TOKEN/PASSWORD 清洗；本插件
