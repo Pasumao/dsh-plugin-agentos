@@ -7,7 +7,7 @@
 ![License](https://img.shields.io/github/license/Pasumao/dsh-plugin-agentos)
 ![Stars](https://img.shields.io/github/stars/Pasumao/dsh-plugin-agentos?style=social)
 ![AI Assisted](https://img.shields.io/badge/AI-Assisted-8A2BE2)
-![dsh](https://img.shields.io/badge/dsh-0.2.1--rc.x-0969da?labelColor=161b22)
+![dsh](https://img.shields.io/badge/dsh-0.2.1--0.3.x-0969da?labelColor=161b22)
 ![tests](https://img.shields.io/badge/tests-790%20passing-2f6f4f?labelColor=161b22)
 ![Node](https://img.shields.io/badge/node-%E2%89%A521-0969da?labelColor=161b22)
 
@@ -20,7 +20,7 @@
 
 纯 TypeScript：网关面零 npm 运行时依赖（仅 `node:` 内置模块）；混合通道面唯一依赖
 `@deepseek-ai/dsh-llm`（peerDependencies 声明、区间与 engines.dsh 一致，运行时共享
-宿主实例，缺席 fail-open；devDependencies 钉 0.2.2-rc.5 供编译与测试）。设计文档
+宿主实例，缺席 fail-open；devDependencies 钉 0.3.0-rc.5 供编译与测试）。设计文档
 [`DESIGN.md`](DESIGN.md)（v2.4，唯一语义事实来源）· 代码对照
 [`设计说明.md`](设计说明.md) · 逐版发行史 [`CHANGELOG.md`](CHANGELOG.md)。
 
@@ -50,11 +50,13 @@
 
 ## 安装与接入
 
-- **宿主版本要求**：支持区间 **0.2.1-rc.3 ≤ dsh < 0.2.3**（含 0.2.1/0.2.2 两条
-  预发布线；`engines.dsh` 兼容闸门显式双分支声明，0.2.2-rc.5 桌面真机实证）。
-  混合通道面依赖 `@deepseek-ai/dsh-llm`：peerDependencies 区间与 engines 一致 +
-  devDependencies 钉 0.2.2-rc.5 供测试，运行时共享宿主实例。网关面在 0.2.0-rc.2
-  实测可用，但 0.2.0 安装会被兼容闸门拒，需 `allow-version` 显式豁免。
+- **宿主版本要求**：支持区间 **0.2.1-rc.3 ≤ dsh < 0.3.0，或 dsh ≥ 0.3.0-rc.0**
+  （`engines.dsh` 兼容闸门显式双分支声明：0.2.x 线保留原已验证区间；0.3 线不带上界
+  ——0.3.0-rc.5 全量重验 + 只读校对零命中，rc.5 官方指南尚未撰写，上界只会是假精度；
+  若 0.4 实证破坏再收上界）。混合通道面依赖 `@deepseek-ai/dsh-llm`：peerDependencies
+  区间与 engines 一致 + devDependencies 钉 0.3.0-rc.5 供测试，运行时共享宿主实例。
+  网关面在 0.2.0-rc.2 实测可用，但 0.2.0 安装会被兼容闸门拒，需 `allow-version`
+  显式豁免。
 - **获取源码**：`git clone https://github.com/Pasumao/dsh-plugin-agentos.git`；npm 安装：
   `npm i dsh-plugin-agentos`。插件本体经 profile `link:`/`file:` 依赖挂载，见下。
 - **插件挂载**：profile 依赖加入本包后，`dsh.profile.bundles` 加 `"dsh-plugin-agentos"`
@@ -72,7 +74,7 @@ dsh 用户的默认姿势就是让 agent 装插件——下面这段可直接复
 ```markdown
 请阅读 https://github.com/Pasumao/dsh-plugin-agentos 仓库根的 AGENTS.md，
 按其中「安装与挂载」一节把 dsh-plugin-agentos 挂进我的 dsh profile：
-1. 先确认我的 dsh 版本在 0.2.1-rc.3 ≤ dsh < 0.2.3 区间（不满足则只承诺网关面能力并说明差异）；
+1. 先确认我的 dsh 版本在 0.2.1-rc.3 ≤ dsh < 0.3.0 或 ≥ 0.3.0-rc.0 区间（不满足则只承诺网关面能力并说明差异）；
 2. 把插件以 link:/file: 依赖装进 profile 的 node_modules，
    并在 dsh.profile.bundles 里加 "dsh-plugin-agentos"（严禁再 insert 同 id）；
 3. 在插件目录跑 npm install && npm run build && npm run shellcheck 自检通过；
@@ -128,7 +130,8 @@ high/normal/batch 子队列照常生效，无需第二个 alias。
 
 ## 已知边界（诚实条款）
 
-- 混合通道面已在 dsh 0.2.1-rc.x 与 0.2.2-rc.5 验证（网关面 0.2.0-rc.2 实测可用，
+- 混合通道面已在 dsh 0.2.1-rc.x 与 0.2.2-rc.5 真机验证；0.3.0-rc.5 为构建/全量
+  测试重验 + 只读校对零命中（桌面实弹目检待做）（网关面 0.2.0-rc.2 实测可用，
   但 0.2.0 安装会被 engines 兼容闸门拒，需 `allow-version` 显式豁免）。
 - pi-ai provider 直连暂不带 `x-agentos-session` 头 ⇒ 该路径会话域公平降级为按身份键
   记（账号域公平不受影响）。

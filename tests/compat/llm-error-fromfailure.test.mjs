@@ -19,8 +19,8 @@ import { createMixAdapter } from '../../dist/mix/adapter.js'
 import { MIX_PROVIDER_ID, MIX_AUTO_MODEL_ID } from '../../dist/mix/store.js'
 import { LlmError as RealLlmError } from '@deepseek-ai/dsh-llm'
 
-/** 前提锚：devDep 钉 0.2.2-rc.5——真 LlmError 带静态 fromFailure（换 devDep 时本断言响亮提醒复核）。 */
-test('P2-2 前提锚：0.2.2-rc.5 真 LlmError 有静态 fromFailure', () => {
+/** 前提锚：devDep 钉 0.3.0-rc.5——真 LlmError 带静态 fromFailure（换 devDep 时本断言响亮提醒复核；v0.23.0 对齐 rc.5 时已复核在场）。 */
+test('P2-2 前提锚：0.3.0-rc.5 真 LlmError 有静态 fromFailure', () => {
   assert.equal(typeof RealLlmError.fromFailure, 'function')
 })
 
@@ -202,7 +202,7 @@ test('P2-2 ABORTED 内置码：排队中中止同样走构造器且名额归还'
   assert.equal(ffCalls.length, 0)
 })
 
-test('P2-2 真 0.2.2-rc.5 LlmError 端到端回归：instanceof/code/failure 与既有契约一致', async () => {
+test('P2-2 真 0.3.0-rc.5 LlmError 端到端回归：instanceof/code/failure 与既有契约一致', async () => {
   // 不造假件——直接用 devDep 真类跑一遍（现宿主形态的端到端锚；
   // fromFailure 在场 ⇒ 自定义码实际走官方静态工厂路径）。
   const { deps, upstreams } = makeDeps()

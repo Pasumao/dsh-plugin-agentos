@@ -102,8 +102,8 @@ export function createMixAdapter(
   // 两路径产物的 code/message/failure/instanceof 完全一致（fromFailure 语义 =
   // 以同一 LlmFailure 事实构造同一 LlmError 类）。ABORTED 等内置码两版本都收，
   // 继续走构造器不经本工厂。最小局部类型断言读取静态面，不引 any。
-  // 回退支按 0.2.1 构造器签名（code: string）局部定型——devDep 钉 0.2.2-rc.5
-  // 后官方类型已收窄为 BuiltinLlmFailureCode，直传自定义码编译不过；运行时该支
+  // 回退支按 0.2.1 构造器签名（code: string）局部定型——devDep 钉 0.3.0-rc.5
+  // 官方类型已收窄为 BuiltinLlmFailureCode，直传自定义码编译不过；运行时该支
   // 只在 fromFailure 缺席的 0.2.1 宿主上走，彼处构造器本就收 string。
   const llmErrorStatic = LlmError as unknown as {
     fromFailure?: (failure: { readonly message: string; readonly code: string }, options?: { cause?: unknown }) => LlmErrorShape;

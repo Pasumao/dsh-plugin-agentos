@@ -1,5 +1,45 @@
 # Changelog
 
+## 0.23.0（兼容面放宽批 2026-12-26：engines 覆盖 0.3.x 宿主 + devDeps 对齐 rc.5 重验）
+
+> 背景：宿主升 dsh 0.3.0-rc.5 后，0.22.0 的 `engines.dsh` 上界 `<0.2.3-0` 不盖
+> 0.3 线 ⇒ 启动闸门静默跳过本 bundle（「不崩但静默失效」；闸门规则：声明了
+> `engines.dsh` 就只看它——KB site/develop/basic/publish.md 兼容闸门主环 +
+> upgrade-guide/v0.2.1-alpha.3/plugin-engines-dsh）。2026-12-26 只读校对
+> （工作区 docs/插件校对-2026-12-26/agentos.md）对 0.3.0-rc.1~rc.4 全部 42 项
+> 指南变更逐一 grep/读码复核零命中破坏点，判定代码基本兼容。
+
+- **engines.dsh / peer dsh-llm 两处同步放宽**为
+  `>=0.2.1-rc.3 <0.3.0-0 || >=0.3.0-rc.0`：0.2.x 线保留 0.22.0 真机实证过的
+  原双分支区间不动；0.3 线 `>=0.3.0-rc.0` **不带上界**——rc.5 官方升级指南
+  上游尚未撰写，此时给上界（如 `<0.3.1-0`）是假精度；0.4.0-alpha.1 的 11 项
+  变更中 plugin-relevant 仅 pi-ai 目录删减与 cordis 关联键两条（后者本版有
+  静默兼容层），均不构成拒装理由——**若未来 0.4 实证破坏再收上界**。预发布
+  比较器照旧不可省（单支 `>=0.3.0` 不含 0.3.0-rc.x，node-semver 元组规则）。
+  peer `@deepseek-ai/schemastery` 保持 `^3.18.5` 不动（覆盖宿主 3.20.1）。
+- **devDeps 对齐宿主真版**：dsh-llm `0.2.2-rc.5` → `0.3.0-rc.5`、schemastery
+  `3.19.0` → `3.20.1`（app.asar 内核验值）；package-lock.json 随之重建（cordis
+  auto-peer 4.1.0 → 4.2.1、dsh-error → 0.3.0-rc.5；旧 lock 钉死的 cordis 4.1.0
+  与新 dsh-llm peer `~4.2.1` 冲突，须整树重装）。
+- **version-contract AG-33 断言同步**新口径（tests/engineering/version-contract.test.mjs）：
+  范围锁定字符串更新，断言强度不降——engines==peer、各分支显式边界、预发布
+  比较器在场，另加「0.3 线不得带上界」负断言（放宽是有意的，收口须另立批次）。
+- **回归（devDeps 对齐 rc.5 后全量重验）**：build（tsc 零错）、selfcheck 15/15、
+  smoke 29/29、shellcheck 21/21、mix-shell-check 25/25、全量单测 **790/790
+  （67 文件，`--test-concurrency=1` 口径）**。环境注记：npm 脚本默认
+  `--test-concurrency=4` 在本机（Node v24.18.1/Windows）对 tests/e-gates/kit.test.mjs
+  有可复现的 runner 级 IPC 反序列化崩溃（`Unable to deserialize cloned data`）；
+  该文件单独跑 59/59 通过，且 e-gates 测试树只 import Node 内置与仓内脚本、
+  与 dsh-llm/dist 零耦合——属测试运行器环境 flake，非本批改动引入、非用例失败。
+- **文档同步**：README 中英徽章（dsh 0.2.1--0.3.x）/宿主版本要求/给 AI 的安装
+  说明/已知边界、DESIGN 环境行（实证宿主最高 0.3.0-rc.5）、AGENTS 宿主要求段、
+  version-contract 头注。版本 0.22.0 → 0.23.0（兼容面放宽属 minor）。
+- **待真机目检（Desktop 重启后）**：网关 8391 恢复监听（`~/.dsh/agentos/scheduler.ndjson`
+  出现新 listening 行即实锤此前确被跳过）、mix 导入非空、任务管理器面板可用——
+  rc.5 官方指南缺失，这一步是唯一能关闭「静默失效」风险的手段。profile 侧为
+  `file:` 复制挂载：删 `node_modules/dsh-plugin-agentos` 副本 → `pnpm install` →
+  重启 Desktop 后才生效（工作区侧动作，不在本批内执行）。
+
 ## 0.22.0（官方化深修批 2026-11-23：配置/持久化迁官方通道 + 0.2.2 前向兼容）
 
 > 依据官方文档（dev-kb 当日同步上游 4b399c3）对审计遗留三项的重点修复，git

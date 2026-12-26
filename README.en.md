@@ -7,7 +7,7 @@
 ![License](https://img.shields.io/github/license/Pasumao/dsh-plugin-agentos)
 ![Stars](https://img.shields.io/github/stars/Pasumao/dsh-plugin-agentos?style=social)
 ![AI Assisted](https://img.shields.io/badge/AI-Assisted-8A2BE2)
-![dsh](https://img.shields.io/badge/dsh-0.2.1--rc.x-0969da?labelColor=161b22)
+![dsh](https://img.shields.io/badge/dsh-0.2.1--0.3.x-0969da?labelColor=161b22)
 ![tests](https://img.shields.io/badge/tests-790%20passing-2f6f4f?labelColor=161b22)
 ![Node](https://img.shields.io/badge/node-%E2%89%A521-0969da?labelColor=161b22)
 
@@ -22,7 +22,7 @@
 Pure TypeScript: the gateway face has zero npm runtime dependencies (Node built-ins
 only); the hybrid channel face depends solely on `@deepseek-ai/dsh-llm` (declared in
 peerDependencies with the same range as engines.dsh, sharing the host instance at
-runtime, fail-open when absent; devDependencies pin 0.2.2-rc.5 for build and tests).
+runtime, fail-open when absent; devDependencies pin 0.3.0-rc.5 for build and tests).
 Design doc [`DESIGN.md`](DESIGN.md) (v2.4,
 the single source of semantic truth) · code map [`设计说明.md`](设计说明.md) ·
 per-version history [`CHANGELOG.md`](CHANGELOG.md).
@@ -60,14 +60,16 @@ per-version history [`CHANGELOG.md`](CHANGELOG.md).
 
 ## Install
 
-- **Host requirement**: supported range **0.2.1-rc.3 ≤ dsh < 0.2.3** (covering both
-  the 0.2.1 and 0.2.2 prerelease lines; the `engines.dsh` compatibility gate declares
-  this as two explicit branches, verified on a real 0.2.2-rc.5 desktop). The hybrid
-  channel face depends on `@deepseek-ai/dsh-llm` via peerDependencies (range aligned
-  with engines) + devDependencies (pinned 0.2.2-rc.5 for tests), sharing the host
-  instance at runtime. The gateway face is verified on 0.2.0-rc.2, but installing on
-  0.2.0 is rejected by the compatibility gate and needs an explicit `allow-version`
-  exemption.
+- **Host requirement**: supported range **0.2.1-rc.3 ≤ dsh < 0.3.0, or dsh ≥
+  0.3.0-rc.0** (the `engines.dsh` compatibility gate declares two explicit branches:
+  the 0.2.x line keeps the originally verified range; the 0.3 line carries no upper
+  bound — re-verified against 0.3.0-rc.5 with the full suite plus a read-only audit
+  with zero hits, and with no official rc.5 guide written yet an upper bound would be
+  false precision; tighten again if 0.4 proves breaking). The hybrid channel face
+  depends on `@deepseek-ai/dsh-llm` via peerDependencies (range aligned with engines)
+  + devDependencies (pinned 0.3.0-rc.5 for tests), sharing the host instance at
+  runtime. The gateway face is verified on 0.2.0-rc.2, but installing on 0.2.0 is
+  rejected by the compatibility gate and needs an explicit `allow-version` exemption.
 - **Get the source**: `git clone https://github.com/Pasumao/dsh-plugin-agentos.git`; install from npm:
   `npm i dsh-plugin-agentos`. Mount the plugin via a profile `link:`/`file:` dependency, see below.
 - **Plugin mount**: add the package to your profile dependencies, then add
@@ -88,7 +90,7 @@ coding agent:
 ```markdown
 Read AGENTS.md at https://github.com/Pasumao/dsh-plugin-agentos and follow its
 「安装与挂载」section to mount dsh-plugin-agentos into my dsh profile:
-1. Check my dsh version is within 0.2.1-rc.3 ≤ dsh < 0.2.3 (if not, promise gateway-face-only and explain);
+1. Check my dsh version is within 0.2.1-rc.3 ≤ dsh < 0.3.0 or ≥ 0.3.0-rc.0 (if not, promise gateway-face-only and explain);
 2. Install the plugin as a link:/file: dependency into the profile node_modules,
    add "dsh-plugin-agentos" to dsh.profile.bundles (never insert the same id twice);
 3. In the plugin dir run npm install && npm run build && npm run shellcheck until green;
@@ -148,9 +150,11 @@ up); high/normal/batch sub-queues live inside one alias, no second alias needed.
 
 ## Known limits (honesty clauses)
 
-- The hybrid channel face is verified on dsh 0.2.1-rc.x and 0.2.2-rc.5 (gateway face
-  verified on 0.2.0-rc.2 — but installing on 0.2.0 is rejected by the engines
-  compatibility gate and needs an explicit `allow-version` exemption).
+- The hybrid channel face is verified on real dsh 0.2.1-rc.x and 0.2.2-rc.5
+  desktops; 0.3.0-rc.5 is re-verified via build/full-suite plus a read-only audit
+  with zero hits (desktop visual check pending) (gateway face verified on
+  0.2.0-rc.2 — but installing on 0.2.0 is rejected by the engines compatibility
+  gate and needs an explicit `allow-version` exemption).
 - pi-ai direct providers don't send `x-agentos-session` yet ⇒ session-domain fairness
   degrades to identity-key granularity there (account-domain fairness unaffected).
 - Two AgentOS instances on one profile share port 8391 and recognize each other as
