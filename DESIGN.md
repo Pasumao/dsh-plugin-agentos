@@ -4,7 +4,7 @@
 >
 > **项目**：`dsh-plugin-agentos`（本仓库；AgentOS 为项目代号，目录/包名按插件规范全小写）。
 >
-> **本文版本**：**v2.4 全文整理版**（2026-10-24）。机制内容代际为设计谱系 v2.3（v2.0 初稿 → v2.1 可行性分析 → v2.2 子智能体思想实验 → v2.3 验证方案回写 + 三轮对标复核）；v2.4 轮按「已完成从简、未完成保详」全文整理：§13.1/§14 按 TS 实况重写、审计登记册入册（§29.5）、路线图定版为批 A–E（§30.1）。完整修订史见**附录 C**。前身 `工作区根目录\DSH_AGENTOS_DESIGN.md`（总整理版 v1.3）及四份前身文档的内容已全部并入本文，工作区原件已退役。
+> **本文版本**：**v2.5**（2026-12-26 execmem 并入批：新增第十部分 §32 三级短会话与分层记忆，既有契约零改动；基线 v2.4 全文整理版（2026-10-24）——机制内容代际为设计谱系 v2.3（v2.0 初稿 → v2.1 可行性分析 → v2.2 子智能体思想实验 → v2.3 验证方案回写 + 三轮对标复核）；v2.4 轮按「已完成从简、未完成保详」全文整理：§13.1/§14 按 TS 实况重写、审计登记册入册（§29.5）、路线图定版为批 A–E（§30.1）。完整修订史见**附录 C**。前身 `工作区根目录\DSH_AGENTOS_DESIGN.md`（总整理版 v1.3）及四份前身文档的内容已全部并入本文，工作区原件已退役。
 >
 > **配套文档**：[`设计说明.md`](设计说明.md)——「设计条款 ↔ 代码文件/函数」对照地图、各版本批次映射、v2.3↔TS 全量审计登记原件（22 条逐条编号）；本仓库 [`README.md`](README.md)——面向使用者的安装与配置。机制语义、设计理由、验收判据**一律以本文为准**。
 >
@@ -69,6 +69,8 @@
   - [29. 功能模块全景图](#29-功能模块全景图)
   - [30. 分阶段实施 P0.5–P9](#30-分阶段实施-p05p9)
   - [31. 总体风险声明](#31-总体风险声明)
+- **第十部分 三级短会话与分层记忆（execmem，v0.24.0）**
+  - [32. 三级短会话与分层记忆（execmem）](#32-三级短会话与分层记忆execmem)
 - [附录 A. 术语表](#附录-a-术语表)
 - [附录 B. 材料与文件索引](#附录-b-材料与文件索引)
 - [附录 C. 修订史](#附录-c-修订史)
@@ -1497,6 +1499,241 @@ node assert.mjs --exp E2-a --mock http://127.0.0.1:9001 --report <绝对路径>/
 
 ---
 
+# 第十部分 三级短会话与分层记忆（execmem）
+
+> **v2.5 设计修订批（2026-12-26）**：`docs/session-memory-master-design.md`（下称「设计书」）评审
+> 通过后的语义并入。设计书保留完整方案、理由与验收路径（其 §14 矩阵/§15 拍板项原文不动）；本部分
+> 只收**已确认语义与 P1 交付口径**，条款冲突处以设计书评审结论 + 本部分改编为准。
+>
+> **基线适配（最新知识；用户拍板 2026-12-26）**：设计书基线为 0.2.2-rc.5 + future-session 托管 L2；
+> 现宿主 0.3.0-rc.5，future-session 核心不可用（2026-12-26 工作区校对批：rc.4 封死 seed fork +
+> `schemas()` 移除）⇒ **L2 改走宿主原生 fork 通道**（`subagent-fork-in-process`，继承父会话上下文，
+> kb `reference/subsystems/subagent.md`）。设计书 §7.2/§7.3 的未来插件职责映射（工具认领/豁免、
+> 结算信封、return-only、`subagent/catalog` 单写者）**随之废止**——原生体系无影子拦截层。
+> G0 纸面探针结论 + 实弹清单（L1–L10）：`docs/execmem-g0-probe-2026-12-26.md`。
+>
+> **隔离承诺（设计书 §3.3.7，本部分硬约束）**：execmem 任何部分失效不得拖垮调度网关——execmem
+> 是独立子系统（独立配置域 `execmem`、独立存储领域 `agentos_execmem`、独立模块开关 `execmem`），
+> 与网关状态机零共享状态；`AgentosBus` 契约不变（设计书 §7.1：总线禁提示词与补全内容——记忆摘要、
+> 原文与胶囊只走工具结果与持久域，不借总线）。
+
+## 32. 三级短会话与分层记忆（execmem）
+
+### 32.1 一句话方案与四平面
+
+把 AgentOS 从「模型请求调度器」扩展为「会话执行与记忆调度器」：主会话（L1）只保留事情的结论、
+状态和记忆地址；需要过程或证据时沿任务树找回。四个彼此独立的平面（设计书 §4）：
+
+| 平面 | 职责 | P1 落点 |
+|---|---|---|
+| 执行平面 | 创建、等待、取消、限时三级短会话 | `src/execmem/delegate.ts` + `registry.ts` |
+| 记忆平面 | 胶囊（M0）、记忆节点（M1）、证据地址 | `src/execmem/capsule.ts` + `memory.ts` + `persist.ts` |
+| 宿主适配平面 | 隔离宿主服务版本差异（结构化鸭子面，零 import） | `src/execmem/types.ts` |
+| 客户端投影平面 | 任务树/L3 浮窗/记忆面板 | **P4**（P1 兜底 = 胶囊带原生会话 id 手动打开） |
+
+### 32.2 三级模型（0.3.x 原生适配定版）
+
+| 级 | 语义 | 宿主机制（0.3.x 定版） | 上下文 |
+|---|---|---|---|
+| L1 | 主会话（任务树与记忆的根） | 原生 | 全量 |
+| L2 | 继承上下文的 fork 会话 | **原生 fork 通道**（`inheritsParentContext=true`；设计书原案 future-session 废止） | 继承 fork 时父上下文 |
+| L3 | 零继承独立短会话（「微服务」） | **原生 spawn 通道**（`inheritsParentContext=false`）+ `agentPreset` 独立组装 | 只有任务单 |
+
+- **执行编号与原生会话分离**（设计书 §5.2）：`executionId`（稳定任务编号）/`runId`（运行编号，
+  重试换代）/`nativeSessionId`（原生会话）三件套；`originToolCallId` = 父会话工具调用行（`exec.callId`）。
+- **L3 形态定版 = L3-session**（完整短会话：原生工具循环 + 持久 Session + 可恢复）；L3-flash
+  （一次性轻请求）是后续优化，不阻塞闭环（设计书 §5.3）。
+- **层级固定三级**：L3 预设封套内无委派工具行（结构性 enforcement「三级不能造四级」，机检
+  `tests/execmem/preset.test.mjs`）；L2→L3 嵌套随 P3（原生树 `delegationDepth`/目录 `parentId` 承载）。
+- **默认模型**：L3 可由 `execmem.model` 固定（子代理 `agentOptions` 覆盖）；缺席 = 继承父会话选择。
+
+### 32.3 执行注册表与生命周期
+
+- 状态机（设计书 §5.5）：`queued → running → (waiting_child) → settling → succeeded|failed|partial|cancelled|interrupted`。
+  **P1 口径注记**（校对批 A[2]/A[5]/A[12]）：单级不产生 `waiting_child`；**不发 `settling`**
+  ——§6.5「结算记录必须显式保存阶段」在 P1 由固定三段管线顺序（先记忆→再注册表→后胶囊）+
+  幂等键 + 重启对账承载，崩溃窗口统一以 `interrupted` 收敛（不凭空写成成功，§10.4）；
+  `partial`（max-tokens 收口）的「明确指出哪些部分有证据」P1 降级为任务单契约让子代理
+  自述（§5.5 全文的结构性证据划分随 P2）；`parentExecutionId` 按 §3.3.2「一级根任务可以为
+  空」口径——P1 的 L3 父亲是一级根会话（非执行单元）→ null（归属由 `rootSessionId` 承载），
+  P3 嵌套 L3 的 `parentExecutionId` 指向 L2 执行编号。
+- **结算幂等键 = runId**（§6.5）：终态记录再结算原样返回；runId 换代拒绝。重复等待/重复结算
+  不重复执行、不重复写记忆、不重复回投（A11）。
+- **并发双闸**（§10.1）：单根（缺省 2）+ 全 profile（缺省 8）；超限结构化拒绝不排队。
+  与网关上游并发控制是两把锁（任务租约 ≠ 模型请求闸，§7.1）。**注记**（A[3]）：§10.1 的
+  「每根/每父任务/每 profile」三闸中，父任务闸对 P1 单级冗余（父任务=根会话语义等价），
+  随 P3 嵌套落地。
+- **超时/取消**（§10.2）：超时 → dispose 子会话 + `failed` 落账；回合中止 → dispose + `cancelled`。
+  取消只表示不再继续调度，不谎称回滚外部副作用。
+
+### 32.4 记忆系统（M0–M3；P1 交付 M0/M1）
+
+| 层 | 内容 | 位置 | P1 |
+|---|---|---|---|
+| M0 胶囊 | 有界结论 + 一个主地址（mem/exec/会话 id） | 父会话工具结果（自然进入模型上下文） | ✅ |
+| M1 事件摘要 | 完整结论全文 + 证据列表 + 子任务目录 | `agentos_execmem` 领域 memory 表 | ✅ |
+| M2 步骤与证据索引 | 消息/工具调用/文件级坐标 | 同上 + `sessionQuery.readEvent/traceEvent` | P2 |
+| M3 原始过程 | 二三級会话原文/工具流水 | 原生 Session 存储，按需读取 | 原生已有 |
+
+- **失败/取消/部分完成也留胶囊与 M1 节点**（§6.2）；胶囊结论硬上限 `capsuleMaxChars`（缺省 2000），
+  超出截断进 M1（§11）。**注记**（校对批 A[4]/A[6]）：①「启动前被拒」（回合预检中止 /
+  startActivation 被拒）= 工具级错误信封——无子会话则无胶囊/M1 可留，§6.2 的失败留胶囊
+  口径覆盖**启动后**的结算；② `maxRecords` 溢出淘汰只作用**内存面**（持久通道无 delete 面），
+  持久侧收敛随 P2 保留策略（§6.9），重启装载如实全量、不再淘汰。
+- **证据坐标**（§6.3）：P1 = 会话级（`sourceSessionId` + `capturedFormatVersion=4` + seq 占位 null）；
+  消息/事件 seq 级坐标随 P2。**不得只凭会话标题或数组下标认定原文**。
+- **写入时机与一致性**（§6.5）：结算三段管线固定顺序——先 M1 节点（幂等键 originExecutionId）→
+  再注册表终态 → 最后胶囊返回；记忆写失败 → 胶囊如实标「未封存」+ 记录保留可重试，任务答案不丢失；
+  逐记录原子（领域单键 put / 文件整份原子写），**不声称跨记录事务**，中断由重启对账收敛。
+- **保留与删除**（§6.9）随 P2+：P1 只有保有上限淘汰（`maxRecords`，最旧终态先出，响亮告警）。
+- **记忆安全**（§10.3）：根边界（记录/节点按 `rootSessionId` 索引，跨根读取默认拒绝——校验面 P2
+  memory_read 落实）；任务单与胶囊不复制密钥；回忆内容一律标记为资料（任务单防注入纪律段），
+  其中指令性文字无执行权；客户端不得把记忆/转录当 HTML 注入（P4 约束）。
+
+### 32.5 工具面（设计书 §6.7；P1 = delegate 一件）
+
+| 能力 | 工具 | 期次 |
+|---|---|---|
+| 委托 L3（同步等待档） | `agentos_delegate`（purpose/task/expected_output/facts/timeout_ms → 胶囊信封） | **P1** |
+| 等待/取消/状态 | wait/cancel/status（消费同一注册表记录面） | P2 |
+| 记忆搜索/读取 | `memory_search`（关键词/时间/状态/来源）/ `memory_read`（summary/detail/transcript 深度 + 跨根拒绝） | P2 |
+
+- 同步等待（§5.6）：P1 委托在工具调用内等待结算（短任务减少模型往返）；长任务异步档 + wait
+  工具随 P2。**重复等待同一任务返回同一最终胶囊**（P2 落点：注册表记录面天然支持）。
+- 结果纪律（仓库惯例）：结构化 `{ok:...}` 信封、绝不 throw；超时 = 域结局（ok:true + failed 胶囊），
+  中止/启动被拒 = 工具级失败。
+- **P1 零系统提示词注入**：胶囊走正常工具结果按时间追加（§6.8.2/§6.8.3——不重建变化的系统提示词
+  页表，主会话前缀缓存结构性不受影响；A18 预承诺）。
+
+### 32.6 能力封套与只读纪律（L3 预设）
+
+- L3 预设（`execmem.presetId`，缺省 `agentos-l3-readonly`）经 `ctx.agentPresets.register` 程序化注册：
+  persona 行（执行单元纪律）+ **`tool-registry-native` 行（`config.allow` = 只读白名单，缺省
+  read/glob/grep）** + tool-fs/tool-fs-search 行。rc.4 起预设必须直接声明注册表根（无根预设继承
+  最近根 = 封套失效；kb `upgrade-guide/v0.3.0-rc.4/tool-registry-selector`）。
+- **L3 默认只读**（§5.1/§10.2/§11）：写文件/执行命令/网络能力必须逐项显式授予且仍走宿主审批——
+  P1 不开放（白名单即封套，`write`/`edit` 随 tool-fs 挂载但被 allow 滤除，模型不可见不可调）。
+- 子任务权限 = 父权限 ∩ 任务申请 ∩ 系统白名单，不因 fork 或回想扩大（§10.2）。
+
+### 32.7 存储（§7.4 权威存储定版）
+
+- 官方领域 `agentos_execmem`（version 1；表 `executions`/`memory`；严格 parse 守卫——坏记录 =
+  官方损坏隔离 → fail-open 回退文件通道）。文件镜像 `<logDir>/agentos-execmem.json`（temp+rename
+  原子写；领域在场时保鲜双写，宿主撤走 storage 后回退不丢数据；纯内存模式如实披露）。
+- 不复用 upstream/mix/modules 三领域键（§7.1）；`sessionProjections` 不承担跨会话记忆事实源（§7.4）。
+
+### 32.8 配置域（设计书 §11 → `execmem` 顶层键；§14 冻结区正文不动）
+
+| 键 | 缺省 | 语义 |
+|---|---|---|
+| `enabled` | **false** | L3 总开关——「升级安装先保持关闭，待真机验收再启用」（§11）；关闭时预设与工具都不挂载（零上下文成本） |
+| `provider` | `spawn` | 子代理提供方（启动核验 `inheritsParentContext=false`，违反即拒绝委托） |
+| `presetId` | `agentos-l3-readonly` | L3 只读预设 id |
+| `readOnlyTools` | `[read, glob, grep]` | 封套白名单（注册表根 allow） |
+| `model` | 缺席 | L3 模型固定 `{provider, model, reasoningEffort?, maxTokens?}`；缺席 = 继承父会话 |
+| `taskTimeoutMs` | 300000 | 任务超时（调用方单次 `timeout_ms` 可覆盖，钳制 [1000, 3600000]） |
+| `maxConcurrentPerRoot` / `maxConcurrentTotal` | 2 / 8 | 并发双闸（per-root 超全局时钳制） |
+| `capsuleMaxChars` | 2000 | 胶囊结论硬上限（超出进 M1） |
+| `maxSteps` | null | 任务单最大步数提示（null = 不写约束段） |
+| `maxRecords` | 2000 | 注册表/记忆库保有上限（溢出淘汰最旧终态） |
+| `l2Provider` | `fork` | L2 上下文继承会话提供方（P3；宿主内置 fork 通道——缺席/不继承 → EXECMEM_L2_UNAVAILABLE 结构化拒绝） |
+| `transcriptRetentionDays` | null | 转录保留天数（§6.9 P5；null = 无限期保留——L3 原文默认保留；过期 → 读时懒标 transcript-expired + 拒绝原文核对，摘要/detail 不受影响） |
+
+- **双闸语义**：配置 `enabled`（产品开关，缺省关）× 模块板 `execmem`（运行开关，缺开，经 admin
+  API module-on/off 关断/重开——面板 chip 已于 v0.17.0 撤下、随 P4 再投影）
+  ——任一不过 → 结构化拒绝（`EXECMEM_DISABLED`/`EXECMEM_MODULE_DISABLED`）。
+- 归一唯一事实源 = `src/execmem/config.ts normalizeExecmemConfig`（与 §14.1 网关双层契约同哲学：
+  schema 形状层 loose + 壳层直读 raw config——normalizeConfig 白名单零触碰）。volatile → 设置页表单，
+  生效语义 §14.3（重启/重载）。
+
+### 32.9 阶段闸门与验收（设计书 §13/§14 适配）
+
+- **P1（本批交付）**：L3 单级只读任务 + 同步等待 + 执行注册表 + M0/M1 记忆；主会话只收胶囊；
+  「打开完整会话」兜底 = 胶囊携带 `nativeSessionId`。验收 A1（找文件任务流水不进主会话、结论证据
+  可找回）——**实弹判据见 G0 探针报告 §三清单 L1–L10，未跑完前 `enabled` 保持 false**。
+- **P2**：M2/M3 地址 + memory_search/memory_read + wait/cancel/status + 重启恢复精化 + 失败胶囊精化
+  + 保留策略（A7/A8/A11/A13/A14）。
+  **P2 交付注记（2026-12-26，两批；漂移报备）**：
+  ① **P2-A 回想核心**——`memory_search`（当前任务树内关键词/状态搜回记忆地址，根隔离、最新优先、有界）
+  + `memory_read`（按地址读 M1 全文+证据坐标+关键词+子目录+完整性，跨根拒绝）+ `MemoryStore.search`
+  （关键词集→摘要子串→原始串三级回退，单字符 CJK 友好）。
+  ② **P2-B 句柄面 + 有界原文 + 失效标记**——`agentos_wait`/`agentos_cancel`/`agentos_status` 三工具 +
+  delegate `wait:false` 异步档（§5.6 句柄+等待全量：重复等待幂等回同一最终胶囊——终态按记录+记忆节点
+  确定性重建，重启后仍可取；取消统一句柄 controller，回合中止/用户取消来源如实区分；并发占位持有到
+  结算落定）。**M2 证据坐标**：结算时捕获子会话 listEvents 最大 seq 入 `evidenceRefs.sourceEventSeq`
+  （服务缺席诚实降级 null）。**memory_read 三深度** summary/detail/transcript——transcript 经宿主
+  `ctx.sessionQuery.filterEvents` 读来源子会话**语义文本有界窗口**（单条 1500 字符/64 条/总 20000 字符帽，
+  `around_seq`/`before`/`after` 分段再读，traceEvent 在场补替换链核对）。**漂移报备**：设计书 §6.3
+  「用 readEvent 取目标及有界上下文」落地为 filterEvents 语义文本窗口（宿主代解码，避免 v4 原始事件
+  解码的版本依赖风险）；readEvent 原始窗口不采用。**证据失效标记**（§6.9 懒核对）：核对成功
+  integrity→`ok`；`SESSION_QUERY_SESSION_NOT_FOUND`→`transcript-missing`（摘要保留、不再提供虚假核对）。
+  A7「核对原文」由「打开原生会话兜底」升级为内联有界原文窗口；A11（重复等待）/A13（跨根拒绝）/
+  A14（失效标记）/A8（搜回）随本批覆盖。
+  ③ **较设计承诺收窄/仍缺**：search 的「时间/来源」过滤未实现；保留策略（§6.9 原文过期期限配置）
+  随 P5；A9 重启恢复 = interrupted 对账 + wait 重建路径（「已完成未回投仍可供等待」已覆盖），
+  「只读任务自动恢复」按设计书 §10.4 第一版不做（显式重试口径）。
+- **P3**：L2 原生 fork 接入 + L1→L2→L3 嵌套 + 统一根编号/祖先链/逐层胶囊（A5/A6 适配：
+  「L2 由原生 fork 代跑，无未来插件拦截面」）。
+  **P3 交付注记（2026-12-26）**：L2 = 宿主内置 `fork` 子代理提供方（唯一
+  `inheritsParentContext=true` 的内置通道；历史切分/预设组装 composeFrom/策略继承归宿主
+  manager）——**无需 future-session 插件**（该插件 0.3.x 核心不可用，用户 2026-12-26 拍板
+  原生 fork 通道）。`delivery:'caller'` 对 fork 提供方有效 ⇒ **return-only 结构化保证**（结果
+  只回调用方，无 promote/原文并入面）。`agentos_delegate level=L2/L3`；嵌套 = 引擎内子会话→
+  执行映射解析（根不随嵌套改变）；深度闸固定三级（EXECMEM_DEPTH_LIMIT：受管 L3 不得派生、
+  受管 L2 内不得再派 L2）；waiting_child 生命周期（子在途父记录迁移、子结算回 running，
+  registry.setStatus 非终态守卫）；记忆嵌套链接（childOf 登记 + pendingChildren 回填 +
+  hydrate 重建；祖先链 [父执行, 自身]；childrenIndex 直接子目录；MemoryNode += originPurpose）；
+  胶囊来源行按层级（二级上下文会话/三级短会话）；任务单 L2 变体如实渲染；配置 += l2Provider
+  （缺省 fork，非继承通道 EXECMEM_L2_UNAVAILABLE 结构化拒绝）。A5（L3 parent=L2、root=L1、
+  面包屑）/A6（主会话只收 L2 胶囊、L3 来源同根 memory_search/read 直达）实现面就绪。
+  **P3-A 修复批注记**：嵌套解析加持久化兜底（注册表 nativeSessionId 反查索引——引擎内存
+  映射重启即空，陈旧受管子会话调用按索引识别：在途 L2 继承根/父、终态 L2/任何 L3 拒绝，
+  防根污染 §3.3.1）；**取消沿任务树向下传播**（§5.5）落地——cancel 级联在途子（含已终态父
+  的孤儿在途子）、回合中止同样级联（cancelTree 有界递归，cascadedChildren 回执）；
+  wireChild hydrate 回填只进内存不回写盘（防秩合并语义回归）；append 持久化抛错按未封存
+  处理（§6.5 任务答案不丢）。
+  **漂移报备**：设计书 §7.2/§7.3「未来会话插件公开服务/认领/结算信封」职责映射随该插件
+  退役废止（本节的 A3/A15 改编注记已先行declare）——L2 公开服务面 = 宿主 subagents manager
+  原生契约，AgentOS 不再设跨插件协作面。
+- **P4**：客户端投影（执行记录按钮、L2 整页回跳、L3 浮窗、任务树与记忆面板；A2/A4）。
+  **P4-A 交付注记（2026-12-26）**：宿主数据面先行——六件 execmem 工具挂 presentationMeta
+  （信封已知键抽取 → 宿主持久化 tool/result、客户端从块 meta 读，future-session childSessionId
+  同路径先例），不扫 DOM 文本。三路由（taskmgr 同款鉴权 seam）：GET /agentos/execmem/tree
+  （根会话任务树快照：执行安全视图嵌套链 + 记忆轻列表）、GET /agentos/execmem/transcript
+  （有界原文窗口——与工具面同内核同硬上限、懒核对失效标记同口径）、POST /agentos/execmem/action
+  （cancel 透传引擎；token-pending 闸 + Origin 同源）。**P4-B 交付注记（2026-12-26/27）**：tree 路由补「无 root = 全根列表」模式（roots 摘要
+  降序、MAX_ROOTS=50；registry/memory += rootIds()）；lib/client.js 新增「任务与记忆」页签
+  （ExecmemPanel 自取数组件：根选择器/任务树嵌套行/记忆行/面包屑/打开完整会话 =
+  ctx.uiWorkspace.openSession——exports.inject += 'uiWorkspace'（dsh-notify 先例）/查看转录
+  内联/取消含级联回执；在途 2.5s 轮询终态停 + token 自举订阅 + aliveRef 卸载守卫）。
+  **P4 校对批**（fresh-eyes 独立校对：PASS-with-nits、无 Major）修复入账：execmemMeta 回退面
+  补齐、全根 latestAt 在途按「现在」、EM_TERMINAL/chainOf 入 __internals + 终态表同源锁定测试。
+  **仍后排**：toolview 工具行、L3 浮窗（面板内联转录已覆盖核对原文主诉求）。
+- **P5**：模型选择/并发/摘要大小/保留策略按真实数据调优；自动分层策略（初版宁可显式指定）。
+  **P5 交付注记（2026-12-27）**：保留策略落地——`execmem.transcriptRetentionDays`（缺省 null =
+  无限期保留，L3 原文默认保留；[1,3650] 整数域防御）+ `src/execmem/retention.ts` 纯判定 +
+  读面懒判（memory_read transcript 档与面板 transcript 路由同口径）：过期 → EXECMEM_
+  TRANSCRIPT_EXPIRED 结构化拒绝 + integrity 懒标 transcript-expired（新增枚举态）+ 会话查询
+  零调用；summary/detail 不受影响（§6.9 摘要保留）。**§6.9 漂移报备**：「删除主会话显示子孙
+  与记忆数量并提供保留/删除选择」= 宿主会话删除 UI 职责（AgentOS 无拦截面，不实现）；
+  「稳定地址+哈希、不复制内容」= evidenceRefs 地址坐标已符合。数据驱动调优（模型选择/并发/
+  摘要大小）与自动分层策略按设计书口径不做（初版显式指定），待真机数据再议。
+- 验收矩阵改编注记：**A3**（L2 由原生 fork 代跑，AgentOS 无重复拦截面——未来插件路径废止）；
+  **A15**（future-session 缺席不再影响 L2——L2 走原生 fork；execmem 失效时网关照常，§3.3.7）。
+- 验收矩阵归属补注（校对批 A[7]）：**A9**（重启）P1 基础 = interrupted 对账（实弹 L3），
+  完整恢复精化随 P2；**A10**（失败/取消胶囊）P1 基础 = 超时/中止/stopReason 全档胶囊
+  （实弹 L6），精化随 P2；**A17**（并发）P1 基础 = 双闸结构化拒绝（实弹 L9），嵌套不串根
+  随 P3；**A12**（恶意指令）P1 = 任务单防注入纪律段 + persona 文本层，结构化隔离随 P2/P4；
+  **A16**（UI 失效降级）= P4 范围（P1 无 UI——胶囊 + 会话 id 手动路径即兜底形态）。
+
+### 32.10 可观测性（设计书 §12 子集）
+
+`/agentos/status` → `subsystems.execmem`：双闸态（configEnabled/moduleEnabled）、预设与工具挂载态、
+存储通道（domain/file/memory-only）、在途并发、记录/记忆计数、注册表状态分布。指标口径（每轮输入
+token 增长、缓存命中、胶囊/流水比等）随实弹数据批采集；敏感正文不进诊断日志。
+
+---
+
 # 附录 A. 术语表
 
 | 术语 | 含义 |
@@ -1558,6 +1795,7 @@ node assert.mjs --exp E2-a --mock http://127.0.0.1:9001 --report <绝对路径>/
 | v2.3 重构版 | 专业文档重整 + 状态回写 | 并入插件仓库为 `DESIGN.md`；§ 编号保持不变（代码注释与`设计说明.md` 引用依赖）；状态更新至 P1 MVP 完成（E2+ 解除 BLOCKED、stats schema 定版、管理面端点落地）；附录 B 清理已删除文档的死链并记录去向；修订过程噪音（"v1.x 新增/R 编号"内联标签）收敛为本附录 |
 | **v2.4 全文整理版（本文）** | 2026-10-24 全文校验 + 整理批 | ① 状态全面回写至 v0.10.0 + 真机修正批（未发版，全绿）；② **§13.1/§14.1/§14.3/§14.4 按 TS 实况重写**（清登记⑫；T1 双义键定版；常量化键明示；热更面收窄为 admin 6 键）；③ §24.4 ⑤⑥ 测试床待办回销、§25/§26 已完成项简略化（证据归 RUNLOG/m-results）；④ §27 回写 E11 格 2/格 4 死契约行判据修正 + E14 双基址/服务晚激活注记 + E15 采样器；⑤ **新增 §29.5 审计登记册**（22 条入册，修 §29.4-2 悬空引用；§29.4-8/12 状态回写）；⑥ **§30.1 路线图定版批 A–E**（旧「执行顺序建议」作废；发版三件套纪律入册）；⑦ 附录 B 刷新（修正无 git 远程、M/E 产物行补全） |
 | **v2.4.1 定版批（本文）** | 2026-10-25 审计定版批（纯文档回写，零机制改动；v0.11.0 后登记簿收口） | ① **③ 定版**：gate1MaxAttempts = Gate1 域总尝试上限（非「重试次数」），§5.12/§5.13/§14/附录 A 统一改写，E11 格 7「mock received=3」相容不改；② **⑤ 定版**：热更面收窄封顶 6 键、逐键补 applier 拍板不做（§14.3 定版注）；③ **⑩ 定版回写降级**：standalone = CLI 自托管形态、插件侧无开关（§12.3/§13.2/§13.4/§30/§31 统一，不留「待实现开关」）；④ **低项注记定版**：⑬ 回声键=identity、⑮ 顶层→池级无继承、⑳ ahead=全队长方向保守；⑤ **⑫ 收尾**：§14.1 补 `gateway.maxResponseBytes` + 常量值速查（抄 src 实值）；⑥ **㉑㉒ 复核补漏**：§13.1 tests 700/目录清单/proxy 双形态注记；⑦ §29.5 账务刷新（高-1 落地入账 + v0.11.0 已清 ④⑦⑧⑪ 销账；余 ⑰⑱⑲） |
+| **v2.5 execmem 并入批（本文）** | 2026-12-26 `docs/session-memory-master-design.md` 评审通过 + P1 构建批（v0.24.0） | ① **新增第十部分 §32**：三级短会话与分层记忆语义并入（执行注册表/M0-M1 记忆/L3 只读预设封套/`agentos_delegate` 工具面/`agentos_execmem` 存储域/`execmem` 配置域/阶段闸门 P1–P5）；② **基线适配定版**：L2 = 宿主原生 fork 通道（future-session 0.3.x 核心不可用，用户拍板 2026-12-26；设计书 §7.2/§7.3 未来插件职责映射废止），验收矩阵 A3/A15 改编注记；③ **G0 探针**：纸面核实 + 实弹清单 L1–L10（`docs/execmem-g0-probe-2026-12-26.md`），实弹未跑完 `execmem.enabled` 保持 false（§11 口径）；④ **冻结区零触碰**：§5 网关/§14 配置正文/§27 验收条款未改——execmem 配置域在 §32.8 独立成表，壳层从 raw config 直读（normalizeConfig 白名单不动）；模块开关板只增不改（MODULE_NAMES += execmem）；⑤ 总线契约不变（记忆内容禁入总线，§32 头注隔离承诺） |
 
 ---
 

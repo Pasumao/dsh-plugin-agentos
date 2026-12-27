@@ -8,7 +8,7 @@
 ![Stars](https://img.shields.io/github/stars/Pasumao/dsh-plugin-agentos?style=social)
 ![AI Assisted](https://img.shields.io/badge/AI-Assisted-8A2BE2)
 ![dsh](https://img.shields.io/badge/dsh-0.2.1--0.3.x-0969da?labelColor=161b22)
-![tests](https://img.shields.io/badge/tests-790%20passing-2f6f4f?labelColor=161b22)
+![tests](https://img.shields.io/badge/tests-933%20passing-2f6f4f?labelColor=161b22)
 ![Node](https://img.shields.io/badge/node-%E2%89%A521-0969da?labelColor=161b22)
 
 [中文](./README.md) | [**English**](./README.en.md)
@@ -23,7 +23,7 @@ Pure TypeScript: the gateway face has zero npm runtime dependencies (Node built-
 only); the hybrid channel face depends solely on `@deepseek-ai/dsh-llm` (declared in
 peerDependencies with the same range as engines.dsh, sharing the host instance at
 runtime, fail-open when absent; devDependencies pin 0.3.0-rc.5 for build and tests).
-Design doc [`DESIGN.md`](DESIGN.md) (v2.4,
+Design doc [`DESIGN.md`](DESIGN.md) (v2.5,
 the single source of semantic truth) · code map [`设计说明.md`](设计说明.md) ·
 per-version history [`CHANGELOG.md`](CHANGELOG.md).
 
@@ -46,6 +46,38 @@ per-version history [`CHANGELOG.md`](CHANGELOG.md).
   (in-flight / queued / tok/s), gateway on/off and submodule runtime switches.
 - **Tool surface**: `console_*` async offloading + steer re-injection +
   AGENTS discipline section.
+- **Three-tier short sessions & layered memory (execmem, v0.24.0 P1–P5)**: the
+  `agentos_delegate` tool offloads mechanical, boundary-clear, zero-context tasks
+  (find files / locate symbols / read a passage / verify a fact) to a **tier-3
+  read-only short session**: the child inherits nothing (task ticket only), carries
+  a read-only tool envelope (default `read`/`glob`/`grep`), and returns **only a
+  memory capsule** (conclusion + evidence addresses + memory id) — the full
+  retrieval transcript never enters the main session's context. Execution records
+  and memory nodes persist in the `agentos_execmem` storage domain with boot
+  reconciliation and idempotent settlement. **P2 tool surface, complete**:
+  `memory_search`/`memory_read` (search addresses back + read full nodes,
+  cross-root rejected; read has summary/detail/**transcript** depths — transcript
+  reads a **bounded semantic-text window** of the source child session through the
+  host's `ctx.sessionQuery`, and marks `transcript-missing` automatically when the
+  original is gone) + `agentos_wait`/`agentos_cancel`/`agentos_status` (handle
+  management for the delegate `wait:false` async mode: repeated waits return the
+  same capsule, cancel disposes down the tree, status has single/list modes).
+  **P3 L2 native fork**: `level=L2` = a **context-inheriting session** through the
+  host's built-in `fork` subagent provider (inherits the main session's full context
+  and tool surface — **no future-session plugin required**; AgentOS only reclaims the
+  capsule, return-only by construction); `L1→L2→L3` nesting (root unchanged through
+  nesting, fixed-depth gate, waiting_child lifecycle, nested memory links with
+  restart rebuild). **P4 client projection**: the sidebar panel gains a
+  "Tasks & Memory" tab (root selector / nested task tree / memory list / inline
+  bounded transcript / cancel + open-session jump), plus presentation metadata on
+  all six tools and three routes (tree/transcript/action, taskmgr-style auth).
+  **P5 retention**: `execmem.transcriptRetentionDays` (default null = keep
+  forever) — expired memories are lazily marked `transcript-expired` and refuse
+  transcript verification (summaries kept). The
+  master switch defaults to **off** (enable after live-fire acceptance — see Known
+  limits). Design:
+  [`docs/session-memory-master-design.md`](docs/session-memory-master-design.md) +
+  DESIGN.md Part Ten §32.
 - **Transparent egress**: only the upstreams you configure (see table below) — no
   telemetry, no version checks, no hardcoded third-party endpoints (grep-able in
   source); credential handling in [`SECURITY.md`](SECURITY.md).
@@ -111,7 +143,7 @@ npm run selfcheck  # 15 offline contract assertions
 npm run smoke      # 29 gateway integration assertions (embedded mock upstream)
 npm run shellcheck # 21 plugin-shell host-integration assertions
 node scripts/mix-shell-check.mjs  # 25 hybrid channel end-to-end assertions
-npm run test:node  # full unit suite (67 files / 790 tests; tests/mix/ = 25)
+npm run test:node  # full unit suite (81 files / 933 tests; tests/mix/ = 25)
 
 # standalone gateway
 DS_KEY=x node dist/gateway/index.js --config agentos.config.json
@@ -124,6 +156,7 @@ DS_KEY=x node dist/gateway/index.js --config agentos.config.json
 | `upstreams.<alias>.apiKeyEnv` | — | **Environment variable name** (resolved once from `process.env` at startup, not via the dsh credential store — a credentials ref stored there never resolves; rotating a key requires a restart), **recommended**; inline `apiKey` is for local testing only (⚠️ persisted) |
 | `gateway.concurrency` | 4 | Concurrency slots; **the critical resource = your upstream account's real concurrency cap** (hot-tunable via admin key) |
 | `logDir` | unset = in-memory | Root dir for audit / ledger / override files |
+| `execmem.enabled` | **false** | Tier-3 short-session master switch (v0.24.0) — set true after live-fire acceptance (G0 probe checklist L1–L10); while off, neither `agentos_delegate` nor the L3 preset is mounted (zero context cost) |
 
 Full key surface: [`cordis.patch.yml`](cordis.patch.yml) header comments +
 [`DESIGN.md`](DESIGN.md) §14. **Single-account discipline**: one upstream = one slot
@@ -140,8 +173,8 @@ up); high/normal/batch sub-queues live inside one alias, no second alias needed.
 
 ## Verified
 
-- **790 tests / 67 files** green, plus four assertion suites: selfcheck 15 +
-  smoke 29 + shellcheck 21 + mix-shell-check 25;
+- **933 tests / 81 files** green (v0.24.0 execmem batch +140, plus 1 discipline-section case), plus four assertion
+  suites: selfcheck 15 + smoke 29 + shellcheck 21 + mix-shell-check 25;
 - A real low-concurrency upstream account at 10-way concurrency exercised the full
   scheduling semantics: queuing / 429 absorption / AIMD shrink / pool migration /
   panel views;
@@ -162,6 +195,24 @@ up); high/normal/batch sub-queues live inside one alias, no second alias needed.
   co-exist).
 - pnpm does not auto-refresh `file:` dependency copies: after rebuilding, delete the
   profile's `node_modules` copy and `pnpm install` again.
+- **execmem (v0.24.0): P1 live-fire accepted, P2 fully delivered**: all desk probes
+  passed (G0 report) and the real-host GUI acceptance ran (delegate → capsule,
+  future-session not intercepting, memory/execution persisted, memory_search/read
+  working end-to-end — see
+  [`docs/execmem-gui-acceptance-2026-12-26.md`](docs/execmem-gui-acceptance-2026-12-26.md));
+  P2-B added M2 seq-level evidence coordinates (captured at settlement), the
+  transcript bounded-window read via `ctx.sessionQuery` (honest degradation when
+  absent), lazy evidence-invalidation marking, and the async wait/cancel/status
+  handle surface. **P3 delivered**: L2 native fork (host built-in `fork` provider, no
+  future-session plugin needed) + L1→L2→L3 nesting (root inheritance, depth gate,
+  waiting_child lifecycle, nested memory links with restart rebuild). **P4 data plane +
+  panel tab delivered** (three routes / presentation metadata / "Tasks & Memory" tab:
+  root selector, task tree, memory list, inline transcript, cancel, open-session
+  jump); **P5 delivered** (transcriptRetentionDays lazy `transcript-expired`
+  marking). **Still missing**: P4 deferred extras (toolview rows, L3 floating
+  window), batched GUI acceptance (P3 nesting / P4 panel / P5 retention await live
+  hosts). The master switch defaults to off; enable after mounting
+  acceptance.
 - More host-difference field notes (cordis 4 ctx proxy / dsh.client exports /
   Desktop webServer): [`docs/host-differences.md`](docs/host-differences.md).
 
@@ -169,11 +220,13 @@ up); high/normal/batch sub-queues live inside one alias, no second alias needed.
 
 | Doc | Content |
 |---|---|
-| [`DESIGN.md`](DESIGN.md) | Design v2.4 — single source of semantic truth |
+| [`DESIGN.md`](DESIGN.md) | Design v2.5 — single source of semantic truth (§5 gateway / §14 config / §27 acceptance / §32 execmem) |
 | [`设计说明.md`](设计说明.md) | Design ↔ code map |
 | [`AGENTS.md`](AGENTS.md) | Repo manual for coding agents (build / self-check / mount / red lines) |
 | [`CHANGELOG.md`](CHANGELOG.md) | Per-version history (what / why / how verified) |
 | [`SECURITY.md`](SECURITY.md) | Credential & egress security notes |
+| [`docs/session-memory-master-design.md`](docs/session-memory-master-design.md) | execmem master design (full rationale & acceptance path; review verdict merged into DESIGN.md §32) |
+| [`docs/execmem-g0-probe-2026-12-26.md`](docs/execmem-g0-probe-2026-12-26.md) | execmem G0 probe report (desk verdicts + live-fire checklist L1–L10) |
 | [`docs/host-differences.md`](docs/host-differences.md) | Host-difference field notes |
 
 ## Related plugins

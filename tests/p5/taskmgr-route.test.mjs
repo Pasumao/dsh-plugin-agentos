@@ -20,7 +20,8 @@
  *   9  P3-8      无 token 读面 Host 回环硬锚：非回环 Host（rebinding）401、
  *                回环 Host 放行、带 token 不受影响（鉴权层与 Host 锚正交）
  *
- * 端口纪律：只用 22900-22999（本文件占 22901-22903）；测试完关服，零残留监听。
+ * 端口纪律：只用 22900-22999（本文件占 22901-22906 与 22931-22934——P5 校对批
+ * 自 22911-22914 迁出，消除与 token-d2b/gw-fixes 的并行重叠）；测试完关服，零残留监听。
  * 运行：npm run build 后 `node --test "tests/p5/＊.test.mjs"`（星号全角防闭合，实跑半角）。
  */
 import { test, beforeEach, afterEach } from 'node:test';
@@ -533,7 +534,7 @@ test('AG-11 tokenPending：GET/SSE 读面照常、动作口 503 token-pending；
   const publisher = new TaskPublisher({ sources: ctx.sources });
   // 生成态形态：无 token + tokenPending=true
   let routes = createTasksRoutes(publisher, { execute: async () => ({ ok: true, action: 'interrupt', key: '' }) }, { tokenPending: () => pending });
-  const server = await startServer(routes, 22911);
+  const server = await startServer(routes, 22931);
   ctx.cleanup = async () => { routes.dispose(); await server.close(); };
 
   const getRes = await fetch(`${server.base}${TASKS_PATH}`);
@@ -554,7 +555,7 @@ test('AG-11 tokenPending：GET/SSE 读面照常、动作口 503 token-pending；
   ctx.cleanup = async () => { fed.dispose(); await server.close(); };
   // 换路由：server 持旧 routes 引用——直接用新端口起第二实例更干净
   await server.close();
-  const server2 = await startServer(fed, 22912);
+  const server2 = await startServer(fed, 22932);
   ctx.cleanup = async () => { fed.dispose(); await server2.close(); };
   const okRes = await fetch(`${server2.base}${TASKS_ACTION_PATH}`, {
     method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer fed-token' },
@@ -574,7 +575,7 @@ test('AG-11 tokenPending：GET/SSE 读面照常、动作口 503 token-pending；
 test('P3-8 无 token 读面 Host 回环硬锚：非回环 Host 无 token → 401；回环 Host 无 token → 200；带 token 不受影响', async () => {
   const publisher = new TaskPublisher({ sources: ctx.sources });
   const routes = createTasksRoutes(publisher, { execute: async () => ({ ok: true, action: 'interrupt', key: '' }) }, {});
-  const server = await startServer(routes, 22913);
+  const server = await startServer(routes, 22933);
   ctx.cleanup = async () => { routes.dispose(); await server.close(); };
   const port = new URL(server.base).port;
 
@@ -636,7 +637,7 @@ test('P3-8 无 token 读面 Host 回环硬锚：非回环 Host 无 token → 401
 
   // 带 token：鉴权层自足，不受 Host 锚影响（隧道/反代形态非回环 Host 仍可带 token 读）
   const withToken = createTasksRoutes(publisher, { execute: async () => ({ ok: true, action: 'interrupt', key: '' }) }, { token: 'tok-anchor' });
-  const server2 = await startServer(withToken, 22914);
+  const server2 = await startServer(withToken, 22934);
   const raw2 = (path, hostHeader, headers = {}) => new Promise((resolve, reject) => {
     const req = http.request({
       host: HOST, port: new URL(server2.base).port, path, method: 'GET',

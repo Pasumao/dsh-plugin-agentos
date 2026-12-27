@@ -122,7 +122,7 @@ import { eqConstantTime } from '../util/http.js';
  *  （EventSource API 不支持自定义头），token 随 URL 进访问日志/历史记录的弱点
  *  以「回环单机部署 + token 每次启动轮换」缓解；换 WebSocket/长轮询的复杂度
  *  不换实质安全（同源浏览器本就持 cookie）。机制保留，理由在此备案。 */
-function isAuthorized(req: IncomingMessage, url: URL, token: string): boolean {
+export function isAuthorized(req: IncomingMessage, url: URL, token: string): boolean {
   const header = req.headers.authorization;
   if (typeof header === 'string') {
     const m = /^Bearer\s+(.+)$/i.exec(header.trim());
@@ -158,7 +158,7 @@ function hostnameOf(authorityLike: string): string | null {
  * 也收紧到「两侧域名都回环」。代价：经隧道/反代以非回环名访问时动作口被拒
  * （读面 GET 不受影响）——回环单机是本网关的部署形态，文档口径已注明。
  */
-function originAllowed(req: IncomingMessage): boolean {
+export function originAllowed(req: IncomingMessage): boolean {
   const origin = req.headers.origin;
   if (typeof origin !== 'string' || origin === '') return true;
   try {
@@ -199,7 +199,7 @@ function isNewerThan(frame: TaskWireFrame, snapshotSeq: number, snapshotTs: numb
 }
 
 /** 请求体收集（上限 MAX_BODY_BYTES，超限返回 null）。 */
-function readBody(req: IncomingMessage): Promise<string | null> {
+export function readBody(req: IncomingMessage): Promise<string | null> {
   return new Promise((resolve) => {
     const chunks: Buffer[] = [];
     let size = 0;

@@ -81,7 +81,7 @@ test('P2-3 factory 业务 exports 不带 meta（官方迁移条款 1）；requir
   const mod = loaderCalls[0].factory((spec) => { seen.push(spec); return fakeRequire(spec) })
   assert.deepEqual(seen, ['react'])
   assert.equal(typeof mod.apply, 'function')
-  assert.deepEqual(mod.inject, ['slots', 'sidebarRightTabs', 'sidebarRight'])
+  assert.deepEqual(mod.inject, ['slots', 'sidebarRightTabs', 'sidebarRight', 'uiWorkspace'])
   assert.ok(mod.__internals)
   assert.ok(!('meta' in mod), 'meta 不得进业务 exports')
   assert.ok(!('__$dsh_client_module_manifest' in mod), '静态库 manifest 键不属于插件 bundle 契约')

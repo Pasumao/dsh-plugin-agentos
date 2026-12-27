@@ -239,7 +239,7 @@ test('P2-5 schema：mix 条目严格 parse（provider 必备；杂形拒收）',
 })
 
 test('P2-5 schema：模块态拒 null/未知键/非 boolean；缺键回缺省（前向兼容）', () => {
-  assert.deepEqual(moduleStatesSchema.parse({ gateway: false }), { gateway: false, taskmgr: true, console: true, discipline: true })
+  assert.deepEqual(moduleStatesSchema.parse({ gateway: false }), { gateway: false, taskmgr: true, console: true, discipline: true, execmem: true })
   assert.throws(() => moduleStatesSchema.parse(null))
   assert.throws(() => moduleStatesSchema.parse({ gateway: 'yes' }), /invalid keys/)
   assert.throws(() => moduleStatesSchema.parse({ typo: true }), /invalid keys/)

@@ -184,6 +184,32 @@ export const Config = Schema.object({
   audit: Schema.object({
     maxFileBytes: passthrough().description('审计单文件字节上限（正整数；null = 关轮转；缺席 = 16MiB；非法响亮忽略）'),
   }).loose().extra('default', undefined).volatile().description('审计轮转（§13/DOC-2）'),
+  // ---- execmem：三级短会话与分层记忆（v0.24.0；设计修订 = docs/session-memory-master-design.md
+  //      §11 配置表。形状层只做类型校验，缺省与域防御唯一事实源 = execmem/config.ts
+  //      normalizeExecmemConfig（与网关 §14.1 双层契约同哲学）。⚠️ 总开关 enabled 缺省
+  //      false——「升级安装先保持关闭，待真机验收再启用」（§11）；本域不进网关启动闸，
+  //      壳层从 raw config 直读（normalizeConfig 白名单不动，冻结区零触碰）。----
+  execmem: Schema.object({
+    enabled: bool().description('L3 总开关（缺省 false；真机验收后置 true，设计书 §11）'),
+    provider: str().description('子代理提供方名（缺省 spawn = 进程内零继承通道）'),
+    presetId: str().description('L3 只读预设 id（缺省 agentos-l3-readonly；本插件注册）'),
+    readOnlyTools: looseArray().description('只读工具白名单（缺省 read/glob/grep = 能力封套 allow）'),
+    model: Schema.object({
+      provider: str(),
+      model: str(),
+      reasoningEffort: str(),
+      maxTokens: num(),
+    }).loose().extra('default', undefined).description('L3 模型固定（缺席 = 继承父会话选择，§11）'),
+    taskTimeoutMs: num().description('任务超时 ms（缺省 300000；调用方单次可覆盖）'),
+    maxConcurrentPerRoot: num().description('单根会话并发上限（缺省 2，§10.1 小数值）'),
+    maxConcurrentTotal: num().description('全 profile 并发上限（缺省 8，§10.1）'),
+    capsuleMaxChars: num().description('胶囊结论硬上限字符（缺省 2000；超出进 M1，§11）'),
+    maxSteps: num().description('任务单最大步数提示（null/缺席 = 不写约束段）'),
+    maxRecords: num().description('执行记录/记忆节点保有上限（缺省 2000；溢出淘汰最旧终态）'),
+    l2Provider: str().description('L2 上下文继承会话的提供方名（缺省 fork = 宿主内置原生 fork 通道，P3；缺席/不继承 → 结构化拒绝）'),
+    transcriptRetentionDays: num().description('转录保留天数（§6.9 P5；null/缺席 = 无限期保留——L3 原文默认保留；过期 → 读时懒标 transcript-expired、拒绝原文核对）'),
+  }).loose().extra('default', undefined).volatile()
+    .description('execmem 配置域（三级短会话与记忆，P1–P3；设计书 session-memory-master-design.md §11）'),
 }).loose()
 
 /** Config 输出类型（volatile 键为稳定引用；apply 经 unwrapVolatileConfig 解包）。 */

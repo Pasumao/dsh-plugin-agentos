@@ -56,3 +56,19 @@ test('§30-P3 自定义 name/order 透传（context-trim 定位与排序用）',
   assert.equal(section.name, 'agentos-discipline-test');
   assert.equal(section.order, 42);
 });
+
+test('P2-B §6.8.1 memoryRules：启用注入记忆规则行，缺席/关不注入（总行数仍 ≤12）', () => {
+  const on = buildDisciplineSection({ memoryRules: true });
+  assert.match(on.text, /memory_search/, '④ 记忆规则行：先搜记忆');
+  assert.match(on.text, /memory_read/);
+  assert.match(on.text, /agentos_wait/, '④ 异步委托配等待');
+  assert.match(on.text, /核对过原文/);
+  assert.ok(on.text.split('\n').length <= 12, `启用记忆行后仍 ≤12 行，实得 ${on.text.split('\n').length}`);
+  const off = buildDisciplineSection({ });
+  assert.doesNotMatch(off.text, /memory_search/, '缺省不注入记忆规则行');
+  const explicitlyOff = buildDisciplineSection({ memoryRules: false });
+  assert.doesNotMatch(explicitlyOff.text, /memory_search/);
+  // 三主题关键句在启用记忆行时仍齐备（④是追加不是替换）
+  assert.match(on.text, /BACKPRESSURE/);
+  assert.match(on.text, /console_run/);
+});

@@ -112,9 +112,10 @@ test('README ModuleLoader 注册：恰一次 load、id 正确、factory 函数',
   assert.equal(typeof def.factory, 'function');
 });
 
-test('README factory 返回 exports：apply 函数 + inject 三服务 + __internals', () => {
+test('README factory 返回 exports：apply 函数 + inject 四服务 + __internals', () => {
   assert.equal(typeof mod.apply, 'function');
-  assert.deepEqual(mod.inject, ['slots', 'sidebarRightTabs', 'sidebarRight']);
+  // P4-B：uiWorkspace 入 inject 面（任务与记忆面板「打开完整会话」跳转——dsh-notify 同先例）
+  assert.deepEqual(mod.inject, ['slots', 'sidebarRightTabs', 'sidebarRight', 'uiWorkspace']);
   assert.ok(internals);
   assert.equal(typeof internals.mergeFrame, 'function');
   assert.equal(typeof internals.rowActions, 'function');
@@ -836,4 +837,27 @@ test('v0.16.0 速率引擎三实例口径：行级生成差分与池级差分同
   }
   assert.equal(r.perKey['__pool_out__'] || 0, 0, '生成副线空闲归零');
   assert.equal(r.perKey['__pool_in__'] || 0, 0, '摄入副线空闲归零');
+});
+
+test('P4-B：EM_TERMINAL 与宿主终态表同源锁定 + chainOf 祖先链行为（校对批 N-3 导出面）', async () => {
+  const { emTerminal, chainOf } = mod.__internals;
+  assert.equal(typeof emTerminal, 'object');
+  assert.equal(typeof chainOf, 'function');
+  // 终态表同步锁：EM_TERMINAL 键集 === 宿主 TERMINAL_STATUSES（加态时两侧漂移即爆）
+  const { TERMINAL_STATUSES } = await import('../../dist/execmem/types.js');
+  assert.deepEqual(Object.keys(emTerminal).sort(), [...TERMINAL_STATUSES].sort());
+  // chainOf：嵌套链 unshift 序 / 单级 / 缺父截断 / 防环有界
+  const execs = [
+    { executionId: 'a', parentExecutionId: null },
+    { executionId: 'b', parentExecutionId: 'a' },
+    { executionId: 'c', parentExecutionId: 'b' },
+  ];
+  assert.deepEqual(chainOf(execs, 'c').map((v) => v.executionId), ['a', 'b', 'c']);
+  assert.deepEqual(chainOf(execs, 'a').map((v) => v.executionId), ['a']);
+  assert.deepEqual(chainOf(execs, 'missing').map((v) => v.executionId), []);
+  const cyclic = [
+    { executionId: 'x', parentExecutionId: 'y' },
+    { executionId: 'y', parentExecutionId: 'x' },
+  ];
+  assert.ok(chainOf(cyclic, 'x').length <= 8, '防环有界（≤8 级）');
 });

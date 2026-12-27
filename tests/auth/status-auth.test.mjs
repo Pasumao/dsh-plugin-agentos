@@ -8,8 +8,10 @@
  *
  * 修复口径（三档）：
  *   - full：有效 agentos Bearer（回灌/配置 token 恒时比对，e14 D1 探活同款）或
- *     宿主浏览器会话（ctx.connection.requestRejection——Host/Origin 围栏 +
- *     dsh-auth cookie；面板同源 fetch 自动带 cookie，C-1 自举不死）；
+ *     宿主浏览器会话（ctx.connection 裁决——0.2.2-rc.2+ 为 admit(request) →
+ *     {peer}|{rejection}（connection-page-peer 迁移，真机 app.asar 实证）；
+ *     ≤0.2.1 旧宿主为 requestRejection；Host/Origin 围栏 + dsh-auth cookie；
+ *     面板同源 fetch 自动带 cookie，C-1 自举不死）；
  *   - denied：connection 在场且裁决拒绝（401）或降级档 Host 非回环（rebinding）；
  *   - readonly：connection 缺席/抛错（假宿主、headless）时剥 token 放行——裸 GET
  *     **拿不到 token**（本文件核心断言），Host 缺席的桩请求按无法核验落 readonly。
@@ -18,6 +20,10 @@
  * P3-6/P3-10 增补（2026-11-08）：AG-4 ③ 加 subsystems.mounts 披露断言（三急挂面
  * 实况）；新增 P3-10 method 闸用例（GET/HEAD 放行、其余 405、denied-401 定序先行）
  * ——桩请求自此须带真实 method（reqOf 默认 GET）。
+ * 2026-12-27 真机根因批增补（②c）：ctx.get 返回 cordis traced 代理——服务方法
+ * 内部读点号子服务属性时按调用方 defSite locate（本壳 inject:[] 未声明 → 抛
+ * without-inject，真机 A/B 探针实证）；② 经 Symbol.for('cordis.original') 逃逸口
+ * 拆原始实例再调，逃逸口缺席回退代理直调（旧行为零回归）。
  *
  * 运行：npm run build 后 `node --test tests/auth/status-auth.test.mjs`。
  */
@@ -161,6 +167,115 @@ test('AG-4 ②: connection 裁决拒绝 → 401；裁决放行 → full 档（�
     assert.equal(ro.body.subsystems.taskmgr.token, undefined, '降级档剥 token')
     const rebinding = await statusOf(host, { host: 'evil.example:52000' })
     assert.equal(rebinding.status, 401, '非回环 Host（DNS rebinding）→ 401（hostIsLoopback 硬锚）')
+  } finally {
+    for (const off of host.cleanups) await off().catch(() => {})
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('AG-4 ②b: admit 裁决形态（0.2.2-rc.2+ connection-page-peer 迁移）——{peer}→full / {rejection}→401 / 抛错·漂移→落穿③ / admit 优先于旧 stub', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'agentos-auth-'))
+  const host = fakeHost()
+  host.services.set('webServer', {
+    register(route) { host.routes.set(route.path, route.handler); return () => host.routes.delete(route.path) },
+  })
+  try {
+    apply(host.ctx, { port: 0, upstreams: {}, logDir: dir })
+    const token = await until(async () => {
+      if (!host.routes.has('/agentos/status')) return false
+      try { return (await readFile(join(dir, 'gateway-token.txt'), 'utf8')).trim() } catch { return false }
+    }).then(async (ok) => {
+      assert.ok(ok, 'status 路由与 gateway-token.txt 均就绪')
+      await delay(150)
+      return (await readFile(join(dir, 'gateway-token.txt'), 'utf8')).trim()
+    })
+    assert.ok(token.length > 0, '生成态 token 非空')
+    // { peer } → full（GUI 同源 fetch 带宿主 cookie 形态 → token 披露，C-1 自举复活）
+    host.services.set('connection', { admit: () => ({ peer: { principal: 'desktop-shell' } }) })
+    const boot = await statusOf(host, { host: '127.0.0.1:52000' })
+    assert.equal(boot.status, 200)
+    assert.equal(boot.body.subsystems.taskmgr.token, token, 'admit {peer} → full 档披露 token（真机面板自举通道复活）')
+    // { rejection: 401 } → 401 无载荷（不给无凭据探测者状态预言机）
+    host.services.set('connection', { admit: () => ({ rejection: 401 }) })
+    const denied = await statusOf(host, { host: '127.0.0.1:52000' })
+    assert.equal(denied.status, 401)
+    assert.equal(denied.body.subsystems, undefined, '拒绝档不给任何子系统视图')
+    // admit 抛错 → 落穿 ③：回环 200 剥 token / 非回环 401（rebinding 防线原样）
+    host.services.set('connection', { admit: () => { throw new Error('without-inject') } })
+    const ro = await statusOf(host, { host: '127.0.0.1:52000' })
+    assert.equal(ro.status, 200)
+    assert.equal(ro.body.subsystems.taskmgr.token, undefined, '抛错档落穿回环锚（剥 token）')
+    const rebinding = await statusOf(host, { host: 'evil.example:52000' })
+    assert.equal(rebinding.status, 401, '非回环 Host（DNS rebinding）→ 401')
+    // 裁决形状漂移（非对象）→ 不猜权限，落穿 ③
+    host.services.set('connection', { admit: () => 'garbage' })
+    const drift = await statusOf(host, { host: '127.0.0.1:52000' })
+    assert.equal(drift.status, 200)
+    assert.equal(drift.body.subsystems.taskmgr.token, undefined, '漂移裁决不猜权限（剥 token）')
+    // admit 优先于 requestRejection（双在场时旧 stub 不得凌驾新裁决）
+    host.services.set('connection', { admit: () => ({ rejection: 403 }), requestRejection: () => undefined })
+    const prio = await statusOf(host, { host: '127.0.0.1:52000' })
+    assert.equal(prio.status, 401, 'admit 优先（denied 一律映射 401）')
+  } finally {
+    for (const off of host.cleanups) await off().catch(() => {})
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('AG-4 ②c: traced 代理拆封——original 逃逸口在场调原始实例（真机代理调 admit 抛 without-inject 的根因修复）；缺席回退代理直调', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'agentos-auth-'))
+  const host = fakeHost()
+  host.services.set('webServer', {
+    register(route) { host.routes.set(route.path, route.handler); return () => host.routes.delete(route.path) },
+  })
+  try {
+    apply(host.ctx, { port: 0, upstreams: {}, logDir: dir })
+    const token = await until(async () => {
+      if (!host.routes.has('/agentos/status')) return false
+      try { return (await readFile(join(dir, 'gateway-token.txt'), 'utf8')).trim() } catch { return false }
+    }).then(async (ok) => {
+      assert.ok(ok, 'status 路由与 gateway-token.txt 均就绪')
+      await delay(150)
+      return (await readFile(join(dir, 'gateway-token.txt'), 'utf8')).trim()
+    })
+    assert.ok(token.length > 0, '生成态 token 非空')
+    const ORIG = Symbol.for('cordis.original')
+    // 真机形态：代理 admit 抛 without-inject（内部 this.authentication 读取命中
+    // associate 重定向、按插件 defSite locate 失败），original 逃逸口指向原始实例
+    // ——裁决必须取自原始实例（rejection → 401，代理抛错不再污染裁决）。
+    host.services.set('connection', {
+      [ORIG]: { admit: () => ({ rejection: 401 }) },
+      admit: () => { throw new Error('cannot get property "connection.authentication" without inject') },
+    })
+    const denied = await statusOf(host, { host: '127.0.0.1:52000' })
+    assert.equal(denied.status, 401, 'original 逃逸口在场：原始实例裁决 rejection → 401')
+    assert.equal(denied.body.subsystems, undefined, '拒绝档不给任何子系统视图')
+    // 原始实例放行 → full 档披露 token（真机面板自举通道复活形态）。
+    host.services.set('connection', {
+      [ORIG]: { admit: () => ({ peer: { principal: 'desktop-shell' } }) },
+      admit: () => { throw new Error('without-inject') },
+    })
+    const boot = await statusOf(host, { host: '127.0.0.1:52000' })
+    assert.equal(boot.status, 200)
+    assert.equal(boot.body.subsystems.taskmgr.token, token, '原始实例 admit {peer} → full 档披露 token')
+    // 逃逸口缺席 → 回退代理直调（旧行为零回归：代理裁决照常生效）。
+    host.services.set('connection', { admit: () => ({ rejection: 403 }) })
+    const fallback = await statusOf(host, { host: '127.0.0.1:52000' })
+    assert.equal(fallback.status, 401, '逃逸口缺席 → 代理直调（admit 优先语义不变）')
+    // 逃逸口指向非对象（形态漂移，含 null——typeof null === 'object' 陷阱）→ 回退直调。
+    host.services.set('connection', { [ORIG]: null, admit: () => ({ rejection: 401 }) })
+    const drift = await statusOf(host, { host: '127.0.0.1:52000' })
+    assert.equal(drift.status, 401, '逃逸口非对象 → 代理直调')
+    // 原始实例抛错 → catch 落穿 ③（回环 200 剥 token / 非回环 401）——防线原样。
+    host.services.set('connection', {
+      [ORIG]: { admit: () => { throw new Error('raw exploded') } },
+      admit: () => { throw new Error('proxy exploded') },
+    })
+    const ro = await statusOf(host, { host: '127.0.0.1:52000' })
+    assert.equal(ro.status, 200)
+    assert.equal(ro.body.subsystems.taskmgr.token, undefined, '原始实例抛错 → 落穿 ③ 回环锚（剥 token）')
+    const rebinding = await statusOf(host, { host: 'evil.example:52000' })
+    assert.equal(rebinding.status, 401, '落穿 ③ 后非回环 Host 仍 401（rebinding 防线）')
   } finally {
     for (const off of host.cleanups) await off().catch(() => {})
     await rm(dir, { recursive: true, force: true })

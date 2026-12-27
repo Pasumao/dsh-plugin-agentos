@@ -27,7 +27,8 @@
 # ── logDir 说明 ──────────────────────────────────────────────────────────
 # 缺省不配 = 纯内存（审计/台账不落盘）。要落盘就配一个绝对目录
 # （产物：scheduler.ndjson / agentos-shell.ndjson / agentos-mix.json /
-# agentos-upstreams.json / agentos-modules.json / gateway-token.txt）。
+# agentos-upstreams.json / agentos-modules.json / agentos-execmem.json /
+# gateway-token.txt）。
 #
 - insert:
     - id: dsh-plugin-agentos

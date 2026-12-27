@@ -63,7 +63,7 @@ test('P2-4: toJSON 契约（SettingsForms schema(entry) 只认带 toJSON 的 sch
   assert.ok(j.uid && j.refs, 'toJSON 产出 uid+refs 引用表（schemastery 序列化协议）')
   const root = j.refs[j.uid]
   assert.equal(root.type, 'object')
-  assert.equal(Object.keys(root.dict).length, 18, '18 个声明键（port/adminToken/logDir + 15 volatile 面）')
+  assert.equal(Object.keys(root.dict).length, 19, '19 个声明键（port/adminToken/logDir + 16 volatile 面；v0.24.0 +execmem 域）')
   // 引用表可解析：upstreams dict → volatile 标记随 JSON 出门（设置页投影依据）。
   const up = j.refs[root.dict.upstreams]
   assert.equal(up.type, 'dict')
@@ -77,9 +77,10 @@ test('P2-4: toJSON 契约（SettingsForms schema(entry) 只认带 toJSON 的 sch
 const VOLATILE_KEYS = [
   'upstreams', 'pools', 'routing', 'rpm', 'rpmBurst', 'circuit', 'aimd', 'gateway',
   'retry', 'cacheTelemetry', 'dedup', 'console', 'usageInjection', 'identity', 'audit',
+  'execmem', // v0.24.0：execmem 配置域整表 volatile（设置页可调；生效语义 §14.3 重启/重载）
 ]
 
-test('P2-4: 15 个用户可调键标 volatile（进设置表单）；port/adminToken/logDir 保持普通字段', () => {
+test('P2-4: 16 个用户可调键标 volatile（进设置表单）；port/adminToken/logDir 保持普通字段', () => {
   for (const key of VOLATILE_KEYS) {
     assert.equal(Config.dict[key].meta.volatile, true, `${key} 必须 volatile（SettingsForms 只投影 volatile 字段）`)
   }

@@ -26,6 +26,11 @@
  * 服务属性访问直接抛 without-inject。本壳 inject 保持为空，一切服务经
  * ctx.get(name) 探测（无提供方得 undefined，子系统跳过）；事件用 ctx.on
  *（cordis 事件 API 不属于服务，dsh-notify 同款先例）。
+ * ⚠️ traced 代理调用面（2026-12-27 真机根因批补记）：ctx.get 返回的服务值本身
+ * 也是 traced 代理——若服务方法内部读取「点号子服务」属性（如 connection 的
+ * this.authentication），该读取会按调用方 defSite 做服务 locate；本壳 inject:[]
+ * 未声明子服务时抛 without-inject。对策：经 Symbol.for('cordis.original') 逃逸
+ * 口拆原始实例再调方法（见 statusAccessView ②）。
  */
 import { request as httpRequest } from 'node:http'
 import type { IncomingMessage, ServerResponse } from 'node:http'
@@ -60,6 +65,21 @@ import { createConsoleTools } from './tools/console-tools.js'
 import { steerCompletion, createArchiveWiring } from './tools/lifecycle.js'
 import type { SteerPayload } from './tools/lifecycle.js'
 import type { RawToolDef } from './tools/types.js'
+// execmem：三级短会话与分层记忆（v0.24.0；设计书 docs/session-memory-master-design.md P1）
+import { normalizeExecmemConfig } from './execmem/config.js'
+import type { ExecmemConfig } from './execmem/config.js'
+import { ExecutionRegistry } from './execmem/registry.js'
+import { MemoryStore } from './execmem/memory.js'
+import { createExecmemPersistence } from './execmem/persist.js'
+import type { ExecmemPersistence } from './execmem/persist.js'
+import { EXECPMEM_DOMAIN_SPEC } from './execmem/schemas.js'
+import { registerL3Preset } from './execmem/preset.js'
+import { DelegateEngine } from './execmem/delegate.js'
+import { probeSessionQuery } from './execmem/sessionquery.js'
+import type { SessionQueryFace } from './execmem/sessionquery.js'
+import { createExecmemRoutes, EXECPMEM_TREE_PATH, EXECPMEM_TRANSCRIPT_PATH, EXECPMEM_ACTION_PATH } from './execmem/routes.js'
+import { createExecmemTools } from './tools/execmem-tools.js'
+import type { AgentPresetsFace, SubagentRuntimeFace } from './execmem/types.js'
 import { MODULE_NAMES, isModuleName, loadModuleStates, saveModuleStates } from './governance/modules.js'
 import type { ModuleName, ModulesStore, ModuleStates } from './governance/modules.js'
 import { errText } from './util/err.js'
@@ -198,7 +218,19 @@ export function apply(ctx: HostContext, config: unknown): void {
   // P2-4：经 cordis 加载链进场时 config 是 Config schema 输出（volatile 键为稳定
   // 引用）——先解包成普通快照再喂 normalizeConfig（§14.3 快照消费，不做白名单外
   // 热切）。直接调 apply 的裸 config（测试/假宿主）原样通过，行为逐字不变。
-  const cfg: GatewayConfig = normalizeConfig(unwrapVolatileConfig(config))
+  const rawUnwrapped = unwrapVolatileConfig(config)
+  const cfg: GatewayConfig = normalizeConfig(rawUnwrapped)
+  // execmem 配置域直读（v0.24.0）：normalizeConfig 是逐键白名单（§14 冻结区零触碰），
+  // 不认识 execmem 键——从解包快照直读原始域喂 normalizeExecmemConfig（execmem 域
+  // 自己的缺省/防御唯一事实源，execmem/config.ts 头注）。schema 形状层声明见
+  // gateway/schema.ts（volatile → 设置页表单；loose 失败回退 undefined = 全缺省）。
+  const execmemNorm = normalizeExecmemConfig(
+    rawUnwrapped !== null && typeof rawUnwrapped === 'object' && !Array.isArray(rawUnwrapped)
+      ? (rawUnwrapped as Record<string, unknown>)['execmem']
+      : undefined,
+  )
+  for (const line of execmemNorm.invalid) stderr(`execmem config ignored: ${line}`)
+  const execmemCfg: ExecmemConfig = execmemNorm.config
 
   // ============ P2-5：结构化状态官方 storageDomain 通道（可选能力，缺席全回退） ============
   // 三领域 agentos_upstreams / agentos_mix / agentos_modules（spec、schema 与迁移
@@ -839,6 +871,158 @@ export function apply(ctx: HostContext, config: unknown): void {
     stderr(`workspace lifecycle wiring failed: ${errText(e)} (§12.4 fail-open)`)
   }
 
+  // ============ 5b) execmem：三级短会话与分层记忆（v0.24.0，设计书 session-memory-master-design.md P1） ============
+  // 四平面落地子集：执行平面（DelegateEngine + ExecutionRegistry：任务单/spawn 零继承
+  // 委托/三竞速等待/结算管线）、记忆平面（MemoryStore M1 + 胶囊 M0）、宿主适配平面
+  // （服务面全结构化鸭子探测，零 import）、存储（官方 agentos_execmem 领域 + 文件镜像
+  // 双通道，execmem/persist.ts）。客户端投影平面 P4 再说——P1 兜底 = 胶囊带原生会话
+  // id，Desktop 手动打开完整会话核对原文（§8.1「先提供打开完整会话兜底」）。
+  // 双闸语义（§11）：配置 execmem.enabled（产品开关，缺省关，真机验收后开）× 模块板
+  // execmem（运行开关，缺开，admin API module-on/off 可关断/重开——面板 chip 已于
+  // v0.17.0 撤下、随 P4 再投影）——任一不过 → 结构化拒绝，绝不炸宿主。
+  let execmemEngine: DelegateEngine | null = null
+  let execmemPresetRegistered = false
+  let execmemPresetDisposer: (() => Promise<void>) | null = null
+  let execmemDomain: StorageDomainHandle | null = null
+  let execmemToolsRegistered = false
+  let execmemRegisterTool: ((def: RawToolDef) => void) | null = null
+  let execmemStore: { persist: ExecmemPersistence; registry: ExecutionRegistry; memory: MemoryStore } | null = null
+
+  /** 领域打开超时兜底（§9+ attach 同款 5s fail-open 口径；绝不把壳扣为人质）。
+   *  修复批 C2/C6：超时拒绝后底层 open 若晚落定，句柄经 onLate 显式 close（不丢弃
+   *  泄漏——attachStorage 晚到句柄先例同款）；timer unref（bootTimer 仓库先例）。 */
+  const execmemOpenWithTimeout = <T>(p: Promise<T>, ms: number, what: string, onLate?: (v: T) => void): Promise<T> =>
+    new Promise<T>((resolve, reject) => {
+      let timedOut = false
+      const t = setTimeout(() => { timedOut = true; reject(new Error(`${what} 超时（${ms}ms）`)) }, ms)
+      t.unref()
+      p.then((v) => {
+        clearTimeout(t)
+        if (timedOut) {
+          if (onLate !== undefined) { try { onLate(v) } catch { /* 尽力而为 */ } }
+          return
+        }
+        resolve(v)
+      }, (e: unknown) => {
+        clearTimeout(t)
+        if (!timedOut) reject(e instanceof Error ? e : new Error(String(e)))
+      })
+    })
+
+  // ---- L3 只读预设注册（agentPresets 晚激活经 mountOnService；注册失败 → 引擎
+  //      isPresetRegistered 恒 false → agentos_delegate 结构化拒绝，fail-open）----
+  if (execmemCfg.enabled) {
+    mountOnService('agentPresets', 'execmem L3 preset register', (svcInstance) => {
+      const face = svcInstance as AgentPresetsFace
+      if (face === null || typeof face !== 'object' || typeof face.register !== 'function') {
+        stderr('agentPresets service has no register — execmem L3 preset not mounted (§12.4 fail-open)')
+        return
+      }
+      // 修复批 C5：走 preset.ts 的 registerL3Preset 统一出口（壳层与测试同一注册路径）。
+      void registerL3Preset(face, { presetId: execmemCfg.presetId, allowTools: execmemCfg.readOnlyTools })
+        .then((dispose) => {
+          if (disposed) { void dispose().catch(() => { /* 尽力而为 */ }); return }
+          execmemPresetDisposer = dispose
+          execmemPresetRegistered = true
+          stderr(`execmem L3 preset registered: ${execmemCfg.presetId}（只读封套: ${execmemCfg.readOnlyTools.join(',')}）`)
+        })
+        .catch((e: unknown) => {
+          stderr(`execmem L3 preset registration failed: ${errText(e)} — agentos_delegate 结构化拒绝直到修复（§12.4）`)
+        })
+    })
+  } else {
+    stderr('execmem disabled by config (execmem.enabled=false，§11 缺省关/真机验收后开) — L3 预设与 agentos_delegate 不挂载')
+  }
+
+  /** execmem 工具注册（与 §6 tools 挂载双向握手：谁后到谁触发；enabled 才注册）。 */
+  const registerExecmemTools = (): void => {
+    if (execmemToolsRegistered || execmemRegisterTool === null || execmemEngine === null || !execmemCfg.enabled) return
+    execmemToolsRegistered = true
+    for (const def of createExecmemTools({
+      engine: execmemEngine,
+      // 模块板运行开关（admin API 关掉 = 结构化拒绝 EXECMEM_MODULE_DISABLED，重开即恢复）。
+      isEnabled: () => modEnabled('execmem'),
+      // P2 记忆回想面：memory_search/memory_read 消费同一 M1 库（引擎就绪 ⇒ store 已就绪）。
+      memory: execmemStore !== null ? execmemStore.memory : null,
+      // Nit 修复（2026-12-27）：transcript 档层级渲染依赖（L2 = 二级上下文会话如实区分）。
+      registry: execmemStore !== null ? execmemStore.registry : null,
+      // P2-B：transcript 档消费宿主会话查询（缺席 = 结构化降级，不炸）。
+      getSessionQuery: (): SessionQueryFace | null => {
+        try {
+          return probeSessionQuery(ctx.get('sessionQuery'))
+        } catch { return null }
+      },
+      // §6.9 P5：转录保留期（null = 无限期；过期 → 懒标 transcript-expired + 拒绝核对）。
+      transcriptRetentionDays: execmemCfg.transcriptRetentionDays,
+      log: stderr,
+    })) {
+      execmemRegisterTool(def)
+    }
+    stderr('execmem tools registered: agentos_delegate')
+  }
+
+  // ---- 异步初始化：领域打开 → 双通道持久化 → 装载 → 重启对账（interrupted）→ 引擎 ----
+  // fire-and-forget + disposed 闸（AG-9 同哲学）：清理先跑的窗口里 open 落定即自关领域。
+  // 修复批 B[4]：enabled=false 不初始化（不 open 领域、不装载、不建引擎——省 IO 且
+  // status 计数不再易误读为「已启用」；启用走配置 volatile 变更 → 重启/重载生效，§14.3）。
+  void (async (): Promise<void> => {
+    if (!execmemCfg.enabled) {
+      stderr('execmem disabled — init skipped（存储不装载、引擎不建；启用后重启/重载生效）')
+      return
+    }
+    try {
+      if (storageFacility !== undefined && !disposed) {
+        try {
+          const handle = await execmemOpenWithTimeout(
+            storageFacility.open(EXECPMEM_DOMAIN_SPEC),
+            5_000,
+            'agentos_execmem open',
+            // 修复批 C2：超时后晚落定的句柄显式关闭（不泄漏宿主资源）。
+            (late) => { void late.close().catch(() => { /* 尽力而为 */ }) },
+          )
+          if (disposed) { await handle.close().catch(() => { /* 尽力而为 */ }); return }
+          execmemDomain = handle
+        } catch (e: unknown) {
+          stderr(`execmem domain open failed (${errText(e)}) — 回落文件通道（§12.4）`)
+          execmemDomain = null
+        }
+      }
+      if (disposed) return
+      const persist = createExecmemPersistence({ logDir: cfg.logDir, domain: execmemDomain, log: stderr })
+      const loaded = persist.load()
+      for (const line of loaded.invalid) stderr(`execmem state ignored: ${line}`)
+      const registry = new ExecutionRegistry(persist, execmemCfg.maxRecords, stderr)
+      const memory = new MemoryStore(persist, execmemCfg.maxRecords, stderr)
+      registry.hydrate(loaded.executions)
+      memory.hydrate(loaded.memory)
+      execmemStore = { persist, registry, memory }
+      execmemEngine = new DelegateEngine({
+        config: execmemCfg,
+        registry,
+        memory,
+        getSubagents: (): SubagentRuntimeFace | null => {
+          try {
+            const s = ctx.get('subagents') as SubagentRuntimeFace | null | undefined
+            if (s === null || s === undefined || typeof s !== 'object') return null
+            return typeof s.startActivation === 'function' ? s : null
+          } catch { return null }
+        },
+        isPresetRegistered: () => execmemPresetRegistered,
+        // P2-B：宿主会话查询服务现取（转录锚点/限定原文消费；鸭子探测，缺席诚实降级）。
+        getSessionQuery: (): SessionQueryFace | null => {
+          try {
+            return probeSessionQuery(ctx.get('sessionQuery'))
+          } catch { return null }
+        },
+        log: stderr,
+      })
+      stderr(`execmem ready: 装载 ${String(loaded.executions.length)} 条执行记录 / ${String(loaded.memory.length)} 个记忆节点（source=${loaded.source}，enabled=${String(execmemCfg.enabled)}）`)
+      registerExecmemTools()
+    } catch (e: unknown) {
+      stderr(`execmem init failed: ${errText(e)} — 子系统降级，网关与其他子系统不受影响（§12.4/设计书 §3.3.7）`)
+    }
+  })()
+
   // ============ 6) 工具注册（console＿＊ 随 P4） ============
   // E14 D1b（v0.11 中批⑪）：注册工具名收集——/agentos/status 的 doctor.toolNames
   // 视图数据源，doctor 重名检测从「退化常真断言」升级为真核对。
@@ -859,6 +1043,10 @@ export function apply(ctx: HostContext, config: unknown): void {
         stderr(`tool ${def.name} registration rejected by host: ${errText(e)} (§12.4 fail-open per-tool)`)
       }
     }
+    // execmem（5b）双向握手：tools 挂载先到 → 交出 registerOne 等引擎就绪；
+    // 引擎先就绪（init 先落定）→ registerExecmemTools 内部短路，init 完成回调再接。
+    execmemRegisterTool = registerOne
+    registerExecmemTools()
     if (trackedConsoleHost !== null) {
       const consoleTools = createConsoleTools({
         consoleHost: trackedConsoleHost,
@@ -875,6 +1063,8 @@ export function apply(ctx: HostContext, config: unknown): void {
 
   // ============ 7) 任务管理器（§10：五源 + tick + 三路由） ============
   const taskmgrOffs: Array<() => void> = []
+  // P4：execmem 客户端投影路由注销面（tree/transcript/action；仅 enabled 时挂载）。
+  const execmemRouteOffs: Array<() => void> = []
   // AG-8：tick 句柄与 taskRoutes 提升到 apply 作用域——dispose 体要 clearInterval
   //（1s 聚合循环永不自停 = HMR/重挂载一次漏一条常驻循环）并调 taskRoutes.dispose()
   //（SSE ping 链与 publisher 订阅全靠它清理）。try 块内赋值，块内失败保持 null。
@@ -1179,10 +1369,42 @@ export function apply(ctx: HostContext, config: unknown): void {
     stderr(`taskmgr subsystem failed: ${errText(e)} (§12.4 fail-open)`)
   }
 
+    // ---- P4 execmem 客户端投影路由（tree/transcript/action；仅 execmem.enabled 挂载——
+    //      关闭 = 零路由面。token 容器与 taskmgr 共享（taskRouteOpts）：生成态回灌后
+    //      三路由同受 Bearer 保护。引擎/存储走 getter 现取——路由先挂、init 后落定，
+    //      窗口期 503 如实（§12.4 fail-open）。 ----
+    if (execmemCfg.enabled) {
+      mountOnService('webServer', 'execmem route register', (svcInstance: unknown) => {
+        const ws = svcInstance as WebServerService
+        if (typeof ws.register !== 'function') {
+          stderr('webServer service has no register — execmem routes not mounted')
+          return
+        }
+        const execmemRoutes = createExecmemRoutes({
+          getEngine: () => execmemEngine,
+          getStore: () => (execmemStore !== null ? { registry: execmemStore.registry, memory: execmemStore.memory } : null),
+          getSessionQuery: (): SessionQueryFace | null => {
+            try { return probeSessionQuery(ctx.get('sessionQuery')) } catch { return null }
+          },
+          // §6.9 P5：转录保留期（null = 无限期；过期 → 懒标 transcript-expired + 拒绝核对）。
+          transcriptRetentionDays: execmemCfg.transcriptRetentionDays,
+          log: stderr,
+        }, taskRouteOpts)
+        for (const r of execmemRoutes.routes) {
+          try { execmemRouteOffs.push(ws.register(r)) } catch (e: unknown) {
+            stderr(`execmem route register failed (${String(r.path)}): ${errText(e)}`)
+          }
+        }
+        stderr(`execmem routes mounted: ${EXECPMEM_TREE_PATH} ${EXECPMEM_TRANSCRIPT_PATH} ${EXECPMEM_ACTION_PATH}`)
+      })
+    }
+
   // ============ 8) AGENTS 纪律段（§30-P3：enforce 才注入；v0.12.0 可运行时开关） ============
   try {
     const section = buildDisciplineSection({
       upstreamNames: Object.keys(cfg.upstreams),
+      // P2-B：execmem 启用才注入记忆规则行（§6.8.1 静态使用规则；配置变更重启/重载生效）。
+      memoryRules: execmemCfg.enabled,
     })
     // v0.12.0 纪律段运行时开关：保存服务引用与注销器——面板 module-off 即摘段、
     // module-on 即重挂（section() 返回值非函数的宿主形态降级为「重启生效」，回执注明）。
@@ -1458,18 +1680,44 @@ export function apply(ctx: HostContext, config: unknown): void {
     try { return { reconcile: ledger.reconcileReport().totals } } catch { return {} }
   }
   /**
+   * connection 晚到订阅（2026-12-27 真机排查批新增）：启动窗口内 connection 服务
+   * 与插件的到场时序不定（激活由服务可用性驱动），即探落空时订阅晚到，到场即存
+   * connSvc 供 ② 消费；never-arrives 宿主（standalone 网关）维持 ③ 兜底（零回归）。
+   * ⚠️ 根因更正（2026-12-27 真机 A/B 探针实证，此前「打包 Desktop 插件视野看不到
+   * connection」为误诊）：服务始终可见——strict ctx.get 命中、晚到订阅正常触发、
+   * store impl fiber ACTIVE。真正断的是**调用面**：ctx.get 返回 cordis traced 代理，
+   * 经代理调 admit() 时 this 被重定向到插件 defSite，其内部 `this.authentication`
+   * 读取命中 associate 重定向（全局 props 表登记了 connection.authentication 服务）
+   * → 按插件视野 locate（inject:[] 未声明该服务）→ 抛 without-inject → 被 ② catch
+   * 吞 → 落穿 ③ readonly → 剥 token → 面板 C-1 自举链死。修法见 ②：cordis.original
+   * 逃逸口拆原始实例再调。
+   */
+  let connSvc: { admit?: (r: unknown) => unknown; requestRejection?: (r: unknown) => unknown } | null = null
+  try {
+    const injectProp = (ctx as { inject?: unknown }).inject
+    if (typeof injectProp === 'function') {
+      ;(injectProp as (deps: readonly string[], cb: () => void) => unknown).call(ctx, ['connection'], () => {
+        try {
+          const s = ctx.get('connection') as typeof connSvc
+          if (s !== undefined && s !== null && typeof s === 'object') connSvc = s
+        } catch { /* 探测抛错 → 维持 ③ 兜底 */ }
+      })
+    }
+  } catch { /* inject 属性不可访问（受限宿主形态）→ 维持 ③ 兜底 */ }
+  /**
    * AG-4：/agentos/status 读面三档闸。status 经 webServer.register 挂载，**不在
    * dsh 认证墙内**（KB web-server.md + AGENTS 0.2.0 实测）——此前无鉴权回吐生成态
    * admin token（subsystems.taskmgr.token，C-1 面板自举通道），任意本地无凭据进程
    * 裸 GET 即得 token → 直达 taskmgr 动作口（杀 agent/热改上游），且无
    * 动作口同款 Origin/Host 硬锚（DNS rebinding 场景浏览器可读）。三档：
  *   - 'full'：请求方已持有效秘密——① agentos Bearer（taskmgr 回灌 token 恒时
- *     比对，e14 D1 探活/已自举面板同款）或 ② 宿主浏览器会话（ctx.connection.
- *     requestRejection：Host/Origin 围栏 + dsh-auth cookie 恒时校验，KB
- *     web-server.md cordis-surface 实证——面板同源 fetch 自动带 cookie，
+ *     比对，e14 D1 探活/已自举面板同款）或 ② 宿主浏览器会话（ctx.connection
+ *     裁决：0.2.2-rc.2+ 为 admit(request) → { peer } | { rejection }（connection-
+ *     page-peer 迁移，真机 app.asar 实证）；≤0.2.1 旧宿主为 requestRejection。
+ *     Host/Origin 围栏 + dsh-auth cookie 校验——面板同源 fetch 自动带 cookie，
  *     C-1 自举通道不死）。
- *   - 'denied'：connection 在场且裁决拒绝（拒绝码原样映射 401/403）。
- *   - 'readonly'：connection 服务缺席 / 无 requestRejection / 调用抛错（假宿主、
+ *   - 'denied'：connection 在场且裁决拒绝（映射 401）。
+ *   - 'readonly'：connection 服务缺席 / 无裁决 API / 调用抛错 / 裁决形状漂移（假宿主、
  *     headless 形态）时的降级——载荷照旧但**剥 token 段**（裸 GET 拿不到 token，
  *     加粗要求的最底线），另套 Host 回环硬锚（hostIsLoopback：无 Origin 的 GET
  *     锚不到 Origin，只锚 Host——rebinding 域名直接 401）。
@@ -1491,12 +1739,40 @@ export function apply(ctx: HostContext, config: unknown): void {
         if (presented !== undefined && eqConstantTime(presented, tk)) return 'full'
       }
     }
-    // ② 宿主连接认证。ctx.get 经 cordis 代理可能抛 without-inject（文件头「实炸
-    // 教训」）——探测整体 try 包裹；requestRejection 返回 undefined = 放行。
+    // ② 宿主连接认证。裁决 API 双形态（2026-12-27 真机验收实炸修复）：
+    // 0.2.2-rc.2 connection-page-peer 迁移删除 requestRejection、改用 admit(request)
+    // → { peer } | { rejection: 401|403|503 }（真机 app.asar 类型实证）；≤0.2.1 旧
+    // 宿主仍是 requestRejection（返回 undefined = 放行）。admit 优先；两者皆无/抛错/
+    // 形状漂移 → 不猜权限，落穿 ③（回环硬锚 + 剥 token）。
+    // 调用面根因修正（2026-12-27 真机 A/B 探针实证）：ctx.get/晚到订阅返回的是
+    // cordis traced 代理——直接调代理的 admit() 会在其内部 `this.authentication`
+    // 读取处抛 without-inject（associate 重定向把该属性读折回插件 defSite 的
+    // locate，而 inject:[] 政策未声明 connection.authentication；宿主核心消费方
+    // 因声明了该 inject 而不炸）。经 cordis.original 逃逸口拆出原始实例再调
+    // （原始实例属性读走自身数据属性、不过代理陷阱，真机实证 {rejection:401}
+    // 正常返回）；逃逸口缺席/非对象（假宿主桩、未来 cordis 形态变化）回退代理
+    // 直调——旧行为原样（抛错 → 落穿 ③，零回归）。整段 try 包裹不炸 status。
     try {
-      const conn = ctx.get('connection') as { requestRejection?: (r: unknown) => unknown } | null | undefined
-      if (conn !== null && typeof conn === 'object' && typeof conn.requestRejection === 'function') {
-        return conn.requestRejection(req) === undefined ? 'full' : 'denied'
+      // connSvc = 晚到订阅成果；缺席回退即探（两者同形：traced 代理）。
+      const traced = (connSvc !== null ? connSvc : ctx.get('connection')) as {
+        admit?: (r: unknown) => unknown
+        requestRejection?: (r: unknown) => unknown
+      } | null | undefined
+      if (traced !== null && typeof traced === 'object') {
+        const original = (traced as Record<symbol, unknown>)[Symbol.for('cordis.original')]
+        const conn = (typeof original === 'object' && original !== null ? original : traced) as {
+          admit?: (r: unknown) => unknown
+          requestRejection?: (r: unknown) => unknown
+        }
+        if (typeof conn.admit === 'function') {
+          const verdict = conn.admit(req) as { peer?: unknown; rejection?: unknown } | null | undefined
+          if (verdict !== null && typeof verdict === 'object') {
+            if (verdict.peer !== undefined && verdict.peer !== null) return 'full'
+            if (typeof verdict.rejection === 'number') return 'denied'
+          }
+        } else if (typeof conn.requestRejection === 'function') {
+          return conn.requestRejection(req) === undefined ? 'full' : 'denied'
+        }
       }
     } catch { /* connection 探测失败 → 落 readonly 降级（不炸 status） */ }
     // ③ 降级读面：Host 回环硬锚（rebinding/伪造域 401），其余剥 token 放行。
@@ -1626,6 +1902,23 @@ export function apply(ctx: HostContext, config: unknown): void {
             refreshPaused: !modEnabled('taskmgr'),
           },
           discipline: modEnabled('discipline') ? 'active' : 'off',
+          // execmem（5b，v0.24.0）：三级短会话与记忆子系统披露面（设计书 §12 可观测性
+          // ——记录/记忆计数、在途并发、预设与存储通道实况；敏感正文不进诊断）。
+          execmem: {
+            configEnabled: execmemCfg.enabled,
+            moduleEnabled: modEnabled('execmem'),
+            presetRegistered: execmemPresetRegistered,
+            toolsRegistered: execmemToolsRegistered,
+            // 修复批 B-N2：disabled 时如实报 'disabled'（未装载任何通道，不误读为 file/memory-only）。
+            storage: !execmemCfg.enabled ? 'disabled'
+              : execmemDomain !== null ? 'domain'
+                : cfg.logDir !== undefined ? 'file' : 'memory-only',
+            inFlight: execmemEngine !== null ? execmemEngine.stats().inFlight : 0,
+            records: execmemStore !== null ? execmemStore.registry.stats().total : 0,
+            memories: execmemStore !== null ? execmemStore.memory.stats().total : 0,
+            // 修复批 D1：注册表状态分布（DESIGN §32.10 承诺面——stats().byStatus 实现在册此前未消费）。
+            registryStates: execmemStore !== null ? execmemStore.registry.stats().byStatus : {},
+          },
           // P3-6（披露面）：mountOnService 一次性挂载取舍的实况（服务重建后不重挂
           // 是注释明示的有意取舍，现网 dsh 不重建这些服务）——三急挂面当前挂载态
           // 在此如实披露，服务重建后「功能消失」可从 status 直接判读而非靠猜。
@@ -1661,7 +1954,15 @@ export function apply(ctx: HostContext, config: unknown): void {
       if (taskmgrTick !== null) { clearInterval(taskmgrTick); taskmgrTick = null }
       if (taskRoutesRef !== null) { try { taskRoutesRef.dispose() } catch { /* 尽力而为 */ } }
       for (const off of taskmgrOffs) { try { off() } catch { /* 忽略 */ } }
+      for (const off of execmemRouteOffs) { try { off() } catch { /* 忽略 */ } }
       if (consoleHost !== null) { try { consoleHost.dispose() } catch { /* 尽力而为 */ } }
+      // execmem（5b）：预设注销 + 镜像保鲜收口 + 领域写链 drain/释放（disposed 闸已
+      // 短路晚到 init；init 若落在 open 之后的窗口会自关领域——不留悬空领域句柄）。
+      // 修复批 B[5]：persist.close 做文件镜像最终保鲜（写链逐次保存已镜像，此处收口）。
+      // 工具注销沿仓库先例（console＿＊ 同模式）：注册归宿主 tools 服务生命周期。
+      if (execmemPresetDisposer !== null) { try { await execmemPresetDisposer() } catch { /* 尽力而为 */ } }
+      if (execmemStore !== null) { try { await execmemStore.persist.close() } catch { /* 尽力而为 */ } }
+      if (execmemDomain !== null) { try { await execmemDomain.close() } catch { /* 尽力而为 */ } }
       if (statusUnregister) { try { statusUnregister() } catch { /* 已被宿主先行卸载 */ } }
       const g = gw ?? await started.catch(() => null)
       if (g) {

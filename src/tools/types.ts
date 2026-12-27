@@ -53,6 +53,11 @@ export interface ToolExecFace {
     };
   };
   /**
+   * 本次工具调用编号（dsh ToolExecutionInput.callId，rc.4 contracts.ts 实核恒带）。
+   * execmem 执行记录的 originToolCallId 消费（§5.2）；其余工具不依赖，声明为可选。
+   */
+  callId?: string;
+  /**
    * 回合级取消信号（P2-A，2026-11-08）：宿主 execute 收到的 exec 恒带
    * `signal: AbortSignal`（0.2.1-rc.5 实装核对：@deepseek-ai/dsh-tools
    * lib/types/index.d.ts `ToolExecutionInput.signal`——「Required caller-owned

@@ -16,10 +16,15 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createConsoleTools } from '../../dist/tools/console-tools.js';
+import { createExecmemTools } from '../../dist/tools/execmem-tools.js';
 import { TOOL_OUTPUT_SPECS } from '../../dist/tools/output.js';
 
 const allDefs = [
   ...createConsoleTools({ consoleHost: null }),
+  // v0.24.0 execmem 六件（agentos_delegate + P2-B wait/cancel/status + memory_search/read）
+  // ——新工具必须进宿主双闸回归面（v0.7.0-pre 静默未挂教训：漏登记 output 的工具在
+  // rc.3+ 宿主整批不注册）。
+  ...createExecmemTools({ engine: null, memory: null }),
 ];
 
 // ---------------------------------------------------------------------------
@@ -184,7 +189,7 @@ function isLossless(value, ancestors = new Set()) {
 // ---------------------------------------------------------------------------
 
 test('v0.17.0 契约：全部工具通过宿主 register 静态闸（output + schema 子集）', () => {
-  assert.equal(allDefs.length, 2);
+  assert.equal(allDefs.length, 8);
   for (const def of allDefs) {
     const rejected = hostRegisterGate(def);
     assert.equal(rejected, null, `${def.name} should pass host register gate: ${rejected}`);
@@ -196,7 +201,7 @@ test('v0.17.0 契约：output 规格表逐名登记（漏登记在 withToolOutpu
     assert.ok(TOOL_OUTPUT_SPECS[def.name] !== undefined, `${def.name} missing from TOOL_OUTPUT_SPECS`);
     assert.equal(def.output, TOOL_OUTPUT_SPECS[def.name]);
   }
-  assert.equal(Object.keys(TOOL_OUTPUT_SPECS).length, 2);
+  assert.equal(Object.keys(TOOL_OUTPUT_SPECS).length, 8);
 });
 
 test('v0.17.0 契约：样本值（成功/错误两路）过宿主值校验', () => {
@@ -210,6 +215,37 @@ test('v0.17.0 契约：样本值（成功/错误两路）过宿主值校验', ()
     console_status: [
       { ok: true, job: { jobId: 'j1', mode: 'sync', status: 'done', t0: 1, logPath: 'p' }, newOutput: 'more', nextOffset: 12, done: true },
       { ok: false, error: { code: 'CONSOLE_ERROR', message: 'gone' } },
+    ],
+    agentos_delegate: [
+      { ok: true, executionId: 'exec-1', status: 'succeeded', capsule: { label: '已完成', memoryId: 'mem-1' }, capsuleText: '[已完成] 找配置文件', durationMs: 1234 },
+      { ok: true, executionId: 'exec-2', status: 'failed', capsule: { label: '失败' }, capsuleText: '[失败] 超时', durationMs: 300000 },
+      { ok: true, executionId: 'exec-3', status: 'queued', capsule: null, capsuleText: null, async: true, durationMs: 0 },
+      { ok: false, error: { code: 'EXECMEM_CONCURRENCY', message: '并发上限已满' } },
+    ],
+    agentos_wait: [
+      { ok: true, executionId: 'exec-1', status: 'succeeded', pending: false, capsule: { label: '已完成', memoryId: 'mem-1' }, capsuleText: '[已完成] x', durationMs: 5 },
+      { ok: true, executionId: 'exec-1', status: 'running', pending: true, hint: '任务尚未终态——稍后再用 agentos_wait 重等' },
+      { ok: false, error: { code: 'EXECMEM_EXECUTION_NOT_FOUND', message: '不存在' }, executionId: 'exec-x' },
+    ],
+    agentos_cancel: [
+      { ok: true, executionId: 'exec-1', status: 'running', accepted: true, alreadySettled: false, cascadedChildren: 2, hint: '取消信号已发出' },
+      { ok: true, executionId: 'exec-1', status: 'succeeded', accepted: true, alreadySettled: true, note: '任务已终态——未重复取消' },
+      { ok: false, error: { code: 'EXECMEM_CROSS_ROOT', message: '跨根拒绝' }, executionId: 'exec-1', status: 'running' },
+    ],
+    agentos_status: [
+      { ok: true, execution: { executionId: 'exec-1', status: 'running', purpose: 'p' }, inFlight: true },
+      { ok: true, count: 1, executions: [{ executionId: 'exec-2', status: 'succeeded' }] },
+      { ok: false, error: { code: 'EXECMEM_EXECUTION_NOT_FOUND', message: '不存在' } },
+    ],
+    memory_search: [
+      { ok: true, count: 1, matches: [{ memoryId: 'mem-1', summary: '找到 app.toml', outcome: 'succeeded', settledAt: 100 }] },
+      { ok: false, error: { code: 'EXECMEM_NO_SESSION', message: '须在会话内调用' } },
+    ],
+    memory_read: [
+      { ok: true, memory: { memoryId: 'mem-1', rootSessionId: 'r', originExecutionId: 'e', parentMemoryId: null, ancestorExecutionIds: ['e'], summary: '全文', outcome: 'succeeded', evidenceRefs: [], keywords: ['app'], childrenIndex: [], createdAt: 1, settledAt: 2, integrity: { state: 'unverified', checkedAt: null } } },
+      { ok: true, memory: { memoryId: 'mem-1', summary: '全文' }, transcript: { sessionId: 'child-1', anchorSeq: 9, startSeq: 0, endSeq: 13, truncated: false, lines: [{ seq: 9, type: 'message', text: 'hi', truncated: false }] }, transcriptText: '三级短会话 child-1 有界转录…' },
+      { ok: false, error: { code: 'EXECMEM_CROSS_ROOT', message: '跨根拒绝' } },
+      { ok: false, error: { code: 'EXECMEM_TRANSCRIPT_EXPIRED', message: '原文已超保留期（§6.9 P5）' }, memory: { memoryId: 'mem-1', summary: 's', integrity: { state: 'transcript-expired', checkedAt: 1 } } },
     ],
   };
   for (const def of allDefs) {

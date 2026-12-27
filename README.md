@@ -8,7 +8,7 @@
 ![Stars](https://img.shields.io/github/stars/Pasumao/dsh-plugin-agentos?style=social)
 ![AI Assisted](https://img.shields.io/badge/AI-Assisted-8A2BE2)
 ![dsh](https://img.shields.io/badge/dsh-0.2.1--0.3.x-0969da?labelColor=161b22)
-![tests](https://img.shields.io/badge/tests-790%20passing-2f6f4f?labelColor=161b22)
+![tests](https://img.shields.io/badge/tests-933%20passing-2f6f4f?labelColor=161b22)
 ![Node](https://img.shields.io/badge/node-%E2%89%A521-0969da?labelColor=161b22)
 
 [**中文**](./README.md) | [English](./README.en.md)
@@ -21,7 +21,7 @@
 纯 TypeScript：网关面零 npm 运行时依赖（仅 `node:` 内置模块）；混合通道面唯一依赖
 `@deepseek-ai/dsh-llm`（peerDependencies 声明、区间与 engines.dsh 一致，运行时共享
 宿主实例，缺席 fail-open；devDependencies 钉 0.3.0-rc.5 供编译与测试）。设计文档
-[`DESIGN.md`](DESIGN.md)（v2.4，唯一语义事实来源）· 代码对照
+[`DESIGN.md`](DESIGN.md)（v2.5，唯一语义事实来源）· 代码对照
 [`设计说明.md`](设计说明.md) · 逐版发行史 [`CHANGELOG.md`](CHANGELOG.md)。
 
 ## 功能
@@ -37,6 +37,24 @@
 - **任务管理器面板**：每核 = 一个并发 slot 的处理器矩阵、利用率/tok/s 滚动图、三队列
   深度、会话台账（每会话在途/排队/tok/s）、网关开/关与子模块运行时开关。
 - **工具面**：`console_*` 异步托管 + steer 回投 + AGENTS 纪律段。
+- **三级短会话与分层记忆（execmem，v0.24.0 P1–P5）**：`agentos_delegate` 工具把任务委托给
+  **AgentOS 子会话**执行、**只回传记忆胶囊**（结论+证据地址+记忆编号），完整执行流水不进主会话
+  上下文；执行记录与记忆节点落 `agentos_execmem` 存储域，重启对账、幂等结算。**P1**：缺省
+  `level=L3` 三级只读短会话——子会话零继承（只拿任务单）、只读工具封套（缺省 read/glob/grep），
+  适合找文件/定位符号/读原文/核对事实。**P2 工具面全量**：`memory_search`/`memory_read`
+  （搜回地址 + 按地址读全文，跨根拒绝；read 带 summary/detail/**transcript** 三深度——transcript
+  经宿主 `ctx.sessionQuery` 读来源子会话的**有界语义原文窗口**核对原文，原文缺席自动标
+  `transcript-missing`）+ `agentos_wait`/`agentos_cancel`/`agentos_status`（delegate `wait:false`
+  异步档的句柄管理：重复等待回同一胶囊、取消沿任务树 dispose、状态单条/列表双档）。**P3 L2 原生
+  fork**：`level=L2` = 宿主内置 `fork` 提供方的**上下文继承会话**（继承主会话全部上下文与工具面，
+  **无需 future-session 插件**；AgentOS 只回收胶囊，return-only）；`L1→L2→L3` 嵌套（根不随嵌套
+  改变、深度闸固定三级、waiting_child 生命周期、嵌套记忆链接与重启重建）。**P4 客户端投影**：
+  侧栏面板新增「任务与记忆」页签（根选择器/任务树嵌套行/记忆列表/有界原文内联/取消与
+  「打开完整会话」跳转）+ 六件工具挂展示元数据 + 三路由（tree/transcript/action，taskmgr 同款
+  鉴权）。**P5 保留期**：`execmem.transcriptRetentionDays`（缺省 null = 无限期保留）——过期
+  懒标 `transcript-expired`、拒绝原文核对（摘要保留）。总开关缺省**关**
+  （真机验收后开，见已知边界）。设计与验收路径：[`docs/session-memory-master-design.md`](docs/session-memory-master-design.md) +
+  DESIGN.md 第十部分 §32。
 - **出网透明**：仅访问你自己配置的 upstream（见下表），无遥测上传、无版本检查、
   无硬编码第三方端点（源码可 grep 复核），凭据细则见 [`SECURITY.md`](SECURITY.md)。
 
@@ -92,7 +110,7 @@ npm run selfcheck  # 15 项离线契约断言
 npm run smoke      # 29 项网关集成断言（内嵌 mock 上游）
 npm run shellcheck # 21 项插件壳宿主接入断言
 node scripts/mix-shell-check.mjs  # 25 项混合通道全链断言（含 AG-4 三档闸锁面）
-npm run test:node  # 全量单测（67 文件 / 790 用例；tests/mix/ 为混合通道 25 例）
+npm run test:node  # 全量单测（81 文件 / 933 用例；tests/mix/ 为混合通道 25 例）
 
 # standalone 网关
 DS_KEY=x node dist/gateway/index.js --config agentos.config.json
@@ -105,6 +123,7 @@ DS_KEY=x node dist/gateway/index.js --config agentos.config.json
 | `upstreams.<alias>.apiKeyEnv` | — | **环境变量名**（启动期一次性 `process.env` 解析，不走 dsh 凭据库——存 credentials ref 永远解析不到；轮换密钥须重启），**推荐**；`apiKey` 内联明文仅本地测试（⚠️ 落盘） |
 | `gateway.concurrency` | 4 | 并发 slot 数；**临界资源 = 上游账号真实并发上限，按自家套餐改**（admin 热切键免重启可调） |
 | `logDir` | 不配 = 纯内存 | 审计/台账/覆盖文件落盘根目录 |
+| `execmem.enabled` | **false** | 三级短会话总开关（v0.24.0）——真机验收（G0 实弹清单 L1–L10）通过后置 true；关闭时 `agentos_delegate` 与 L3 预设都不挂载（零上下文成本） |
 
 完整键面与语义：[`cordis.patch.yml`](cordis.patch.yml) 头注释（随包缺省逐键说明）+
 [`DESIGN.md`](DESIGN.md) §14。**单账号纪律**：单 upstream = 单账号一个插槽（并发是
@@ -121,8 +140,8 @@ high/normal/batch 子队列照常生效，无需第二个 alias。
 
 ## 实测
 
-- 单测 **790 用例 / 67 文件**全绿，外加断言面四件套：selfcheck 15 + smoke 29 +
-  shellcheck 21 + mix-shell-check 25；
+- 单测 **933 用例 / 81 文件**全绿（v0.24.0 execmem 批 +140、纪律段 +1），外加断言面四件套：
+  selfcheck 15 + smoke 29 + shellcheck 21 + mix-shell-check 25；
 - 真实低并发上游账号十并发实测全链调度语义：排队 / 429 吸收 / AIMD 降容 /
   池迁移 / 面板口径；
 - agentos-sim 测试床 E2-a 信号量场景 PASS：交互空闲档 P95 附加延迟 **193ms**
@@ -139,6 +158,16 @@ high/normal/batch 子队列照常生效，无需第二个 alias。
   （多实例并存请改 `port`）。
 - pnpm 对 `file:` 依赖不自动刷新副本：源码 rebuild 后须删 profile `node_modules` 副本
   再 `pnpm install`。
+- **execmem（v0.24.0）P1 已真机验收、P2 已全量交付**：纸面探针全数通过（G0 报告）+ 真宿主 GUI
+  实弹（委托找文件→胶囊回传、future-session 未拦截、记忆/执行落盘、memory_search/read 真宿主跑通，见
+  [`docs/execmem-gui-acceptance-2026-12-26.md`](docs/execmem-gui-acceptance-2026-12-26.md)）；P2 交付
+  搜回/读全文/跨根拒绝 + **P2-B**：M2 seq 级证据坐标（结算时捕获）、transcript 有界原文窗口
+  （`ctx.sessionQuery` 语义文本，缺席诚实降级）、证据失效标记（懒核对）、异步 wait/cancel/status
+  句柄面。**P3 已交付**：L2 原生 fork（宿主内置 fork 提供方，无需 future-session）+ L1→L2→L3
+  嵌套（根继承/深度闸/waiting_child/嵌套记忆链接）。**P4 数据面+面板页签已交付**（三路由/展示
+  元数据/「任务与记忆」页签：根选择器·任务树·记忆·内联原文·取消·跳转）；**P5 已交付**
+  （transcriptRetentionDays 保留期懒标 transcript-expired）。**仍缺**：P4 余量后排项（工具行
+  toolview、L3 浮窗）、GUI 批量验收（P3 嵌套/P4 面板/P5 保留期待真机）。总开关缺省关，挂载实弹验收后开。
 - 其余宿主差异实测备忘（cordis 4 ctx 代理 / dsh.client exports 连带 / Desktop
   webServer）：[`docs/host-differences.md`](docs/host-differences.md)。
 
@@ -146,8 +175,10 @@ high/normal/batch 子队列照常生效，无需第二个 alias。
 
 | 文档 | 内容 |
 |---|---|
-| [`DESIGN.md`](DESIGN.md) | 总设计 v2.4——唯一语义事实来源（§5 网关语义 / §14 配置契约 / §27 验收矩阵） |
+| [`DESIGN.md`](DESIGN.md) | 总设计 v2.5——唯一语义事实来源（§5 网关语义 / §14 配置契约 / §27 验收矩阵 / §32 execmem） |
 | [`设计说明.md`](设计说明.md) | 设计 ↔ 代码对照 |
+| [`docs/session-memory-master-design.md`](docs/session-memory-master-design.md) | execmem 主设计书（完整方案/理由/验收路径；评审结论并入 DESIGN.md §32） |
+| [`docs/execmem-g0-probe-2026-12-26.md`](docs/execmem-g0-probe-2026-12-26.md) | execmem G0 探针报告（纸面结论 + 实弹清单 L1–L10） |
 | [`AGENTS.md`](AGENTS.md) | 给 coding agent 的仓库说明书（构建/自检/挂载/红线） |
 | [`CHANGELOG.md`](CHANGELOG.md) | 逐版发行史（修了什么 / 为什么 / 怎么验证） |
 | [`SECURITY.md`](SECURITY.md) | 凭据与出网安全口径 |

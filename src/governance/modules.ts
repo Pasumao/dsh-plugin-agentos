@@ -18,7 +18,7 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 
 /** 子模块名注册表（扩模块 = 只增不改；面板 chip 按此渲染）。 */
-export const MODULE_NAMES = ['gateway', 'taskmgr', 'console', 'discipline'] as const;
+export const MODULE_NAMES = ['gateway', 'taskmgr', 'console', 'discipline', 'execmem'] as const;
 
 /** 子模块名。 */
 export type ModuleName = (typeof MODULE_NAMES)[number];
@@ -32,11 +32,13 @@ export const MODULE_LABELS: Record<ModuleName, string> = {
   taskmgr: 'AgentOS 面板',
   console: '控制台托管',
   discipline: 'AGENTS 纪律段',
+  execmem: '三级短会话与记忆',
 };
 
-/** 缺省状态：全开（未配置 = 行为与移除前版本一致）。 */
+/** 缺省状态：全开（未配置 = 行为与移除前版本一致；execmem 的产品开关在配置域
+ *  execmem.enabled，缺省关——双闸语义见设计书 §11 与本注册表头注）。 */
 export function defaultModuleStates(): ModuleStates {
-  return { gateway: true, taskmgr: true, console: true, discipline: true };
+  return { gateway: true, taskmgr: true, console: true, discipline: true, execmem: true };
 }
 
 /** 运行时名称守卫（动作面 key 校验用）。 */

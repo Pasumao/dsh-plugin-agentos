@@ -7,7 +7,7 @@
 
 ## 事实来源与文档地图
 
-- **唯一语义事实来源**：[`DESIGN.md`](DESIGN.md)（v2.4）。改语义先改设计，再改代码；
+- **唯一语义事实来源**：[`DESIGN.md`](DESIGN.md)（v2.5）。改语义先改设计，再改代码；
   代码与设计冲突时以 DESIGN.md 为准并回写代码或报告漂移。
 - [`设计说明.md`](设计说明.md)：设计 ↔ 代码对照（作者向）。
 - [`CHANGELOG.md`](CHANGELOG.md)：逐版发行史——修了什么 / 为什么 / 怎么验证。
@@ -21,7 +21,7 @@ npm run selfcheck                  # 15 项断言（含 lib 零 @deepseek-ai/* i
 npm run smoke                      # 29 项网关断言
 npm run shellcheck                 # 21 项插件壳断言（cordis 代理假宿主/路由/降级/配置机检）
 node scripts/mix-shell-check.mjs   # 25 项混合通道断言（含 AG-4 三档闸锁面）
-npm run test:node                  # 全量单测（67 文件 / 790 用例）
+npm run test:node                  # 全量单测（81 文件 / 933 用例）
 ```
 
 **完成的定义 = 五段断言面 + 全量单测全绿。** 改了 `src/` 必须先 `npm run build`；
